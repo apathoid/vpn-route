@@ -1,0 +1,80 @@
+{
+  description = "vpn-route — per-application VPN routing using Linux network namespaces";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/f9a75f41be3a74eab55d3a7679d34ad6cc0da977";
+  outputs = { self, nixpkgs, ... }:
+    let
+      # Native integration is currently NixOS/Linux only. Other architectures
+      # are not claimed supported until their backend dependencies are verified.
+      systems = [ "x86_64-linux" ];
+      forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in {
+      packages = forSystems (pkgs: let
+        package = import ./nix/package.nix { inherit pkgs; };
+      in { default = package; vpn-route = package; });
+      apps = forSystems (pkgs: let
+        app = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/vpn-route"; };
+      in { default = app; vpn-route = app; });
+      devShells = forSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [ python3 bash coreutils shellcheck git ];
+        };
+      });
+      checks = forSystems (pkgs: {
+        package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        regression = pkgs.runCommand "vpn-route-regression" {
+          nativeBuildInputs = with pkgs; [ python3 bash coreutils ];
+        } ''
+          cp -r ${./src} src
+          cp -r ${./tests} tests
+          cp -r ${./completions} completions
+          cp -r ${./examples} examples
+          cp -r ${./scripts} scripts
+          chmod -R u+w src tests completions examples scripts
+          bash scripts/check.sh
+          touch "$out"
+        '';
+        module = let
+          system = pkgs.stdenv.hostPlatform.system;
+          testSystem = nixpkgs.lib.nixosSystem {
+            inherit system;
+            modules = [ self.nixosModules.default {
+              system.stateVersion = "26.05";
+              users.users.vpnroute-test = { isNormalUser = true; };
+              services.vpn-route = {
+                enable = true;
+                users = [ "vpnroute-test" ];
+                profileDir = "/var/lib/vpn-route-test/profiles";
+              };
+            } ];
+          };
+          cfg = testSystem.config;
+          package = import ./nix/package.nix {
+            pkgs = testSystem.pkgs;
+            inherit (cfg.services.vpn-route) profileDir;
+          };
+          ruleMatches = rule: (rule.users or []) == [ "vpnroute-test" ]
+            && (rule.runAs or "") == "root"
+            && nixpkgs.lib.any (c: c.command == package.privilegedCommand
+              && builtins.elem "NOPASSWD" c.options) rule.commands;
+        in
+          assert cfg.services.vpn-route.enable;
+          assert nixpkgs.lib.any ruleMatches cfg.security.sudo.extraRules;
+          assert nixpkgs.lib.hasInfix "Defaults!${package.privilegedCommand} !use_pty" cfg.security.sudo.extraConfig;
+          assert nixpkgs.lib.any (p: p.outPath == package.outPath) cfg.environment.systemPackages;
+          assert cfg.systemd.services.vopono-daemon.serviceConfig.ExecStart == "${testSystem.pkgs.vopono}/bin/vopono daemon";
+          pkgs.runCommand "vpn-route-module-evaluation" {} ''touch "$out"'';
+        smoke = pkgs.runCommand "vpn-route-installed-smoke" {
+          nativeBuildInputs = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+        } ''
+          vpn-route --help > help.txt
+          vpn-route run --help > run-help.txt
+          vpn-route check --help > check-help.txt
+          test -f ${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/share/bash-completion/completions/vpn-route
+          test -f ${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/share/zsh/site-functions/_vpn-route
+          touch "$out"
+        '';
+      });
+      nixosModules.default = import ./nix/module.nix;
+      nixosModules.vpn-route = self.nixosModules.default;
+    };
+}

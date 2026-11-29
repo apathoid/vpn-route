@@ -1,0 +1,4 @@
+{
+  "type": "trojan", "server": "trojan.example.net", "server_port": 443,
+  "password": "REPLACE_WITH_PASSWORD", "tls": {"enabled": true, "server_name": "trojan.example.net"}
+}

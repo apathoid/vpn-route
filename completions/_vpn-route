@@ -1,0 +1,45 @@
+#compdef vpn-route
+# Zsh completion for vpn-route. Profile choices come from the same profile
+# discovery logic as `vpn-route list`. No sudo, DNS, or tunnel startup.
+_vpn-route() {
+    local -a previous entries suggestions
+    local line kind value description
+    local program_context=0 argument_context=0
+    local executable="${words[1]}"
+
+    if (( CURRENT > 2 )); then
+        previous=("${(@)words[2,CURRENT-1]}")
+    fi
+    entries=("${(@f)$(command "$executable" __complete "${previous[@]}" 2>/dev/null)}")
+    for line in "${entries[@]}"; do
+        # __complete prints KIND<TAB>VALUE<TAB>DESCRIPTION.
+        # Keep whitespace and descriptions intact when parsing.
+        kind="${line%%$'\t'*}"
+        value="${line#*$'\t'}"
+        description="${value#*$'\t'}"
+        value="${value%%$'\t'*}"
+        case "$kind" in
+            word)
+                suggestions+=("${value}:${description}")
+                ;;
+            program)
+                program_context=1
+                ;;
+            argument)
+                argument_context=1
+                ;;
+        esac
+    done
+    if (( program_context )); then
+        _alternative \
+            'commands:executable:_command_names' \
+            'files:executable paths:_files -/'
+    elif (( argument_context )); then
+        _files
+    elif (( ${#suggestions} )); then
+        _describe -t vpn-route 'vpn-route' suggestions
+    else
+        return 1
+    fi
+}
+_vpn-route "$@"

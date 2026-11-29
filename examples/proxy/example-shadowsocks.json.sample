@@ -1,0 +1,5 @@
+{
+  "type": "shadowsocks", "server": "ss.example.net", "server_port": 8388,
+  "method": "2022-blake3-aes-128-gcm", "password": "REPLACE_WITH_PASSWORD",
+  "_vpn_route": { "endpoint_network": "both" }
+}

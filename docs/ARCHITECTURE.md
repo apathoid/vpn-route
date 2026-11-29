@@ -1,0 +1,50 @@
+# Архитектура и владение
+
+## Компоненты
+
+```mermaid
+flowchart TD
+  CLI[CLI: профиль, argv] --> MODE{shared / isolated}
+  MODE -->|shared| M[User manager / AF_UNIX]
+  MODE -->|isolated| V[vopono exec]
+  M --> V
+  V --> G[session.sh: guardian]
+  G --> H[privileged.sh: root helper]
+  H --> W[WG / AWG / sing-box / nftables]
+  H --> C[composite_privileged.py]
+  C --> D[dnsmasq / DoH relay]
+  CLI --> E[privileged --enter]
+  E --> P[ip netns exec / setpriv]
+  P --> A[envexec / app with original TTY]
+```
+
+Пользовательская команда не проходит через daemon PTY; guardian удерживает сетевую среду, а CLI запускает приложение отдельно. `vopono` владеет созданием и удалением namespace/veth, а в одиночном WG-пути также созданием WG. Для AWG, proxy и composite vopono создаёт базовый namespace без VPN и без своего killswitch; helper устанавливает собственную политику до допуска приложения. Поддерживаемые native компоненты — часть контракта, а не взаимозаменяемые заглушки.
+
+| Путь | Ответственность |
+|---|---|
+| `src/cli.py` | CLI, профили, компиляция одиночных профилей, менеджер AF_UNIX, запуск, диагностика |
+| `src/composite.py` | Декларативная компиляция двух tunnel profiles, нормализация CIDR, AllowedIPs, manifest |
+| `src/composite_dns_contract.py` | Общий DNS transport contract и нормализация policy |
+| `src/proxy_composite_contract.py` | Ограниченный sing-box outbound/TUN контракт |
+| `src/session.sh` | Unprivileged guardian, readiness, FIFO, контроль PID владельца |
+| `src/privileged.sh` | Валидация privileged entry/setup/gc, IPv4 guard, host forward, AWG/proxy lifecycle |
+| `src/composite_privileged.py` | Независимая root-side валидация manifest, tunnel/route/firewall/DNS setup и teardown |
+| `src/composite_doh_forwarder.py` | Пониженный UID/GID, loopback UDP/TCP, HTTPS wire format с TLS hostname check |
+| `src/envexec.py` | Чтение пользовательского environment snapshot после сброса привилегий, exec argv |
+| `nix/` | Immutable scripts и зависимости, авторизация, daemon service; не источник credentials |
+| `tests/`, `completions/` | Регрессии и интерфейсы оболочек |
+
+Код baseline перенесён без семантического рефакторинга. Не следует создавать иерархию абстракций по одному лишь размеру CLI. Разделять ответственность при появлении конкретной потребности; не ломать совместимость протокола менеджера без явного решения.
+
+## Состояние и lifecycle
+
+- Источник профиля — приватный каталог пользователя. При запуске hostname endpoint разрешается на хосте в IPv4 и pin-ится в временной конфигурации; исходник не переписывается. Рабочие файлы приватны; не добавлять в Nix store.
+- Shared key зависит от канонического каталога профилей и логического имени; digest используется при проверке повторного присоединения. Менеджер пользователя держит tunnel session и listening AF_UNIX socket. Приложение владеет открытым attachment; EOF освобождает его. Status/control и незавершённый handshake не являются attachment. Последний attachment запускает idle timeout (30 s по умолчанию); stop отказывает при активных приложениях.
+- Isolated session создаётся на каждый run; запись PID/starttime/namespace используется status, а не как авторизация. После команды CLI освобождает guardian. GC чистит только tagged host firewall rules вызывающего UID, когда namespace уже нет.
+- Guardian получает readiness от helper или optional health probe и держит root helper через FIFO. При остановке/сбое освобождает его; реальные последствия SIGKILL, reload firewall и daemon crash требуют native acceptance.
+- Root-helper независимо проверяет ввод на privileged boundary, не доверяет только компилятору. Привилегированное окружение не читает пользовательский environment для запуска приложения до `setpriv` с обычным UID/GID/группами, без capabilities и с `no_new_privs`.
+- Composite policy является источником истины для маршрутов. Два tunnel adapters дают нормализованную metadata; ни один не должен устанавливать свою независимую routing policy. DNS suffix path, upstream IP routes и firewall guard должны согласовываться с выбранным tunnel.
+
+## Направление изменений
+
+Сначала установить, существует ли нативный механизм backend. Изменять vpn-route только при конкретной обязанности. Не подменять контракт vopono или sing-box неподтверждёнными предположениями; сравнивать прямой backend и vpn-route при поиске регрессии. Документы определяют публичное поведение, а native acceptance проверяет фактические границы (см. [SECURITY](SECURITY.md)).

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "connections": {
+    "work": "wrk",
+    "personal": "xeovo/xeovo-de"
+  },
+  "routing": {
+    "default": "personal",
+    "rules": [
+      {
+        "via": "work",
+        "destinations": ["10.20.0.0/16", "172.25.0.0/16"]
+      }
+    ]
+  },
+  "dns": {
+    "default_servers": [
+      {
+        "transport": "doh",
+        "url": "https://cloudflare-dns.com/dns-query",
+        "bootstrap_ip": "1.1.1.1"
+      }
+    ],
+    "rules": [
+      {
+        "via": "work",
+        "suffixes": ["company.example"],
+        "servers": ["10.20.0.53"]
+      }
+    ]
+  }
+}

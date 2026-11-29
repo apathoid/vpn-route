@@ -1,0 +1,290 @@
+"""RED-first coverage for composite sing-box TUN adapter (no real root/netns)."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = (Path(__file__).resolve().parents[1] / "src")
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / filename)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return module
+cli = load('proxy_composite_cli', 'cli.py')
+priv = load('proxy_composite_priv', 'composite_privileged.py')
+
+WG = '''[Interface]
+PrivateKey = sample
+Address = 10.10.0.2/32
+[Peer]
+PublicKey = sample
+Endpoint = work.example:51820
+AllowedIPs = 0.0.0.0/0
+'''
+
+class ProxyCompositionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for folder in ('wireguard', 'proxy', 'routes'):
+            (self.root/folder).mkdir()
+        (self.root/'wireguard'/'work.conf').write_text(WG)
+        (self.root/'proxy'/'personal.json').write_text(json.dumps({
+            'type':'vmess','server':'personal.example','server_port':443,
+            'uuid':'test-uuid','security':'auto','tls':{'enabled':True,'server_name':'personal.example'},
+            'transport':{'type':'ws','path':'/test','headers':{'Host':'personal.example'}}}))
+        (self.root/'proxy'/'alternate.json').write_text(json.dumps({
+            'type':'shadowsocks','server':'alternate.example','server_port':8388,
+            'method':'aes-256-gcm','password':'test-password',
+            '_vpn_route':{'endpoint_network':'both'}}))
+        self.policy = {'version':1,'connections':{'work':'work','personal':'personal'},
+            'routing':{'default':'personal','rules':[{'via':'work','destinations':['10.20.0.0/16']}]},
+            'dns':{'default_servers':['8.8.8.8'],'rules':[{'via':'work','suffixes':['company.example'],'servers':['10.20.0.53']}]}}
+        self.policy_file = self.root/'routes'/'combo.json'
+        env = mock.patch.dict(os.environ, {'VPN_ROUTE_PROFILE_DIR':str(self.root),
+             'VPN_ROUTE_SINGBOX_BIN':'/fake/sing-box'}); env.start(); self.addCleanup(env.stop)
+        self.save()
+
+    def save(self): self.policy_file.write_text(json.dumps(self.policy))
+    def resolver(self, host):
+        return {'work.example':'192.0.2.1','personal.example':'198.51.100.1',
+                'alternate.example':'198.51.100.2'}[host]
+    def compile(self):
+        def adapter(src, target, resolver):
+            return cli.compile_composite_proxy(src, target, resolver)
+        return cli.composite_module().compile_policy(
+            self.policy_file, cli.profiles(), self.root, self.resolver,
+            adapters={'proxy':adapter})
+
+    def test_wg_plus_proxy_default_is_explicit_tun_and_no_auto_routes(self):
+        file, plan = self.compile()
+        proxy = plan['connections']['personal']
+        self.assertEqual(proxy['kind'],'proxy')
+        self.assertEqual(proxy['network'],'tcp')
+        self.assertEqual(proxy['allowed'],['0.0.0.0/0'])
+        self.assertEqual(proxy['addresses'],['198.18.0.5/30'])
+        data = json.loads(Path(proxy['config']).read_text())
+        self.assertEqual(data['inbounds'][0]['interface_name'],'vrpx1')
+        self.assertFalse(data['inbounds'][0]['auto_route'])
+        self.assertFalse(data['inbounds'][0]['auto_redirect'])
+        self.assertEqual(data['inbounds'][0]['address'],['198.18.0.5/30'])
+        self.assertEqual(data['outbounds'][0]['server'],'198.51.100.1')
+        self.assertEqual(data['route'],{'final':'tunnel'})
+        self.assertNotIn('dns',data)
+        self.assertEqual(Path(proxy['config']).stat().st_mode & 0o777,0o600)
+        self.assertIn('work',plan['connections'])
+        priv.validate_compiled_config_files(plan['connections'],self.root,os.getuid())
+        priv.validate_proxy_runtime_config(data,proxy,'vrpx1')
+
+    def test_proxy_split_and_two_proxy_connections(self):
+        self.policy['connections'] = {'work':'alternate','personal':'personal'}
+        self.policy['routing']['default']='personal'
+        self.save()
+        _, plan = self.compile()
+        self.assertEqual([x['kind'] for x in plan['connections'].values()],['proxy','proxy'])
+        self.assertNotEqual(plan['connections']['work']['addresses'],plan['connections']['personal']['addresses'])
+        self.assertEqual(plan['connections']['work']['network'],'both')
+        self.assertEqual(plan['connections']['work']['allowed'],['0.0.0.0/0'])
+
+    def test_proxy_split_with_wg_default(self):
+        self.policy['connections'] = {'work':'personal','personal':'work'}
+        self.policy['routing']['default']='personal'
+        self.save()
+        _, plan = self.compile()
+        self.assertEqual(plan['connections']['work']['kind'],'proxy')
+
+    def test_awg_plus_nested_proxy_profile(self):
+        (self.root/'amneziawg').mkdir()
+        (self.root/'amneziawg'/'awg.conf').write_text("""[Interface]
+PrivateKey = exampleprivate
+Address = 10.12.0.2/32
+Jc = 4
+Jmin = 50
+Jmax = 1000
+S1 = 15
+S2 = 15
+H1 = 123456
+H2 = 234567
+H3 = 345678
+H4 = 456789
+[Peer]
+PublicKey = examplepublic
+AllowedIPs = 0.0.0.0/0
+Endpoint = work.example:51820
+""")
+        (self.root/'proxy'/'provider').mkdir()
+        (self.root/'proxy'/'personal.json').rename(self.root/'proxy'/'provider'/'personal.json')
+        self.policy['connections']['work']='awg'
+        self.policy['connections']['personal']='provider/personal'
+        self.save()
+        def awg_adapter(path, target, resolver):
+            return cli.read_amneziawg(path, target.parent, resolver=resolver,
+                 require_full_tunnel=False, config_name=target.name,
+                 metadata_name=target.stem+'.meta.json', details=True)
+        _, plan=cli.composite_module().compile_policy(self.policy_file,
+            cli.profiles(), self.root, self.resolver,
+            adapters={'proxy':cli.compile_composite_proxy,'amneziawg':awg_adapter})
+        self.assertEqual(plan['connections']['work']['kind'],'amneziawg')
+        self.assertEqual(plan['connections']['personal']['kind'],'proxy')
+
+    def test_disallow_injected_dial_paths(self):
+        path=self.root/'proxy'/'personal.json'
+        base=json.loads(path.read_text())
+        for field, value in [('bind_interface','eth0'),('detour','direct'),
+                             ('routing_mark',10),('plugin','/bin/sh'),
+                             ('netns','host')]:
+            with self.subTest(field=field):
+                profile=base|{field:value}; path.write_text(json.dumps(profile))
+                with self.assertRaisesRegex(ValueError,'unsupported proxy option'):
+                    self.compile()
+        path.write_text(json.dumps(base))
+
+    def test_fail_closed_if_user_mutates_compiled_outbound(self):
+        _, plan = self.compile(); peer=plan['connections']['personal']
+        data=json.loads(Path(peer['config']).read_text())
+        data['inbounds'][0]['auto_route']=True
+        with self.assertRaisesRegex(RuntimeError,'unsafe composite proxy'):
+            priv.validate_proxy_runtime_config(data,peer,'vrpx1')
+        data['inbounds'][0]['auto_route']=False
+        data['outbounds'][0]['server']='9.9.9.9'
+        with self.assertRaisesRegex(RuntimeError,'unsafe composite proxy'):
+            priv.validate_proxy_runtime_config(data,peer,'vrpx1')
+
+    def test_host_exception_uses_proxy_tcp_udp_transport(self):
+        _, plan=self.compile()
+        rules = priv.host_forward_rules(plan['connections'],'veth123','vpn-route:vo_vrabc123-u1000')
+        self.assertIn('tcp',str(rules)); self.assertIn('udp',str(rules))
+        self.assertNotIn('192.0.2.1 tcp',str(rules))
+
+    def test_proxy_death_fails_session(self):
+        dead=mock.Mock(); dead.poll.return_value=1
+        with self.assertRaisesRegex(RuntimeError,'sing-box process exited'):
+            priv.assert_backends_alive([dead],[])
+
+class RuntimeProxyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        outbound = {'type':'vless','tag':'tunnel','server':'198.51.100.31',
+                    'server_port':443,'uuid':'test-uuid',
+                    'tls':{'enabled':True,'server_name':'example.org'}}
+        contract = load('runtime_proxy_contract_test', 'proxy_composite_contract.py')
+        config, _, address = contract.tunnel_config(outbound,0)
+        self.config = self.root/'px-0.json'; self.config.write_text(json.dumps(config))
+        self.peer = {'kind':'proxy','config':str(self.config),'endpoint':'198.51.100.31',
+                     'port':443,'network':'tcp','addresses':[address],
+                     'allowed':['0.0.0.0/0'],'mtu':1500,'dns':[]}
+
+    def test_runtime_is_sealed_and_pins_wan_for_dial(self):
+        if not hasattr(os, 'memfd_create'):
+            self.skipTest('Linux memfd unavailable')
+        calls=[]
+        def fake_run(args, **kwargs):
+            self.assertEqual(args[:3],['/sing-box','check','-c'])
+            self.assertIn('pass_fds',kwargs)
+            fd=kwargs['pass_fds'][0]
+            with open(f'/proc/self/fd/{fd}') as f:
+                data=json.load(f)
+            self.assertEqual(data['route']['default_interface'],'veth0')
+            self.assertNotIn('auto_detect_interface',data['route'])
+            self.assertEqual(data['outbounds'][0]['server'],'198.51.100.31')
+            self.assertFalse(data['inbounds'][0]['auto_route'])
+            calls.append(('check',data))
+            return __import__('subprocess').CompletedProcess(args,0,'','')
+        def fake_popen(args, **kwargs):
+            self.assertEqual(args[:3], ['/sing-box','run','-c'])
+            self.assertEqual(len(kwargs['pass_fds']),1)
+            calls.append(('run',None))
+            proc=mock.Mock();proc.poll.return_value=None
+            return proc
+        def fake_cmd(*args, **kwargs):
+            self.assertEqual(args,('/ip','link','show','dev','vrpx0'))
+            return __import__('types').SimpleNamespace(returncode=0)
+        created=[];processes=[]
+        with mock.patch.object(priv.subprocess,'run',side_effect=fake_run), \
+             mock.patch.object(priv.subprocess,'Popen',side_effect=fake_popen), \
+             mock.patch.object(priv,'cmd',side_effect=fake_cmd):
+            priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',created,processes)
+        self.assertEqual([step[0] for step in calls], ['check','run'])
+        self.assertEqual(created,['vrpx0']);self.assertEqual(len(processes),1)
+
+    def test_invalid_upstream_never_runs_process(self):
+        config=json.loads(self.config.read_text())
+        config['outbounds'][0]['bind_interface']='lo'
+        self.config.write_text(json.dumps(config))
+        with mock.patch.object(priv.subprocess,'Popen') as popen:
+            with self.assertRaisesRegex(RuntimeError,'unsafe composite proxy'):
+                priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',[],[])
+            popen.assert_not_called()
+
+    def test_proxy_guard_accepts_only_local_dnat_without_public_wan_fallback(self):
+        # The standalone sing-box backend has this exception.  The composite
+        # backend also needs it when the system TUN stack DNATs to loopback.
+        script = priv.guard_script({'personal':'vrpx1','work':'vrwg0'},
+            {'personal':self.peer, 'work':{'kind':'wireguard',
+             'endpoint':'203.0.113.14', 'port':51820,'network':'udp'}},
+            'veth0','work',['10.20.0.0/16'],{})
+        self.assertIn('ip daddr 127.0.0.1 ct status dnat counter accept',script)
+        self.assertNotIn('oifname "veth0" accept',script)
+        self.assertIn('oifname "veth0" ip daddr 198.51.100.31 tcp dport 443 accept',script)
+        self.assertIn('oifname "vrpx1" accept',script)
+        self.assertIn('oifname "vrwg0" drop',script)
+
+    def test_peer_without_proxy_keeps_strict_firewall_without_dnat_exception(self):
+        script = priv.guard_script({'work':'vrwg0','personal':'vrwg1'},
+            {'work':{'kind':'wireguard','endpoint':'203.0.113.14','port':51820,'network':'udp'},
+             'personal':{'kind':'wireguard','endpoint':'203.0.113.15','port':51820,'network':'udp'}},
+            'veth0','work',['10.20.0.0/16'],{})
+        self.assertNotIn('ct status dnat',script)
+
+    def test_proxy_hostnames_survive_endpoint_ip_pinning(self):
+        contract = load('proxy_host_authority_contract', 'proxy_composite_contract.py')
+        resolver = lambda _: '198.51.100.31'
+        original = {'type':'vmess','server':'server.example','server_port':443,
+                    'uuid':'test-uuid','tls':{'enabled':True},
+                    'transport':{'type':'ws','path':'/tunnel'}}
+        result, ip, port, network = contract.prepare_outbound(original,resolver)
+        self.assertEqual(ip,'198.51.100.31')
+        self.assertEqual(result['server'], '198.51.100.31')
+        self.assertEqual(result['tls']['server_name'], 'server.example')
+        self.assertEqual(result['transport']['headers']['Host'], 'server.example')
+        self.assertNotIn('server_name', original['tls'])
+        # Explicit SNI and HTTP Host in a provider config always take priority.
+        original['tls']['server_name']='edge.example'
+        original['transport']['headers']={'host':'cdn.example'}
+        result, *_ = contract.prepare_outbound(original,resolver)
+        self.assertEqual(result['tls']['server_name'],'edge.example')
+        self.assertEqual(result['transport']['headers'],{'host':'cdn.example'})
+
+    def test_proxy_other_http_transports_preserve_original_authority(self):
+        contract = load('proxy_http_host_contract', 'proxy_composite_contract.py')
+        for transport, field in [('http','host'),('httpupgrade','host')]:
+            original = {'type':'trojan','server':'edge.example','server_port':443,
+                        'password':'secret', 'tls':{'enabled':True},
+                        'transport':{'type':transport,'path':'/'}}
+            compiled, *_=contract.prepare_outbound(original, lambda _: '198.51.100.31')
+            self.assertEqual(compiled['transport'][field],
+                             ['edge.example'] if transport=='http' else 'edge.example')
+            contract.validate_outbound(compiled)
+
+    def test_tcp_endpoint_never_granted_udp_exception(self):
+        script=priv.guard_script({'p':'vrpx0','w':'vrwg1'},
+            {'p':self.peer,'w':{'endpoint':'203.0.113.1','port':51820,'network':'udp'}},
+            'veth0','w',['10.20.0.0/16'],{})
+        self.assertIn('ip daddr 198.51.100.31 tcp dport 443 accept',script)
+        self.assertNotIn('ip daddr 198.51.100.31 udp dport 443',script)
+        self.assertIn('ip daddr 203.0.113.1 udp dport 51820 accept',script)
+
+    def test_manifest_checks_proxy_kind_and_backend_binding(self):
+        second = self.root/'wg-1.conf'; second.write_text('test')
+        for file in (self.config, second): file.chmod(0o600)
+        connections={'default':self.peer, 'split':{'kind':'wireguard','config':str(second)}}
+        priv.validate_compiled_config_files(connections,self.root,os.getuid())
+        connections['split']['config'] = str(self.config)
+        with self.assertRaises(RuntimeError):
+            priv.validate_compiled_config_files(connections,self.root,os.getuid())
+
+if __name__ == "__main__":
+    unittest.main()

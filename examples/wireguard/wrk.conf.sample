@@ -1,0 +1,11 @@
+# Use your existing private WireGuard config; this is only a structure example.
+[Interface]
+PrivateKey = REPLACE_WITH_PRIVATE_KEY
+Address = 10.13.0.106/24
+DNS = 10.0.0.20
+
+[Peer]
+PublicKey = REPLACE_WITH_PEER_PUBLIC_KEY
+AllowedIPs = 0.0.0.0/0
+Endpoint = vpn.company.example:51888
+PersistentKeepalive = 25

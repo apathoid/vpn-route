@@ -1,0 +1,4 @@
+{
+  "type": "vless", "server": "vless.example.net", "server_port": 443,
+  "uuid": "REPLACE_WITH_UUID", "tls": {"enabled": true, "server_name": "vless.example.net"}
+}

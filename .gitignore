@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+result
+result-*
+.direnv/
+.env
+.env.*
+profiles/
+verification/
+*.log
+*.conf
+*.key
+*.pem

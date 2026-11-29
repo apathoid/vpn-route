@@ -1,0 +1,23 @@
+# Безопасность и границы
+
+**Внимание:** приложение управляет privileged сетевым состоянием. Данная версия перенесена из рабочего архива, а не прошла полноценный security audit. До использования на доверенной машине необходима native проверка. Не выдавайте NOPASSWD helper недоверенным локальным пользователям; имя namespace и принадлежность UID не являются полноценной защитой от злонамеренного авторизованного пользователя. Не позиционируйте network namespace как sandbox приложений или контейнер с изоляцией файлов/IPC.
+
+## Привилегии
+
+- NixOS-модуль разрешает `sudo -n` только на конкретный immutable `vpn-route-privileged`. `!use_pty` ограничен этой командой для сохранения controlling TTY. Не выдавать NOPASSWD для `ip`, `nsenter`, `bash`, `setpriv`, Python или произвольного backend binary. Не отключать `use_pty` глобально.
+- Helper проверяет SUDO_UID/GID, template namespace `vo_vr******-uUID`, host vs namespace, user-owned файлы/директории и наличие guard при входе; затем `ip netns exec` и `setpriv` сбрасывают uid/gid/groups, bounding/inheritable/ambient capabilities и включают `no_new_privs` до чтения environment/exec приложения.
+- Root-side composite manifest validation независима от unprivileged compiler. Не расширять поддерживаемую форму конфигов через неограниченный passthrough root. AWG и composite отвергают shell hooks/произвольные параметры, в отличие от standalone WG, который передаёт pinned wg config vopono: безопасность его интерпретации зависит от vopono, поэтому использовать только доверенные конфиги. Standalone proxy также требует доверенного источника, не считать его контракт равным более строгому composite.
+- В native review проверить file ownership/path/TOCTOU, symlink, uid/capability, environment, subprocess argv, root config parsing и права на runtime directory. Не утверждать отсутствие escalation только на основании unit-тестов.
+
+## Routing и DNS
+
+- Host `inet filter forward` должен существовать; исходная среда использовала `policy drop`. Helper не создаёт/не перестраивает глобальную политику. Добавляются узкие tagged forward правила к pinned endpoint IP/port и обратному трафику. GC удаляет только свои правила для отсутствующего namespace соответствующего UID; не flush ruleset.
+- Namespace guard устанавливается до допуска приложения, допускает loopback, выбранный tunnel и закреплённые transport endpoints. Composite не допускает fallback split route через default tunnel. Реальные backend, nftables hook ordering, conntrack, reload и IPv6 требуют проверки на целевой машине.
+- Endpoint DNS lookup происходит на хосте до запуска (не скрывается от host resolver). NSS isolation одиночных профилей opt-in (только nscd), composite по умолчанию маскирует также systemd-resolved sockets и сохраняет локальный resolver через bind при необходимости. Отключение composite NSS или application-level DoH может обходить split DNS. Host IPC/proxy sockets и уже запущенные GUI-процессы могут обходить network namespace. Не обещать абсолютную защиту от утечек.
+- Composite DoH не выполняет host DNS bootstrap и не возвращается к plaintext при TLS/HTTP failure. Bootstrap IPv4 направляется через выбранный tunnel, проверяется hostname сертификата; plaintext и DoH не смешиваются в одном suffix group. Relay запускается с uid/gid 65534 и без supplementary groups.
+
+## Secrets и эксплуатация
+
+Хранить реальные `.conf`/`.json` вне проекта и `/nix/store`, с ограниченным доступом (0600/0700). Не импортировать их через Nix path literal, `builtins.readFile` или `environment.etc.*.source`. Временные файлы/логи и diagnostics могут раскрывать endpoint, DNS и другие параметры; приватные логи не публиковать. В репозитории только synthetic fixtures и placeholders.
+
+`ready` означает готовность локального setup (или успешный optional probe), но не доказанный VPN handshake и не полную проверку маршрутов. Native приёмка: trusted test VM, проверить host firewall неизменность, tunnel loss, root helper termination, daemon/firewall reload, IPv6 и DNS утечки. См. [матрицу](../tests/ACCEPTANCE_MATRIX.md) и [STATUS](roadmap/STATUS.md).

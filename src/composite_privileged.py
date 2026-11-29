@@ -1,0 +1,635 @@
+#!/usr/bin/env python3
+"""Root-only namespace executor for declarative WG/AWG/sing-box composite policies.
+
+No shell, hooks, or VPN-client-supplied scripts are executed. Network changes
+are scoped to the calling user's vopono namespace; host FORWARD exceptions
+are paired with cleanup. The process lives until guardian closes stdin.
+"""
+import importlib.util
+import ipaddress
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+
+
+def die(message):
+    raise RuntimeError('vpn-route composite: ' + message)
+
+
+def cmd(*args, capture=False, check=True):
+    result = subprocess.run(list(map(str, args)), check=check,
+                            stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.PIPE if capture else None,
+                            text=True)
+    return result.stdout.strip() if capture else result
+
+
+def dns_contract_module():
+    path = os.environ.get('VPN_ROUTE_DNS_CONTRACT',
+                          str(Path(__file__).with_name('composite_dns_contract.py')))
+    spec = importlib.util.spec_from_file_location('vpn_route_dns_runtime_contract', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def proxy_contract_module():
+    path = os.environ.get('VPN_ROUTE_PROXY_CONTRACT', str(Path(__file__).with_name('proxy_composite_contract.py')))
+    spec = importlib.util.spec_from_file_location('vpn_route_proxy_runtime_contract', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def validate_proxy_runtime_config(config, peer, iface):
+    """Independent root-side validation of user-owned compiled TUN metadata.
+
+    The proxy outbound may contain authentication and TLS transport settings,
+    but cannot influence namespace routes, DNS, dial interface, or scripting.
+    """
+    try:
+        contract = proxy_contract_module()
+        index = int(iface.removeprefix('vrpx'))
+        expected, _, address = contract.tunnel_config(None, index)
+        inbound = expected['inbounds'][0]
+        if (not isinstance(config, dict) or set(config) != {'log', 'inbounds', 'outbounds', 'route'}
+                or config['inbounds'] != [inbound]
+                or config['route'] != {'final':'tunnel'}
+                or not isinstance(config['outbounds'], list) or len(config['outbounds']) != 1
+                or config['log'] != {'level':'warn', 'timestamp':True}
+                or peer['addresses'] != [address] or peer['mtu'] != 1500
+                or peer['allowed'] != ['0.0.0.0/0']):
+            die('unsafe composite proxy TUN configuration')
+        outbound = config['outbounds'][0]
+        contract.validate_outbound(outbound)
+        if (outbound['server'] != peer['endpoint'] or outbound['server_port'] != peer['port']):
+            die('unsafe composite proxy endpoint mismatch')
+        return True
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+        die('unsafe composite proxy configuration: ' + str(exc))
+
+
+def host_forward_rules(connections, host_iface, tag):
+    """Single source of per-transport host FORWARD permission generation."""
+    rules = []
+    for peer in connections.values():
+        for proto in ('tcp', 'udp'):
+            if peer['network'] not in (proto, 'both'):
+                continue
+            endpoint, port = peer['endpoint'], str(peer['port'])
+            rules.append(('insert', 'rule', 'inet', 'filter', 'forward',
+                          'iifname', host_iface, 'ip', 'daddr', endpoint, proto, 'dport', port,
+                          'counter', 'accept', 'comment', f'"{tag}:{proto}:{port}:out"'))
+            rules.append(('insert', 'rule', 'inet', 'filter', 'forward',
+                          'oifname', host_iface, 'ip', 'saddr', endpoint, proto, 'sport', port,
+                          'ct', 'state', 'established,related', 'counter', 'accept', 'comment',
+                          f'"{tag}:{proto}:{port}:back"'))
+    return rules
+
+
+def assert_backends_alive(proxy_processes, awg_processes):
+    if any(proc.poll() is not None for proc in proxy_processes):
+        die('sing-box process exited unexpectedly')
+    if any(proc.poll() is not None for proc in awg_processes):
+        die('AmneziaWG process exited unexpectedly')
+
+
+def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes):
+    """Start sing-box on a pre-authorized TUN without changing route tables.
+
+    Pass a sealed in-memory config to avoid mutable user-owned config paths at
+    the root execution boundary. Bind upstream dialing to the WAN veth.
+    """
+    config = json.loads(Path(peer['config']).read_text(encoding='utf-8'))
+    validate_proxy_runtime_config(config, peer, iface)
+    config['route']['default_interface'] = wan_iface
+    encoded = (json.dumps(config, ensure_ascii=False, sort_keys=True)+'\n').encode('utf-8')
+    if len(encoded) > 65536:
+        die('oversized composite sing-box runtime configuration')
+    if not hasattr(os, 'memfd_create'):
+        die('Linux memfd unavailable for immutable sing-box configuration')
+    fd = os.memfd_create('vpn-route-composite-sing-box', os.MFD_ALLOW_SEALING)
+    try:
+        os.write(fd, encoded)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK |
+                    fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE)
+        fdpath = f'/proc/self/fd/{fd}'
+        cmd_result = subprocess.run([singbox, 'check', '-c', fdpath], pass_fds=(fd,),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if cmd_result.returncode != 0:
+            die('sing-box rejected composite TUN config: ' + (cmd_result.stderr or cmd_result.stdout).strip())
+        proc = subprocess.Popen([singbox, 'run', '-c', fdpath], pass_fds=(fd,),
+                                stdin=subprocess.DEVNULL)
+    finally:
+        os.close(fd)
+    proxy_processes.append(proc)
+    for _ in range(100):
+        if proc.poll() is not None:
+            die('sing-box exited before TUN initialization')
+        if cmd(ip, 'link', 'show', 'dev', iface, check=False).returncode == 0:
+            created.append(iface)
+            return
+        time.sleep(0.1)
+    die('sing-box TUN interface did not become ready: ' + iface)
+
+
+def first_uncovered_route(destinations, allowed_ips):
+    """Find an IPv4 route not covered by the union of peer AllowedIPs.
+
+    Routes are normalized independently; merging adjacent destinations must
+    not require the peer to contain an identically aggregated AllowedIPs entry.
+    """
+    allowed_union = list(ipaddress.collapse_addresses(
+        ipaddress.ip_network(a, strict=False) for a in allowed_ips))
+    for destination in destinations:
+        network = ipaddress.ip_network(destination, strict=False)
+        if not any(network.subnet_of(allowed) for allowed in allowed_union):
+            return network
+    return None
+
+
+def guard_script(ifaces, connections, wan_iface, split_role, split_routes, dns_paths):
+    """Emit fail-closed policy and interface/route anti-failover constraints.
+
+    A vanished corporate route must NEVER silently fall through to the
+    personal VPN default route. DNS server exceptions are constrained to the
+    named DNS tunnel even if they overlap a split CIDR.
+    """
+    lines = ['table inet vpn_route_guard {',
+             ' chain output { type filter hook output priority 50; policy drop;',
+             ' oifname "lo" accept']
+    # Mirror the working standalone sing-box guard.  The system TUN stack
+    # can hand TCP flows to a local socket via DNAT before nft's output hook.
+    # A route lookup can still report the TUN oif for such packets: permit
+    # only packets DNAT'ed to loopback, never arbitrary external traffic.
+    if any(peer.get('kind') == 'proxy' for peer in connections.values()):
+        lines.append(' ip daddr 127.0.0.1 ct status dnat counter accept')
+    # An nft interval set scales to thousands of IPv4 destinations without
+    # adding thousands of filter rules. The manifest has already normalized
+    # and collapsed any overlapping/adjacent ranges.
+    use_set = len(split_routes) > 32
+    if use_set:
+        destinations = ', '.join(map(str, split_routes))
+        lines.insert(1, ' set split_dst { type ipv4_addr; flags interval; elements = { ' + destinations + ' }; }')
+    # Exact resolver destinations override broad split CIDRs, but only through
+    # the interface explicitly requested in the declarative policy.
+    for address, role in sorted(dns_paths.items()):
+        lines.append(f' ip daddr {address} oifname "{ifaces[role]}" accept')
+        lines.append(f' ip daddr {address} drop')
+    if use_set:
+        lines.append(f' ip daddr @split_dst oifname "{ifaces[split_role]}" accept')
+        lines.append(' ip daddr @split_dst drop')
+    else:
+        for route in sorted(split_routes, key=str):
+            lines.append(f' ip daddr {route} oifname "{ifaces[split_role]}" accept')
+            lines.append(f' ip daddr {route} drop')
+    # No public/unmatched destination may be forced through the work tunnel,
+    # even by an application binding an interface or after policy-route drift.
+    lines.append(f' oifname "{ifaces[split_role]}" drop')
+    default_role = next(role for role in ifaces if role != split_role)
+    lines.append(f' oifname "{ifaces[default_role]}" accept')
+    for peer in connections.values():
+        for proto in ('tcp','udp'):
+            if peer.get('network', 'udp') in (proto, 'both'):
+                lines.append(f' oifname "{wan_iface}" ip daddr {peer["endpoint"]} {proto} dport {peer["port"]} accept')
+    lines.extend([' }', '}'])
+    return '\n'.join(lines) + '\n'
+
+
+def start_tunnel(peer, iface, ip, wg, awg, awg_go, created, awg_processes):
+    """Start a validated kernel-WG or userspace-AWG tunnel.
+
+    The runtime protocol adapter does not own routes or firewall. That is the
+    composite policy engine's responsibility for either backend.
+    """
+    is_awg = peer['kind'] == 'amneziawg'
+    tool = awg if is_awg else wg
+    if is_awg:
+        process = subprocess.Popen([awg_go, '--foreground', iface],
+                                   stdin=subprocess.DEVNULL)
+        awg_processes.append(process)
+        for _ in range(60):
+            if process.poll() is not None:
+                die(f'AmneziaWG process exited before readiness: {iface}')
+            if (cmd(ip, 'link', 'show', 'dev', iface, check=False).returncode == 0
+                    and cmd(awg, 'show', iface, 'endpoints', check=False).returncode == 0):
+                break
+            time.sleep(0.1)
+        else:
+            die(f'AmneziaWG interface not ready: {iface}')
+    else:
+        cmd(ip, 'link', 'add', 'dev', iface, 'type', 'wireguard')
+    created.append(iface)
+    cmd(tool, 'setconf', iface, peer['config'])
+    # Verify that both backends actually applied the pinned endpoint
+    # and AllowedIPs from the compiled, validated profile.
+    actual = cmd(tool, 'show', iface, 'endpoints', capture=True).splitlines()
+    if len(actual) != 1 or actual[0].split()[-1] != f'{peer["endpoint"]}:{peer["port"]}':
+        die(f'{peer["kind"]} peer endpoint mismatch')
+    actual_allowed = cmd(tool, 'show', iface, 'allowed-ips', capture=True).splitlines()
+    if len(actual_allowed) != 1 or len(actual_allowed[0].split(None, 1)) != 2:
+        die(f'Expected exactly one {peer["kind"]} peer')
+    tokens = re.split(r'[,\s]+', actual_allowed[0].split(None, 1)[1].strip())
+    live_networks = {str(network) for token in tokens if token
+                     for network in [ipaddress.ip_network(token, strict=False)]
+                     if network.version == 4}
+    if live_networks != set(peer['allowed']):
+        die(f'{peer["kind"]} AllowedIPs mismatch')
+    for address in peer['addresses']:
+        cmd(ip, '-4', 'addr', 'add', address, 'dev', iface)
+    cmd(ip, 'link', 'set', 'dev', iface, 'mtu', str(peer['mtu']), 'up')
+
+
+def apply_split_routes(ip, networks, iface):
+    """Install many already-validated IPv4 routes with one iproute2 process.
+
+    Never interpolate unvalidated values or execute a shell. The manifest
+    validator canonicalizes network literals before calling this function.
+    """
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', iface):
+        die('invalid split interface')
+    lines = []
+    for network in networks:
+        parsed = ipaddress.ip_network(str(network), strict=False)
+        if parsed.version != 4 or parsed.prefixlen == 0 or str(parsed) != str(network):
+            die('invalid split route')
+        lines.append(f'route replace {parsed} dev {iface}')
+    if not lines:
+        die('missing split routes')
+    subprocess.run([ip, '-4', '-batch', '-'], input='\n'.join(lines) + '\n',
+                   text=True, check=True)
+
+
+
+def dns_upstreams(dns):
+    yield from dns['default_servers']
+    for rule in dns['rules']:
+        yield from rule['servers']
+
+
+def doh_key(entry):
+    return json.dumps(entry, sort_keys=True)
+
+
+def dnsmasq_arguments(binary, dns, doh_ports=None):
+    """Build a self-contained resolver invocation from validated policy data.
+
+    No host dnsmasq.conf (which may refer to external interfaces, resolvers,
+    or DHCP settings), and no PID file in the host's /run directory. The
+    standalone --pid-file option is the documented way to disable PID files;
+    --no-pid-file is NOT a dnsmasq option.
+    """
+    args = [binary, '--no-daemon', '--conf-file=/dev/null', '--no-resolv',
+            '--no-hosts', '--no-poll', '--bind-interfaces',
+            '--listen-address=127.0.0.1', '--port=53', '--pid-file',
+            '--cache-size=500']
+    def destination(entry):
+        if isinstance(entry, str):
+            return entry
+        key = doh_key(entry)
+        port = (doh_ports or {}).get(key, 1053)
+        if type(port) is not int or not 1024 <= port <= 65535:
+            die('invalid DoH local port')
+        return f'127.0.0.1#{port}'
+    for server in dns['default_servers']:
+        args.append(f'--server={destination(server)}')
+    for rule in dns['rules']:
+        for suffix in rule['suffixes']:
+            for server in rule['servers']:
+                args.append(f'--server=/{suffix}/{destination(server)}')
+    return args
+
+
+def start_doh_forwarder(upstream):
+    """Launch a dedicated, unprivileged loopback relay with pinned bootstrap."""
+    binary = os.environ['VPN_ROUTE_PYTHON']
+    forwarder = os.environ['VPN_ROUTE_DOH_FORWARDER']
+    ca_file = os.environ['VPN_ROUTE_DOH_CA_FILE']
+    proc = subprocess.Popen(
+        [binary, '-I', '-B', forwarder, json.dumps(upstream, sort_keys=True)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=None,
+        env={'VPN_ROUTE_DOH_CA_FILE': ca_file, 'LANG': 'C'},
+        user=65534, group=65534, extra_groups=())
+    ready, _, _ = select.select([proc.stdout], [], [], 5.0)
+    if not ready:
+        proc.terminate()
+        try: proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill(); proc.wait()
+        die('DoH forwarder failed to announce readiness')
+    line = proc.stdout.readline().decode('ascii', errors='replace').strip()
+    proc.stdout.close()
+    match = re.fullmatch(r'READY ([0-9]{4,5})', line)
+    if not match or proc.poll() is not None:
+        proc.terminate()
+        proc.wait(timeout=3)
+        die('DoH forwarder exited before readiness: ' + line[:80])
+    port = int(match.group(1))
+    if not 1024 <= port <= 65535:
+        proc.terminate(); proc.wait(timeout=3)
+        die('DoH forwarder returned invalid port')
+    return proc, port
+
+
+def preflight_dnsmasq(args):
+    """Reject invalid resolver options before installing any network state."""
+    try:
+        cmd(*args, '--test', capture=True)
+    except subprocess.CalledProcessError as exc:
+        die('DNS forwarder rejected its configuration: '
+            + (exc.stderr or exc.stdout or str(exc)).strip())
+
+
+def validate_compiled_config_files(connections, directory, invoking_uid):
+    """Validate two distinct, owned compiled files independent of JSON key order.
+
+    The compiler assigns wg-0.conf/wg-1.conf in insertion order, but the
+    manifest is encoded with sort_keys=True. The runtime must not associate
+    those filenames with dictionary iteration order. Check membership and
+    uniqueness instead; still prohibit any other file or path redirection.
+    """
+    for peer in connections.values():
+        if not isinstance(peer, dict) or peer.get('kind') not in ('wireguard', 'amneziawg', 'proxy'):
+            die('invalid compiled VPN configuration metadata')
+    seen = set()
+    for peer in connections.values():
+        if not isinstance(peer, dict) or not isinstance(peer.get('config'), str):
+            die('invalid compiled VPN configuration metadata')
+        conf = Path(peer['config'])
+        if (conf.parent != directory or not re.fullmatch(r'(?:wg-[01]\.conf|px-[01]\.json)',conf.name)
+                or conf.name in seen or conf.is_symlink() or not conf.is_file()
+                or conf.stat().st_uid != int(invoking_uid)
+                or (conf.stat().st_mode & 0o777) != 0o600
+                or conf.stat().st_size > 65536):
+            die('unsafe compiled VPN configuration')
+        if (peer['kind'] == 'proxy') != conf.name.startswith('px-'):
+            die('compiled VPN configuration kind/path mismatch')
+        seen.add(conf.name)
+    if (len(seen) != 2 or {name.split('-')[1][0] for name in seen} != {'0', '1'}):
+        die('missing or duplicated compiled VPN configuration')
+
+
+def main():
+    if len(sys.argv) != 6 or sys.argv[1] != 'composite' or os.geteuid() != 0:
+        die('usage: composite-privileged composite CONFIG none 1 both')
+    _, _, filename, ip_arg, port_arg, network = sys.argv
+    if (ip_arg, port_arg, network) != ('none', '1', 'both'):
+        die('unexpected composite arguments')
+    invoking_uid = os.environ.get('SUDO_UID', '')
+    if not invoking_uid.isdecimal() or not invoking_uid or int(invoking_uid) == 0:
+        die('invalid sudo identity')
+    ip = os.environ['VPN_ROUTE_IP']; wg = os.environ['VPN_ROUTE_WG']
+    nft = os.environ['VPN_ROUTE_NFT']; nsenter = os.environ['VPN_ROUTE_NSENTER']
+    dnsmasq = os.environ['VPN_ROUTE_DNSMASQ']
+    awg = os.environ['VPN_ROUTE_AWG']
+    awg_go = os.environ['VPN_ROUTE_AMNEZIAWG_GO']
+    singbox = os.environ['VPN_ROUTE_SINGBOX']
+
+    def host(*args, capture=False):
+        return cmd(nsenter, '--net=/proc/1/ns/net', '--', *args, capture=capture)
+
+    if cmd('readlink', '/proc/self/ns/net', capture=True) == cmd('readlink', '/proc/1/ns/net', capture=True):
+        die('refusing host network namespace')
+    namespace = cmd(ip, 'netns', 'identify', str(os.getpid()), capture=True).splitlines()[0]
+    if not re.fullmatch(r'vo_vr[0-9a-f]{6}-u'+re.escape(invoking_uid), namespace):
+        die('unexpected or unowned namespace')
+    file = Path(filename)
+    if (file.name != 'composite.json' or file.is_symlink() or not file.is_file()
+            or file.stat().st_uid != int(invoking_uid) or (file.stat().st_mode & 0o777) != 0o600
+            or file.stat().st_size > 1024 * 1024):
+        die('unsafe runtime manifest')
+    directory = file.parent
+    if directory.is_symlink() or directory.stat().st_uid != int(invoking_uid) or (directory.stat().st_mode & 0o777) != 0o700:
+        die('unsafe runtime directory')
+    plan = json.loads(file.read_text(encoding='utf-8'))
+    if set(plan) != {'version','default','split','routes','connections','dns'} or type(plan['version']) is not int or plan['version'] != 1:
+        die('invalid manifest keys')
+    connections = plan['connections']
+    if not isinstance(connections, dict) or len(connections) != 2 or plan['default'] not in connections or plan['split'] not in connections or plan['default'] == plan['split']:
+        die('invalid connection roles')
+    if not isinstance(plan['routes'], list) or not 1 <= len(plan['routes']) <= 4096:
+        die('invalid routes')
+    routes = []
+    for subnet in plan['routes']:
+        network = ipaddress.ip_network(subnet, strict=False)
+        if network.version != 4 or network.prefixlen == 0 or str(network) != subnet:
+            die('invalid route')
+        routes.append(network)
+    if len(set(routes)) != len(routes):
+        die('duplicate route')
+    # Reject noncanonical or overlapping networks rather than allowing a
+    # crafted manifest to bypass the compiler's CIDR normalization.
+    if list(ipaddress.collapse_addresses(routes)) != routes:
+        die('routes must be canonical non-overlapping CIDRs')
+    dns = plan['dns']
+    def valid_ip(value):
+        addr = ipaddress.ip_address(value)
+        if addr.version != 4 or addr.is_multicast or addr.is_loopback or addr.is_unspecified or addr.is_link_local or str(addr) != value:
+            die('invalid IP address')
+        return value
+    validate_compiled_config_files(connections, directory, invoking_uid)
+    ifaces = {}
+    for i, (role, peer) in enumerate(connections.items()):
+        if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', role)
+                or set(peer) != {'kind', 'config', 'endpoint', 'port', 'network', 'addresses', 'mtu', 'allowed', 'dns'}
+                or peer['kind'] not in ('wireguard', 'amneziawg', 'proxy')
+                or peer['network'] not in (('tcp','udp','both') if peer['kind']=='proxy' else ('udp',))):
+            die('unsupported or invalid connection backend')
+        pinned = valid_ip(peer['endpoint'])
+        if type(peer['port']) is not int or not 1 <= peer['port'] <= 65535:
+            die('invalid transport port')
+        conf = Path(peer['config'])
+        content = conf.read_text(encoding='utf-8')
+        if peer['kind'] != 'proxy':
+            # Pin-check actual config. `wg setconf` never runs shell hooks.
+            actual = [line.split('=', 1)[1].strip() for line in content.splitlines()
+                      if re.match(r'^\s*Endpoint\s*=', line, re.I)]
+            if actual != [f'{pinned}:{peer["port"]}']:
+                die('WireGuard endpoint is not pinned to manifest')
+        if not isinstance(peer['addresses'], list) or not peer['addresses'] or len(peer['addresses']) > 8:
+            die('invalid interface addresses')
+        for addr in peer['addresses']:
+            parsed = ipaddress.ip_interface(addr)
+            if parsed.version != 4 or str(parsed) != addr:
+                die('invalid interface address')
+        if type(peer['mtu']) is not int or not 576 <= peer['mtu'] <= 1500:
+            die('invalid MTU')
+        if not isinstance(peer['allowed'], list) or not peer['allowed']:
+            die('invalid AllowedIPs metadata')
+        allowed = [ipaddress.ip_network(x, strict=False) for x in peer['allowed']]
+        if any(n.version != 4 for n in allowed) or not allowed:
+            die('invalid AllowedIPs')
+        # AWG userspace UAPI sockets may share a mount namespace across VPN
+        # sessions; a namespace-specific interface name avoids collisions.
+        if peer['kind'] == 'proxy':
+            proxy_index = Path(peer['config']).stem.split('-')[-1]
+            ifaces[role] = f'vrpx{proxy_index}'
+            validate_proxy_runtime_config(json.loads(content),peer,ifaces[role])
+        else:
+            ifaces[role] = (f'vrag{namespace[5:11]}{i}' if peer['kind'] == 'amneziawg'
+                            else f'vrwg{i}')
+    if len({(c['endpoint'],c['port']) for c in connections.values()}) != 2:
+        die('duplicate transport endpoints')
+    address_networks = [[ipaddress.ip_interface(addr).network for addr in peer['addresses']]
+                        for peer in connections.values()]
+    if any(a.overlaps(b) for a in address_networks[0] for b in address_networks[1]):
+        die('overlapping WG interface networks')
+    default_peer = connections[plan['default']]
+    split_peer = connections[plan['split']]
+    if '0.0.0.0/0' not in default_peer['allowed']:
+        die('default tunnel must be full tunnel')
+    # Independently check the full AllowedIPs union. An aggregated route is
+    # valid when multiple peer prefixes collectively cover every address.
+    if first_uncovered_route(routes, split_peer['allowed']) is not None:
+        die('split route outside peer AllowedIPs')
+    for peer in connections.values():
+        addr = ipaddress.ip_address(peer['endpoint'])
+        if any(addr in route for route in routes):
+            die('endpoint captured by split route')
+    # Independently validate the complete DNS contract from the untrusted,
+    # user-owned manifest. DoH URL, pinned IP, role and suffixes must remain
+    # canonical, with no implicit host DNS lookup or fallback.
+    try:
+        normalized_dns, desired_dns_routes = dns_contract_module().normalize_policy(
+            dns, connections, plan['default'], plan['split'], routes)
+    except (ValueError, TypeError, KeyError) as exc:
+        die('unsafe DNS policy: ' + str(exc))
+    if normalized_dns != dns:
+        die('noncanonical compiled DNS policy')
+    dnsmasq_args = dnsmasq_arguments(dnsmasq, dns)
+    # Validate parser options BEFORE modifying the namespace, installing
+    # forwarding exceptions or starting either VPN. This requires no DNS
+    # socket and exposes incompatible dnsmasq builds as a clear error.
+    preflight_dnsmasq(dnsmasq_args)
+    wan = cmd(ip, '-o', '-4', 'route', 'show', 'default', capture=True)
+    match = re.search(r'\bvia\s+(\S+)\s+dev\s+([\w.-]+)', wan)
+    if not match:
+        die('missing namespace WAN gateway')
+    gateway, wan_iface = match.groups()
+    valid_ip(gateway)
+    if len(wan_iface) > 15:
+        die('invalid WAN interface')
+    own_link = cmd(ip, '-o', 'link', 'show', 'dev', wan_iface, capture=True)
+    match = re.search(r'@if(\d+):', own_link)
+    if not match:
+        die('missing veth peer')
+    peer_index = match.group(1)
+    host_links = host(ip, '-o', 'link', 'show', capture=True)
+    host_iface = None
+    for line in host_links.splitlines():
+        if line.startswith(peer_index + ': '):
+            host_iface = line.split()[1].split('@')[0].rstrip(':')
+            break
+    if not host_iface or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', host_iface):
+        die('missing host veth')
+    if f'link-netns {namespace}' not in host(ip, '-d', '-o', 'link', 'show', 'dev', host_iface, capture=True):
+        die('wrong host veth namespace')
+    host(nft, '-j', 'list', 'chain', 'inet', 'filter', 'forward', capture=True)
+    tag = f'vpn-route:{namespace}'
+    created = []
+    awg_processes = []
+    proxy_processes = []
+    dns_process = None
+    doh_processes = []
+
+    def cleanup():
+        nonlocal dns_process
+        if dns_process is not None:
+            dns_process.terminate()
+            try: dns_process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                dns_process.kill(); dns_process.wait()
+        for proc in reversed(doh_processes + proxy_processes + awg_processes):
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill(); proc.wait()
+        for iface in reversed(created):
+            if cmd(ip, 'link', 'show', 'dev', iface, check=False).returncode == 0:
+                cmd(ip, 'link', 'del', 'dev', iface, check=False)
+        try:
+            ruleset = json.loads(host(nft, '-j', '-a', 'list', 'chain', 'inet', 'filter', 'forward', capture=True))
+            handles = [rule['rule']['handle'] for rule in ruleset.get('nftables', [])
+                       if 'rule' in rule and str(rule['rule'].get('comment', '')).startswith(tag+':')]
+            for handle in handles:
+                host(nft, 'delete', 'rule', 'inet', 'filter', 'forward', 'handle', str(handle))
+        except (subprocess.CalledProcessError, KeyError, ValueError) as exc:
+            print(f'vpn-route: WARNING cleanup failed: {exc}', file=sys.stderr)
+
+    def terminate(signum, _frame):
+        raise InterruptedError(f'signal {signum}')
+
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGINT, terminate)
+    try:
+        # Fail closed BEFORE installing host forwarding permissions.
+        script = guard_script(ifaces, connections, wan_iface, plan['split'], routes, desired_dns_routes)
+        subprocess.run([nft, '-f', '-'], input=script, text=True, check=True)
+        # Install endpoint routes on veth even after the default VPN route changes.
+        for peer in connections.values():
+            cmd(ip, '-4', 'route', 'replace', f'{peer["endpoint"]}/32', 'via', gateway, 'dev', wan_iface)
+        # Host exceptions are confined to each pinned endpoint and transport.
+        for rule in host_forward_rules(connections, host_iface, tag):
+            host(nft, *rule)
+        for role, peer in connections.items():
+            if peer['kind'] == 'proxy':
+                start_proxy(peer, ifaces[role], wan_iface, ip, singbox, created, proxy_processes)
+            else:
+                start_tunnel(peer, ifaces[role], ip, wg, awg, awg_go, created, awg_processes)
+        cmd(ip, '-4', 'route', 'replace', 'default', 'dev', ifaces[plan['default']])
+        # Corporate destinations override the default VPN; process large
+        # route sets in one iproute2 batch instead of thousands of subprocesses.
+        apply_split_routes(ip, routes, ifaces[plan['split']])
+        # DNS servers can be outside the corporate CIDR list: pin those explicitly.
+        # Route every literal DNS transport destination (plain DNS IP or
+        # DoH bootstrap IP) through its explicitly assigned VPN interface.
+        for server, role in desired_dns_routes.items():
+            cmd(ip, '-4', 'route', 'replace', f'{server}/32', 'dev', ifaces[role])
+        # Each DoH upstream has its own unprivileged loopback listener.
+        # dnsmasq never contacts the DoH bootstrap host directly.
+        doh_ports = {}
+        for server in dns_upstreams(dns):
+            if isinstance(server, dict) and doh_key(server) not in doh_ports:
+                process, port = start_doh_forwarder(server)
+                doh_processes.append(process)
+                doh_ports[doh_key(server)] = port
+        dnsmasq_args = dnsmasq_arguments(dnsmasq, dns, doh_ports)
+        preflight_dnsmasq(dnsmasq_args)
+        dns_process = subprocess.Popen(dnsmasq_args, stdin=subprocess.DEVNULL)
+        time.sleep(0.2)
+        if dns_process.poll() is not None:
+            die('DNS forwarder failed to start')
+        # Detect an already-dead resolver before advertising readiness.
+        ready_file = directory / 'helper-ready'
+        ready_file.touch(mode=0o600)
+        os.chmod(ready_file, 0o600)
+        while True:
+            assert_backends_alive(proxy_processes, awg_processes)
+            if any(process.poll() is not None for process in doh_processes):
+                die('DoH forwarder exited unexpectedly')
+            if dns_process.poll() is not None:
+                die('DNS forwarder exited unexpectedly')
+            ready, _, _ = select.select([sys.stdin.buffer], [], [], 0.5)
+            if ready and not sys.stdin.buffer.read(1):
+                break
+            if ready:  # supervisor wrote stop or closed control FIFO
+                break
+    finally:
+        cleanup()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError, InterruptedError) as exc:
+        print('vpn-route composite:', exc, file=sys.stderr)
+        sys.exit(1)

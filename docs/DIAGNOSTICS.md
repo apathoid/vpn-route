@@ -1,0 +1,131 @@
+# Диагностика
+
+### Диагностика VPN: команда `check`
+
+```bash
+vpn-route check wrk                          # HTTPS GET через VPN, отдельный временный namespace
+vpn-route check wrk-split-proxy              # проверка полного маршрута composite
+vpn-route check --shared wrk                 # проверить уже запущенный shared, либо создать его
+vpn-route check --url https://example.com/ --timeout 15 wrk
+vpn-route check --ping-server wrk            # ICMP к адресу Endpoint с хоста (без VPN)
+vpn-route check --ping-server xeovo xeovo-uk # один вложенный sing-box профиль
+vpn-route check xeovo                        # HTTPS: все профили из каталогов xeovo/ и вложенных
+vpn-route check --ping-server xeovo          # ICMP: все серверы профилей группы xeovo
+vpn-route check --group xeovo                # явно выбрать группу (даже если есть профиль xeovo)
+vpn-route check xeovo europe                 # все профили под xeovo/europe/
+vpn-route check --color=always xeovo          # ANSI-цвета даже при перенаправлении
+vpn-route check --no-color xeovo              # всегда обычный текст (например, в лог)
+vpn-route check --help
+```
+
+По умолчанию выполняется **полный HTTPS GET** к `https://example.com/` внутри
+временного изолированного namespace. `curl` загружает ответ, но не выводит HTML:
+вместо него показываются итоговый HTTP-код, длительность и IP удалённого узла.
+Успешным считается HTTP-ответ без ошибки (после не более трёх перенаправлений);
+DNS, TLS, timeout, HTTP 4xx/5xx, недоступный туннель и ошибки `curl`
+возвращают ненулевой код завершения. Поддерживаются собственные HTTP/HTTPS URL,
+в том числе внутренние корпоративные endpoints. Внешний запрос отправляется
+выбранному сайту, а не на VPN-сервер. `--timeout` ограничен 1–60 секундами;
+по умолчанию 10 секунд. Передача учётных данных прямо в URL запрещена.
+`curl` запускается без использования HTTP-прокси из окружения (`--noproxy '*'`).
+
+**Важно:** проверка HTTP демонстрирует достижимость *конкретного URL через
+выбранную сетевую политику*, а не гарантирует, что каждый маршрут composite
+использует нужный VPN. В split-профиле URL может идти через default-соединение;
+для проверки корпоративного маршрута укажи URL ресурса из этого маршрута.
+
+`--shared` использует (или создаёт) общий namespace и **на время запроса
+считается настоящим приложением**: после окончания проверки запускается
+обычный 30-секундный idle timer, если других приложений нет. Без `--shared`
+временный namespace закрывается немедленно по завершении проверки; работающий
+общий namespace не затрагивается.
+
+`--ping-server` не запускает VPN. Он разрешает адрес(а) endpoint из
+выбранного профиля и отправляет один ICMP echo к каждому **с хоста**; для
+composite проверяются оба endpoint. Отсутствие ответа **не означает**
+недоступность WireGuard, AmneziaWG или sing-box: сервер может запрещать ICMP.
+Ответ на ping также **не подтверждает** UDP/TCP-доступность порта, VPN-handshake,
+авторизацию или корректность DNS/маршрутизации внутри туннеля.
+
+Для `proxy`-конфигураций (`vmess`, `vless`, `trojan`, `shadowsocks`) команда
+`--ping-server` извлекает поле `server` и отправляет ICMP echo к разрешённому
+IPv4. Это **не** TCP-подключение к `server_port` и **не** проверка авторизации
+или TLS прокси. Надёжнее проверять HTTPS через обычный `vpn-route check`.
+
+**Проверка групп.** Название группы соответствует пути к подкаталогу под
+`wireguard/`, `amneziawg/`, `proxy/` или `routes/`, без имени каталога backend.
+Например, файлы `proxy/xeovo/de.json` и `proxy/xeovo/europe/uk.json`
+относятся к группе `xeovo`; команда `vpn-route check xeovo` проверит оба
+профиля. Вложенные группы можно указать как `xeovo europe` или
+`xeovo/europe`. Группа объединяет профили с одинаковым префиксом пути
+независимо от backend. Все члены проверяются **последовательно**, в порядке
+имён, с итогом `N/M passed`; ошибки отдельных профилей не прерывают остальные.
+После каждой проверки выводится явный `PASS`/`FAIL` с именем профиля, а в конце
+результаты дополнительно сгруппированы по состоянию — сначала `PASSED`, затем
+`FAILED`, с кодом ошибки у неуспешных профилей:
+
+```text
+vpn-route: group xeovo: 3/4 passed, 1 failed
+  PASSED (3):
+    xeovo/de
+    xeovo/fr
+    xeovo/uk
+  FAILED (1):
+    xeovo/nl (exit 22)
+```
+
+В терминале успешные профили подсвечиваются **зелёным**, неуспешные —
+**красным**. При перенаправлении вывода (или без TTY) ANSI-последовательности
+не добавляются. `--color=always` принудительно включает цвета, `--no-color`
+или `--color=never` отключают их; `NO_COLOR` и `CLICOLOR=0` также отключают
+автоматическую подсветку. В одиночных проверках тоже выводится статус
+`PASS`/`FAIL`; в режиме `--ping-server` цветом выделяется и ICMP-результат
+каждого endpoint. Код завершения 0 возвращается только тогда, когда все
+проверки успешны.
+
+Если существуют одновременно профиль `xeovo` и каталог `xeovo/`, приоритет
+остаётся за **отдельным профилем**. Используй `vpn-route check --group xeovo`,
+чтобы принудительно выбрать каталог. Пустые и несуществующие группы не
+принимаются; `--ping-server` и `--shared` нельзя сочетать, как и в одиночной
+проверке. Обычная групповая HTTPS-проверка создаёт отдельный временный
+namespace для каждого профиля. При `--shared` могут быть созданы отдельные
+общие сессии для **каждого** профиля с обычным таймером простоя.
+
+### Проверка shell
+
+```bash
+vpn-route run wrk zsh
+# уже внутри:
+tty
+stty size
+ps -o pid,ppid,pgid,sid,tpgid,stat,cmd -p $$
+# проверь Tab, Backspace, Ctrl+C, вставку из буфера, resize, затем:
+exit
+```
+
+`stty size` должен отражать реальные строки и столбцы; `PGID` и `TPGID` для shell должны совпадать при активном интерактивном вводе. Затем проверь, что правила исчезли после завершения:
+
+```bash
+sudo nft -a list chain inet filter forward | grep 'vpn-route:'
+```
+
+### Внешняя проверка готовности (необязательная)
+
+```bash
+VPN_ROUTE_PROBE_URL='https://1.1.1.1/cdn-cgi/trace' vpn-route run wrk zsh
+```
+
+По умолчанию проверяется только готовность root-helper и kill switch. Если нужна проверка WireGuard handshake или достижимости внутреннего ресурса до запуска приложения, можно задать конкретный доступный health URL через `VPN_ROUTE_PROBE_URL`.
+
+## Различение причин сетевого сбоя
+
+- `systemctl status vopono-daemon` / `journalctl -u vopono-daemon` — состояние daemon. Не перезапускайте его при активных приложениях без понимания последствий.
+- `vpn-route check --ping-server PROFILE` — ICMP с хоста, не VPN handshake. `vpn-route check PROFILE` — прикладной HTTP(S) запрос через namespace.
+- В isolated shell: `ip -4 route`, `ip -4 route get ADDRESS`, `getent ahostsv4 example.com`, `cat /etc/resolv.conf`, `curl -4 --noproxy '*' --max-time 10 https://1.1.1.1/cdn-cgi/trace` для отделения DNS от IP-доступности. Не отправляйте реальные ключи и полные конфиги в логи.
+- Для composite проверьте отдельно реальный ресурс в split CIDR, внешний ресурс по default route и DNS suffix. Общий PASS не проверяет второй tunnel.
+- При включении глобального VPN или смене NetworkManager профиля сравните host `ip -4 route get ENDPOINT`, `ip rule`, firewall, host-side veth forwarding до и после. Не удаляйте kill switch и не расширяйте firewall до allow-all для диагностики. Эта комбинация ещё не принята как поддержанная.
+- Внешний HTTPS probe может быть недоступен даже при работающем VPN; выбирайте адрес согласно цели проверки. Для старого shared manager изменение профиля/окружения не является hot reload.
+
+## Native acceptance
+
+Используйте тестовые профили и отдельную машину/VM. По [матрице](../tests/ACCEPTANCE_MATRIX.md) подтвердите IPv4 routing, блокирование direct/неправильного tunnel, DNS и IPv6 leak checks, сброс capabilities, TTY, остановку и cleanup при ошибках. Записывайте версию vopono/nixpkgs/backend, команды, наблюдения, выходные коды и ограничения, удаляя секреты.

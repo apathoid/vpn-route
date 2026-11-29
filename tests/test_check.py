@@ -1,0 +1,360 @@
+"""Command-level VPN reachability probes; no host network or root required."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+MODULE = (Path(__file__).resolve().parents[1] / "src") / 'cli.py'
+spec = importlib.util.spec_from_file_location('vpnroute_check', MODULE)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for directory in ('wireguard', 'amneziawg', 'proxy', 'routes'):
+            (self.root / directory).mkdir()
+        (self.root / 'wireguard' / 'wrk.conf').write_text(
+            '[Interface]\nAddress=10.0.0.2/24\n'
+            '[Peer]\nEndpoint = work.example:51820 #comment\n')
+        (self.root / 'amneziawg' / 'awg.conf').write_text(
+            '[Interface]\nJc = 1\n[Peer]\nEndpoint = awg.example:51888\n')
+        (self.root / 'proxy' / 'prox.json').write_text(json.dumps({
+            'type': 'trojan', 'server': 'proxy.example', 'server_port': 443, 'password': 'secret'}))
+        (self.root / 'routes' / 'combo.json').write_text(json.dumps({
+            'version': 1, 'connections': {'work': 'wrk', 'personal': 'prox'}}))
+        env = mock.patch.dict(os.environ, {'VPN_ROUTE_PROFILE_DIR': str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_https_check_is_ephemeral_by_default_and_never_dumps_html(self):
+        with mock.patch.object(m, 'run', return_value=0) as launch, \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(m.main(['check', 'wrk']), 0)
+        params = launch.call_args.args[0]
+        self.assertEqual(params[:3], ['--isolated', 'wrk', '--'])
+        self.assertEqual(params[3], 'curl')
+        self.assertIn('https://example.com/', params)
+        self.assertIn('--noproxy', params)
+        self.assertIn('--fail', params)
+        self.assertIn('--max-time', params)
+        self.assertEqual(params[params.index('--output') + 1], '/dev/null')
+        self.assertEqual(params[-2:], ['--', 'https://example.com/'])
+
+    def test_custom_url_nested_profile_shared_and_timeout(self):
+        (self.root / 'wireguard' / 'region').mkdir()
+        (self.root / 'wireguard' / 'region' / 'eu.conf').write_text('stub')
+        with mock.patch.object(m, 'run', return_value=0) as launch, \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(m.main(['check', '--shared', '--url', 'http://intranet.example/check',
+                                     '--timeout', '12', 'region', 'eu']), 0)
+        params = launch.call_args.args[0]
+        self.assertEqual(params[:3], ['--shared', 'region/eu', '--'])
+        self.assertEqual(params[params.index('--max-time') + 1], '12')
+        self.assertEqual(params[-1], 'http://intranet.example/check')
+
+    def test_http_check_preserves_failures(self):
+        with mock.patch.object(m, 'run', return_value=22), \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(m.main(['check', 'wrk']), 22)
+
+    def test_invalid_url_or_timeout_prevents_launch(self):
+        invalid = ['ftp://server/file', 'https://u:p@example.com',
+                   'https://example.com:99999', 'https://example.com/#token',
+                   'https://example.com/\n--output', '//example.com',
+                   'https://example.com:0', 'https://']
+        for url in invalid:
+            with self.subTest(url=url), mock.patch.object(m, 'run') as launch:
+                with self.assertRaises(ValueError):
+                    m.main(['check', '--url', url, 'wrk'])
+                launch.assert_not_called()
+        for timeout in ('0', '61'):
+            with self.subTest(timeout=timeout), mock.patch.object(m, 'run') as launch:
+                with self.assertRaises(ValueError):
+                    m.main(['check', '--timeout', timeout, 'wrk'])
+                launch.assert_not_called()
+
+    def test_icmp_endpoint_check_for_wireguard_aws_and_proxy(self):
+        mapping = {'work.example': '192.0.2.1', 'awg.example': '192.0.2.2',
+                   'proxy.example': '192.0.2.3'}
+        fake = mock.Mock(returncode=0)
+        for name, ip in [('wrk', '192.0.2.1'), ('awg', '192.0.2.2'), ('prox', '192.0.2.3')]:
+            with self.subTest(name=name), \
+                 mock.patch.object(m, 'resolve_ipv4', side_effect=lambda host: mapping[host]), \
+                 mock.patch.object(m.subprocess, 'run', return_value=fake) as ping, \
+                 mock.patch.object(m, 'run') as launch, \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(m.main(['check', '--ping-server', name]), 0)
+                ping.assert_called_once()
+                args = ping.call_args.args[0]
+                self.assertEqual(args[:6], ['ping', '-4', '-n', '-c', '1', '-W'])
+                self.assertEqual(args[-1], ip)
+                self.assertIn('ICMP reply', output.getvalue())
+                self.assertIn('not a VPN handshake', output.getvalue())
+                launch.assert_not_called()
+
+    def test_composite_probes_each_server_and_returns_failure(self):
+        mapping = {'work.example': '192.0.2.1', 'proxy.example': '192.0.2.3'}
+        replies = [mock.Mock(returncode=0), mock.Mock(returncode=1)]
+        with mock.patch.object(m, 'resolve_ipv4', side_effect=lambda host: mapping[host]), \
+             mock.patch.object(m.subprocess, 'run', side_effect=replies) as ping, \
+             mock.patch.object(m, 'run') as launch, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(m.main(['check', '--ping-server', 'combo']), 1)
+        self.assertEqual(ping.call_count, 2)
+        self.assertIn('work: 192.0.2.1:51820 ICMP reply', output.getvalue())
+        self.assertIn('personal: 192.0.2.3:443 ICMP no reply', output.getvalue())
+        launch.assert_not_called()
+
+    def test_ping_server_rejects_incompatible_options_and_bad_refs(self):
+        with self.assertRaises(ValueError):
+            m.main(['check', '--ping-server', '--shared', 'wrk'])
+        with self.assertRaises(ValueError):
+            m.main(['check', '--ping-server', '--url', 'https://elsewhere.example/', 'wrk'])
+        with self.assertRaises(ValueError):
+            m.main(['check', '--ping-server', '--url', m.DEFAULT_CHECK_URL, 'wrk'])
+        (self.root / 'routes' / 'combo.json').write_text(json.dumps({
+            'version': 1, 'connections': {'work': 'wrk', 'personal': 'missing'}}))
+        with self.assertRaises(ValueError):
+            m.main(['check', '--ping-server', 'combo'])
+
+    def make_group(self):
+        """Build one public group spanning backends and nested folders."""
+        for directory in ('proxy/xeovo/europe', 'wireguard/xeovo',
+                          'amneziawg/xeovo', 'routes/xeovo'):
+            (self.root / directory).mkdir(parents=True)
+        (self.root / 'proxy' / 'xeovo' / 'de.json').write_text(json.dumps({
+            'type': 'vless', 'server': 'de.proxy.example', 'server_port': 443}))
+        (self.root / 'proxy' / 'xeovo' / 'europe' / 'uk.json').write_text(json.dumps({
+            'type': 'shadowsocks', 'server': 'uk.proxy.example', 'server_port': 8388}))
+        (self.root / 'wireguard' / 'xeovo' / 'work.conf').write_text(
+            '[Peer]\nEndpoint = work.example:51820\n')
+        (self.root / 'amneziawg' / 'xeovo' / 'wg.conf').write_text(
+            '[Peer]\nEndpoint = awg.example:51888\n')
+        (self.root / 'routes' / 'xeovo' / 'split.json').write_text(json.dumps({
+            'version': 1, 'connections': {'work': 'xeovo/work', 'personal': 'xeovo/de'}}))
+        return ['xeovo/de', 'xeovo/europe/uk', 'xeovo/split', 'xeovo/wg', 'xeovo/work']
+
+    def test_http_group_checks_all_descendants_without_shared_managers(self):
+        expected = self.make_group()
+        with mock.patch.object(m, 'run', side_effect=[0, 22, 0, 0, 0]) as launch, \
+             contextlib.redirect_stderr(io.StringIO()) as log:
+            result = m.main(['check', 'xeovo'])
+        self.assertEqual(result, 1)
+        self.assertEqual(launch.call_count, len(expected))
+        self.assertEqual([call.args[0][1] for call in launch.call_args_list], expected)
+        for call in launch.call_args_list:
+            self.assertEqual(call.args[0][0], '--isolated')
+            self.assertEqual(call.args[0][2:4], ['--', 'curl'])
+        self.assertIn('xeovo/europe/uk: FAIL', log.getvalue())
+        self.assertIn('group xeovo: 4/5 passed, 1 failed', log.getvalue())
+
+    def test_ping_group_includes_proxy_amneziawg_wireguard_and_composite(self):
+        expected = self.make_group()
+        mapping = {'de.proxy.example': '192.0.2.1', 'uk.proxy.example': '192.0.2.2',
+                   'work.example': '192.0.2.3', 'awg.example': '192.0.2.4'}
+        with mock.patch.object(m, 'resolve_ipv4', side_effect=lambda host: mapping[host]), \
+             mock.patch.object(m.subprocess, 'run', return_value=mock.Mock(returncode=0)) as ping, \
+             mock.patch.object(m, 'run') as launch, \
+             contextlib.redirect_stderr(io.StringIO()) as log, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(m.main(['check', '--ping-server', 'xeovo']), 0)
+        self.assertEqual(ping.call_count, 6)  # composite has two endpoints
+        self.assertIn('xeovo/de: 192.0.2.1:443 ICMP reply', output.getvalue())
+        self.assertIn('xeovo/europe/uk: 192.0.2.2:8388 ICMP reply', output.getvalue())
+        self.assertIn('group xeovo: 5/5 passed, 0 failed', log.getvalue())
+        launch.assert_not_called()
+
+    def test_group_can_select_subdirectory_by_slash_or_space(self):
+        self.make_group()
+        for args in (['xeovo/europe'], ['xeovo', 'europe']):
+            with self.subTest(args=args), mock.patch.object(m, 'run', return_value=0) as launch, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(m.main(['check', *args]), 0)
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[0][1], 'xeovo/europe/uk')
+
+    def test_exact_profile_wins_collision_unless_explicit_group(self):
+        expected = self.make_group()
+        (self.root / 'proxy' / 'xeovo.json').write_text('{}')
+        with mock.patch.object(m, 'run', return_value=0) as launch, \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(m.main(['check', 'xeovo']), 0)
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[0][1], 'xeovo')
+        with mock.patch.object(m, 'run', return_value=0) as launch, \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(m.main(['check', '--group', 'xeovo']), 0)
+        self.assertEqual([call.args[0][1] for call in launch.call_args_list], expected)
+
+    def test_group_keeps_running_after_invalid_profile_or_failed_probe(self):
+        self.make_group()
+        (self.root / 'proxy' / 'xeovo' / 'de.json').write_text('invalid json')
+        mapping = {'uk.proxy.example': '192.0.2.2', 'work.example': '192.0.2.3',
+                   'awg.example': '192.0.2.4'}
+        with mock.patch.object(m, 'resolve_ipv4', side_effect=lambda host: mapping[host]), \
+             mock.patch.object(m.subprocess, 'run', side_effect=[mock.Mock(returncode=1)] * 5) as ping, \
+             contextlib.redirect_stderr(io.StringIO()) as log, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(m.main(['check', '--ping-server', '--group', 'xeovo']), 1)
+        self.assertEqual(ping.call_count, 3)  # uk + awg + work; composite fails on de
+        self.assertIn('xeovo/de:', log.getvalue())
+        self.assertIn('xeovo/split:', log.getvalue())
+        self.assertIn('group xeovo: 0/5 passed, 5 failed', log.getvalue())
+
+    def test_group_rejects_unknown_or_missing_group_without_launch(self):
+        self.make_group()
+        for args in (['--group', 'wrk'], ['xeovo2'], ['--group', 'xeovo2'],
+                     ['--group', 'xeovo', 'europe', 'missing']):
+            with self.subTest(args=args), mock.patch.object(m, 'run') as launch:
+                with self.assertRaises(ValueError):
+                    m.main(['check', *args])
+                launch.assert_not_called()
+
+    def test_invalid_group_options_validate_before_launch(self):
+        self.make_group()
+        for args in (['--timeout', '0', 'xeovo'],
+                     ['--url', 'ftp://example.com', 'xeovo'],
+                     ['--ping-server', '--url', 'https://example.com', 'xeovo'],
+                     ['--ping-server', '--shared', 'xeovo']):
+            with self.subTest(args=args), mock.patch.object(m, 'run') as launch, \
+                 mock.patch.object(m.subprocess, 'run') as ping:
+                with self.assertRaises(ValueError):
+                    m.main(['check', *args])
+                launch.assert_not_called()
+                ping.assert_not_called()
+
+    def test_group_completion_offers_directory_and_flag_without_dns(self):
+        self.make_group()
+        with mock.patch.object(m, 'resolve_ipv4', side_effect=AssertionError('DNS called')), \
+             mock.patch.object(m.subprocess, 'run', side_effect=AssertionError('network called')):
+            options = [value for _, value, _ in m.completion_suggestions(['check'])]
+            self.assertIn('xeovo', options)
+            self.assertIn('--group', options)
+            children = [value for _, value, _ in m.completion_suggestions(['check', '--group', 'xeovo'])]
+            self.assertIn('de', children)
+            self.assertIn('europe', children)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(m.main(['check', '--help']), 0)
+        self.assertIn('--group', output.getvalue())
+        self.assertIn('all descendant profiles', output.getvalue())
+
+    def test_autocompletion_and_help_do_not_touch_network(self):
+        with mock.patch.object(m, 'resolve_ipv4', side_effect=AssertionError('DNS called')), \
+             mock.patch.object(m.subprocess, 'run', side_effect=AssertionError('network called')):
+            opts = [entry[1] for entry in m.completion_suggestions(['check'])]
+            self.assertIn('--ping-server', opts)
+            self.assertIn('--shared', opts)
+            self.assertIn('wrk', opts)
+            profiles = [entry[1] for entry in m.completion_suggestions(['check', '--timeout', '15'])]
+            self.assertIn('combo', profiles)
+            profiles = [entry[1] for entry in m.completion_suggestions(['check', '--ping-server'])]
+            self.assertIn('awg', profiles)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(m.main(['check', '--help']), 0)
+            self.assertIn('usage: vpn-route check', output.getvalue())
+
+
+    def test_group_summary_lists_successes_and_failures_separately(self):
+        expected = self.make_group()
+        with mock.patch.object(m, 'run', side_effect=[0, 22, 0, 7, 0]), \
+             contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(m.main(['check', 'xeovo']), 1)
+        output = log.getvalue()
+        self.assertNotIn('\033[', output)  # auto is plain on redirected streams
+        self.assertIn('group xeovo: 3/5 passed, 2 failed', output)
+        self.assertIn('  PASSED (3):', output)
+        self.assertIn('  FAILED (2):', output)
+        passed, failed = output.split('  PASSED (3):', 1)[1].split('  FAILED (2):', 1)
+        self.assertEqual([line.strip() for line in passed.strip().splitlines()],
+                         [expected[0], expected[2], expected[4]])
+        self.assertEqual([line.strip() for line in failed.strip().splitlines()],
+                         [f'{expected[1]} (exit 22)', f'{expected[3]} (exit 7)'])
+        self.assertIn('xeovo/de: PASS', output)
+        self.assertIn('xeovo/europe/uk: FAIL (exit 22)', output)
+
+    def test_all_success_and_all_failure_summary_are_explicit(self):
+        self.make_group()
+        for status, expected_return, summary in ((0, 0, ('PASSED (5)', 'FAILED (0)')),
+                                                  (28, 1, ('PASSED (0)', 'FAILED (5)'))):
+            with self.subTest(status=status), mock.patch.object(m, 'run', return_value=status), \
+                 contextlib.redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(m.main(['check', '--group', 'xeovo']), expected_return)
+            output = log.getvalue()
+            self.assertIn(summary[0], output)
+            self.assertIn(summary[1], output)
+            self.assertEqual(output.count('(none)'), 1)
+            self.assertEqual(output.count(' (exit 28)'), 10 if status else 0)
+
+    def test_color_always_highlights_successes_failures_and_summary_even_when_redirected(self):
+        self.make_group()
+        with mock.patch.object(m, 'run', side_effect=[0, 22, 0, 0, 0]), \
+             contextlib.redirect_stderr(io.StringIO()) as log, \
+             mock.patch.dict(os.environ, {'NO_COLOR': '1', 'TERM': 'dumb'}):
+            self.assertEqual(m.main(['check', '--color=always', 'xeovo']), 1)
+        output = log.getvalue()
+        self.assertIn('\033[32mxeovo/de: PASS\033[0m', output)
+        self.assertIn('\033[31mxeovo/europe/uk: FAIL (exit 22)\033[0m', output)
+        self.assertIn('\033[32mPASSED (4)\033[0m', output)
+        self.assertIn('\033[31mFAILED (1)\033[0m', output)
+
+    def test_auto_color_only_on_terminals_and_respects_env(self):
+        class FakeTty(io.StringIO):
+            def isatty(self):
+                return True
+
+        for env, colored in (({'TERM': 'xterm-256color', 'NO_COLOR': '', 'CLICOLOR': '1'}, True),
+                             ({'TERM': 'xterm-256color', 'NO_COLOR': '1', 'CLICOLOR': '1'}, False),
+                             ({'TERM': 'xterm-256color', 'NO_COLOR': '', 'CLICOLOR': '0'}, False),
+                             ({'TERM': 'dumb', 'NO_COLOR': '', 'CLICOLOR': '1'}, False)):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), \
+                 mock.patch.object(m, 'run', return_value=0), \
+                 contextlib.redirect_stderr(FakeTty()) as log:
+                self.assertEqual(m.main(['check', 'wrk']), 0)
+            self.assertEqual('\033[32m' in log.getvalue(), colored)
+            self.assertIn('wrk: PASS', log.getvalue().replace('\033[32m', ''))
+
+    def test_color_never_and_no_color_force_plain_text_in_tty(self):
+        class FakeTty(io.StringIO):
+            def isatty(self):
+                return True
+
+        for flag in ('--no-color', '--color=never'):
+            with self.subTest(flag=flag), mock.patch.object(m, 'run', return_value=22), \
+                 contextlib.redirect_stderr(FakeTty()) as log:
+                self.assertEqual(m.main(['check', flag, 'wrk']), 22)
+            self.assertIn('vpn-route: wrk: FAIL (exit 22)', log.getvalue())
+            self.assertNotIn('\033[', log.getvalue())
+
+    def test_ping_endpoint_results_use_same_color_policy(self):
+        with mock.patch.object(m, 'resolve_ipv4', return_value='192.0.2.5'), \
+             mock.patch.object(m.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
+             contextlib.redirect_stdout(io.StringIO()) as output, \
+             contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(m.main(['check', '--color=always', '--ping-server', 'prox']), 0)
+        self.assertIn('\033[32mICMP reply\033[0m', output.getvalue())
+        self.assertIn('\033[32mprox: PASS\033[0m', log.getvalue())
+
+    def test_check_completion_and_help_offer_color_controls(self):
+        choices = m.completion_suggestions(['check', '--color'])
+        self.assertEqual([value for _, value, _ in choices], ['auto', 'always', 'never'])
+        with contextlib.redirect_stdout(io.StringIO()) as help_out:
+            self.assertEqual(m.main(['check', '--help']), 0)
+        text = help_out.getvalue()
+        self.assertIn('--color {auto,always,never}', text)
+        self.assertIn('--no-color', text)
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                m.main(['check', '--color', 'invalid', 'wrk'])
+
+
+if __name__ == '__main__':
+    unittest.main()

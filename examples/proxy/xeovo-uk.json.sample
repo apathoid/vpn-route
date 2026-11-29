@@ -1,0 +1,10 @@
+{
+  "type": "vmess",
+  "server": "uk-global1.xeovo.net",
+  "server_port": 443,
+  "uuid": "REPLACE_WITH_UUID",
+  "security": "auto",
+  "alter_id": 0,
+  "tls": {"enabled": true, "server_name": "uk-global1.xeovo.net"},
+  "transport": {"type": "ws", "path": "/REPLACE", "headers": {"Host": "uk-global1.xeovo.net"}}
+}

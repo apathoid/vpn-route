@@ -1,0 +1,3 @@
+# Engineering review rubric
+
+Ревью оценивает реальные контракты, не предпочтения абстракций. Must fix: нарушение fail-closed/privilege authority, data leaks, concrete regression, unsafe path/config handling, incorrect routing/DNS, lifecycle leak, unintended contract change, evidence misrepresentation. Should fix: обоснованное ухудшение maintainability/ownership без concrete blocking defect. Optional: стилистика и равноценные варианты. Ищи также adjacent effects в native adapters, shared and isolated paths, cleanup и Nix packaging, но не расширяй реализацию автоматически. Для каждого finding — место в коде, сценарий, последствие, evidence/uncertainty, минимальная проверка. Не блокируй по вкусовой альтернативе.
