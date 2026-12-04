@@ -234,6 +234,42 @@ class SubscriptionIntegrationTests(unittest.TestCase):
                 cli.check_endpoints("provider/one", cli.profiles())
         self.assertNotIn("synthetic-password",str(caught.exception))
 
+    def test_native_batch_unique_tags_and_size_limit(self):
+        entries = [(str(i), {"type":"vless","server":"node.example","server_port":443,
+                            "uuid":UUID}) for i in range(130)]
+        configs = []
+        def check(argv, **kwargs):
+            cfg = json.loads(Path(argv[-1]).read_text())
+            configs.append(cfg)
+            self.assertLessEqual(len(json.dumps(cfg).encode()),sub.MAX_SCHEMA_BATCH_BYTES)
+            self.assertEqual(cfg["route"]["final"],"tunnel")
+            self.assertEqual(len({x["tag"] for x in cfg["outbounds"]}),len(cfg["outbounds"]))
+            return mock.Mock(returncode=0)
+        self.check.side_effect = check
+        sub.validate_profiles(entries,contract)
+        self.assertEqual([len(c["outbounds"]) for c in configs],[64,64,2])
+        self.assertEqual(sum(len(c["outbounds"]) for c in configs),130)
+
+    def test_parent_reports_manager_snapshot_change_without_raw_log(self):
+        self.add()
+        runtime = self.root/"runtime"
+        runtime.mkdir(mode=0o700)
+        name = "provider/one"
+        captured = cli.profiles()[name][1]
+        with mock.patch.dict(os.environ,{"XDG_RUNTIME_DIR":str(runtime)}):
+            _, _, log = cli.session_paths(name)
+            log.write_text("vpn-route: sing-box TUN initialization timed out\n")
+            def launch(*args, **kwargs):
+                kwargs["stdout"].write(b"native synthetic-password\nvpn-route: Profile changed during tunnel startup\n")
+                kwargs["stdout"].flush()
+                return mock.Mock(poll=lambda:1)
+            with mock.patch.object(cli,"connect_manager",side_effect=FileNotFoundError), \
+                 mock.patch.object(cli.subprocess,"Popen",side_effect=launch), \
+                 self.assertRaisesRegex(ValueError,"Profile changed during tunnel startup") as caught:
+                cli.ensure_manager(name,"proxy",captured)
+            self.assertNotIn("synthetic-password",str(caught.exception))
+            self.assertNotIn("initialization timed out",str(caught.exception))
+
     def test_cli_process_interleavings(self):
         ctx = multiprocessing.get_context("fork")
         def worker(action, name, feed, *, released=False):
