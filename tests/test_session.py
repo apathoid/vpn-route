@@ -51,6 +51,111 @@ class SessionTests(unittest.TestCase):
                     proc.kill()
                     proc.wait()
 
+    def test_standalone_tun_wait_delayed_exit_and_timeout(self):
+        # Source only the pure polling function, never execute privileged setup.
+        source = SCRIPT.with_name("privileged.sh").read_text()
+        start = source.index("wait_proxy_tun() {")
+        end = source.index("\n}\n", start) + 3
+        function = source[start:end]
+        for case, body, expected in (
+                ("delay", """
+calls=0
+mock_ip() { calls=$((calls+1)); [[ "$*" == "link show dev tun0" && "$calls" -ge 3 ]]; }
+VPN_ROUTE_IP=mock_ip
+sleep() { :; }
+wait_proxy_tun "$$"
+[[ "$calls" == 3 ]]
+""", 0),
+                ("exit", """
+mock_ip() { echo 'unexpected IP call' >&2; return 0; }
+VPN_ROUTE_IP=mock_ip
+(exit 1) & child=$!
+wait "$child" || true
+wait_proxy_tun "$child"
+""", 1),
+                ("timeout", """
+calls=0
+mock_ip() { calls=$((calls+1)); return 1; }
+VPN_ROUTE_IP=mock_ip
+sleep() { :; }
+if wait_proxy_tun "$$"; then exit 2; fi
+[[ "$calls" == 100 ]]
+exit 1
+""", 1)):
+            with self.subTest(case=case):
+                result = subprocess.run(["bash","-c","set -euo pipefail\n"+function+"\n"+body],
+                                        capture_output=True,text=True,timeout=5)
+                self.assertEqual(result.returncode,expected,result.stderr)
+                if case=="exit":
+                    self.assertIn("exited before TUN initialization",result.stderr)
+                    self.assertNotIn("unexpected IP call",result.stderr)
+                elif case=="timeout":
+                    self.assertIn("TUN initialization timed out",result.stderr)
+
+    def test_optional_probe_cannot_bypass_local_readiness(self):
+        for exits_early in (False, True):
+            with self.subTest(exits_early=exits_early), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                conf = root/"sing-box.json"
+                conf.write_text("{}")
+                stop = root/"stop.fifo"
+                os.mkfifo(stop,0o600)
+                helper = root/"helper"
+                helper.write_text("#!"+shutil.which("bash")+"\nset -eu\n"
+                                  'root="$(dirname "$2")"\n'
+                                  'touch "$root/helper-started"\n'
+                                  'while [[ ! -f "$root/release" ]]; do sleep .02; done\n'
+                                  + ('echo "vpn-route: sing-box exited before TUN initialization" >&2\nexit 1\n'
+                                     if exits_early else 'touch "$root/helper-ready"\ncat >/dev/null\n'))
+                helper.chmod(0o700)
+                sudo = root/"fake-sudo"
+                sudo.write_text("#!"+shutil.which("bash")+'\nshift\nexec "$@"\n')
+                sudo.chmod(0o700)
+                curl = root/"curl"
+                curl.write_text("#!"+shutil.which("bash")+'\ntouch "$FIXTURE_ROOT/probe-called"\n')
+                curl.chmod(0o700)
+                session = root/"session-test.sh"
+                session.write_text(SCRIPT.read_text().replace("/run/wrappers/bin/sudo",str(sudo)))
+                proc = subprocess.Popen(["bash",str(session),"proxy",str(conf),"192.0.2.1","443",
+                    "tcp","https://example.invalid",str(stop),str(os.getpid()),"hold"],
+                    stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                    env=dict(os.environ,VPN_ROUTE_PRIVILEGED_BIN=str(helper),
+                             FIXTURE_ROOT=str(root),PATH=str(root)+":"+os.environ["PATH"]))
+                try:
+                    deadline = time.monotonic()+3
+                    while not (root/"helper-started").exists() and time.monotonic()<deadline:
+                        time.sleep(.02)
+                    self.assertTrue((root/"helper-started").exists())
+                    # No marker or connectivity probe is allowed before local readiness.
+                    self.assertFalse((root/"probe-called").exists())
+                    self.assertFalse((root/"session-ready").exists())
+                    (root/"release").touch()
+                    if exits_early:
+                        proc.communicate(timeout=5)
+                        self.assertNotEqual(proc.returncode,0)
+                        self.assertFalse((root/"probe-called").exists())
+                        self.assertFalse((root/"session-ready").exists())
+                    else:
+                        deadline = time.monotonic()+4
+                        while not (root/"session-ready").exists() and time.monotonic()<deadline:
+                            time.sleep(.02)
+                        self.assertTrue((root/"probe-called").exists())
+                        self.assertTrue((root/"session-ready").exists())
+                        fd = os.open(stop,os.O_WRONLY|os.O_NONBLOCK)
+                        os.write(fd,b"stop\n")
+                        os.close(fd)
+                        proc.communicate(timeout=5)
+                        self.assertEqual(proc.returncode,0)
+                finally:
+                    (root/"release").touch()
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.communicate(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.communicate(timeout=3)
+
 
 if __name__ == '__main__':
     unittest.main()
