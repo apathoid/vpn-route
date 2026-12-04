@@ -127,12 +127,13 @@ class TestSubscriptionState(unittest.TestCase):
             self.fail("writer did not terminate")
         self.assertEqual(proc.exitcode, 23)
         self.assertEqual(self.store.load("provider"), document())
+        self.assertEqual(len(list(self.state_path.parent.glob(".stage-*"))), 1)
         self.publish(document("next"))
         self.assertEqual(self.store.load("provider"), document("next"))
+        self.assertEqual(list(self.state_path.parent.glob(".stage-*")), [])
 
     def test_same_writer_serialized_other_provider_and_reader_independent(self):
         self.publish()
-        ctx = multiprocessing.get_context("fork")
         # Use spawn instead of fork for lock contention: a forked child would
         # inherit the parent's open locked file description.
         ctx = multiprocessing.get_context("spawn")
@@ -165,6 +166,8 @@ class TestSubscriptionState(unittest.TestCase):
         self.state_path.write_text('{"version":1,"version":1}', encoding="utf-8")
         with self.assertRaises(StateError):
             self.store.load("provider")
+        with self.assertRaises(StateError):
+            self.publish()
         with self.store.writer("other") as writer:
             writer.publish(document())
         self.assertEqual(self.store.load("other"), document())
