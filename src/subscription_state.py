@@ -118,10 +118,11 @@ def _encode(document):
         raise StateError("Invalid subscription state") from None
 
 
-def _check_file(fd):
+def _check_file(fd, *, reader=False):
     info = os.fstat(fd)
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink not in ((0, 1) if reader else (1,))):
         raise StateError("Unsafe subscription state file")
     return info
 
@@ -129,7 +130,7 @@ def _check_file(fd):
 def _read(directory, filename):
     fd = os.open(filename, os.O_RDONLY | FILE_FLAGS, dir_fd=directory)
     try:
-        if _check_file(fd).st_size > MAX_STATE:
+        if _check_file(fd, reader=True).st_size > MAX_STATE:
             raise StateError("Subscription state too large")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             return _decode(stream.read(MAX_STATE + 1))
