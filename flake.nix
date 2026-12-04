@@ -70,11 +70,11 @@
         proxySchema = pkgs.runCommand "vpn-route-proxy-native-schema" {
           nativeBuildInputs = [ pkgs.python3 pkgs.sing-box ];
           VPN_ROUTE_SINGBOX_BIN = "${pkgs.sing-box}/bin/sing-box";
-          VPN_ROUTE_PROXY_CONTRACT = "${../src/proxy_composite_contract.py}";
-          VPN_ROUTE_SUBSCRIPTION_MODULES = "${../src}";
+          VPN_ROUTE_PROXY_CONTRACT = "${./src/proxy_composite_contract.py}";
+          VPN_ROUTE_SUBSCRIPTION_MODULES = "${./src}";
         } ''
           sing-box version
-          python3 ${../tests/native_proxy_schema.py}
+          python3 ${./tests/native_proxy_schema.py}
           touch "$out"
         '';
         smoke = pkgs.runCommand "vpn-route-installed-smoke" {
