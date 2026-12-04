@@ -17,13 +17,21 @@
 | D11 | Импорт baseline без переписывания runtime; `src/`, `nix/`, `tests/`, `docs/`, `.agents/` по назначению | Не копировать JS/Node-архитектуру RO и не обобщать заранее; исторические одноразовые logs не часть спецификации |
 | D12 | Evidence: regression, package build, native acceptance отдельно | Успех mocks не доказывает real namespace/kill switch. Проверки с root выполнять только в согласованной среде |
 
-## C02 — planning decisions (implementation pending)
+## C02 — implementation decisions
 
 | ID | Решение | Альтернатива и компромисс |
 |---|---|---|
 | D13 | Подписка — источник обычных proxy profiles; только явная ручная синхронизация, один локальный converter | Не новый backend, не daemon/timer и не provider registry; auto-update отложено |
-| D14 | Private XDG state per canonical profileDir, atomic last-known-good publication, per-subscription writer lock | Предпочтителен единый JSON, generations допустимы только при меньшей сложности интеграции; конкретный выбор обосновать по коду |
-| D15 | Идентичность по стабильному ID или label+protocol; явный отказ при неоднозначности; snapshot выбранного профиля и зависимостей | Нет fuzzy matching, глобальной транзакции или перезапуска существующих туннелей |
-| D16 | Недоверенный remote outbound проходит общий безопасный контракт и независимую проверку фактически потребляемых root bytes | Не доверять managed marker, не оставлять unsafe passthrough; конкретную совместимость ручных options зафиксировать, не расширять sudo |
+| D14 | Private XDG state per canonical profileDir, atomic last-known-good publication, per-subscription writer lock | Один JSON: единая точка публикации, no reader lock during fetch, no generation pointer/materialized cache/DB. Компиляторы требуют только stat/read_bytes/read_text, поэтому ProfileBytes дешевле generations |
+| D15 | Точный label+protocol, unlabeled protocol+endpoint+port; duplicate identity rejected; deterministic ASCII slug/suffix, retained names preserved; operation-local ProfileBytes | Нет fuzzy matching, глобальной транзакции или перезапуска существующих туннелей |
+| D16 | Недоверенный remote outbound проходит общий безопасный контракт и независимую проверку фактически потребляемых root bytes | Не доверять managed marker, не оставлять unsafe passthrough; Root-only canonical standalone snapshot + captured composite config / sealed memfd; explicit nested schema, VLESS/VMess/Trojan tcp only, SS tcp/udp/both; reject unsafe manual passthrough, no new sudo |
 
-Окончательный converter/version/license, storage choice, supported formats и security compatibility evidence добавляет исполнитель. См. [C02](roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md).
+### Converter and dependency decision
+
+D17 — ограниченный local Python stdlib converter (src/subscription_converter.py, initial commit 8241602a8e17e23fdddbdd9867cbbc64a43cd7dd, GPLv3 project license). Исследованные кандидаты: sub2singbox (MIT, source returns None on parse errors and verbose diagnostics may echo input), subscription-converter (redistribution license not established), sub-store-convert (broader JS workflow, external actions not excluded), sing-box-subscribe-cli / other Go converters (mapping completeness and safe invocation not established). Full proof of suitability for these candidates was not obtained; no third-party converter introduced. Local parser limits scope to four URI schemes and two envelope formats, rejects ambiguous/malformed supported inputs, skips unsupported schemes with count, has no external I/O or native protocol implementation. Tradeoff: maintain mapping and golden fixtures, unsupported options fail rather than being silently lost.
+
+D18 — existing curl with explicit immutable CA trust, same-origin HTTPS redirects, full fetch deadline 30s, 8 MiB cap; native check separately bounded 60s. No external conversion/endpoint DNS/probes. Actual locked Nix schema check with sing-box 1.14.4 and with_utls: PASS on b78b6833e6d4c570d3f97cc243acd7ff298c5ea5, CI run 47379481796. No change to nixpkgs lock. Native handshake and adversarial VM acceptance remain UNVERIFIED.
+
+D19 — retain existing session key and digest algorithm for manual profiles; managed digest is canonical outbound bytes. Composite direct dependencies are captured from one discovery and compiled from the same bytes. Root-only copy is cleaned on normal exit; abnormal SIGKILL may leave root-only runtime files, no background cleanup added.
+
+See [C02](roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md), [SUBSCRIPTIONS](SUBSCRIPTIONS.md) and [STATUS](roadmap/STATUS.md).
