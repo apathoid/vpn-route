@@ -65,7 +65,7 @@ def composite_module():
     return module
 
 
-def profiles():
+def manual_profiles(*, allow_duplicates=False):
     """Discover profiles recursively under wireguard/, amneziawg/ and proxy/.
 
     The transport directory is not part of the public profile name:
@@ -93,10 +93,46 @@ def profiles():
                     continue
                 parts = (*folder.relative_to(base).parts, path.stem)
                 name = "/".join(parts)
+                if name in result and allow_duplicates:
+                    continue
                 if name in result:
                     fail(f"Duplicate profile name: {name} (across wireguard/, amneziawg/ and proxy/)")
                 detected = "amneziawg" if (kind == "wireguard" and is_amneziawg(path)) else kind
                 result[name] = (detected, path)
+    return dict(sorted(result.items()))
+
+
+def subscription_module():
+    # The packaged path is immutable. Source-tree invocation uses sibling modules.
+    directory = os.environ.get("VPN_ROUTE_SUBSCRIPTION_MODULES", str(Path(__file__).parent))
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    import subscriptions
+    return subscriptions
+
+
+def profiles():
+    result = manual_profiles()
+    subscriptions = subscription_module()
+    try:
+        store = subscriptions.SubscriptionStore(profile_dir())
+        names = store.names()
+    except (ValueError, OSError):
+        print("vpn-route: subscription state unavailable", file=sys.stderr)
+        return result
+    for name in names:
+        try:
+            document = store.load(name)
+        except FileNotFoundError:
+            continue
+        except (ValueError, OSError):
+            print(f"vpn-route: invalid subscription state: {name}", file=sys.stderr)
+            continue
+        for slug, entry in document["profiles"].items():
+            logical_name = name + "/" + slug
+            if logical_name in result:
+                fail(f"Duplicate profile name: {logical_name} (manual and managed)")
+            result[logical_name] = ("proxy", ProfileBytes(subscriptions.encode(entry["outbound"])))
     return dict(sorted(result.items()))
 
 
@@ -1261,6 +1297,7 @@ def show_status(mode=None):
 
 # CLI commands and descriptions are shared by --help and the shell completers.
 COMMANDS = {
+    "subscription": "Manage HTTPS proxy subscriptions (manual synchronization)",
     "run": "Launch an application in a VPN namespace (shared by default)",
     "list": "List WireGuard, AmneziaWG, sing-box and composite profiles",
     "status": "Show active shared and isolated VPN namespaces",
@@ -1279,6 +1316,8 @@ RUN_OPTIONS = {
 
 
 def help_parser(command=None):
+    if command == "subscription":
+        return subscription_module().parser()
     if command is None:
         parser = argparse.ArgumentParser(
             prog="vpn-route",
@@ -1447,6 +1486,9 @@ def completion_profile_position(tokens, entries, for_stop=False):
 
 def completion_suggestions(previous_words):
     """Return (kind, token, description), using no DNS/sudo/network actions."""
+    if previous_words and previous_words[0] == "subscription":
+        module = subscription_module()
+        return module.completion(module.SubscriptionStore(profile_dir()), previous_words[1:])
     suggest_commands = [("word", key, description) for key, description in COMMANDS.items()]
     suggest_help = [("word", token, "Show help") for token in ("-h", "--help", "help")]
     try:
@@ -1519,13 +1561,17 @@ def main(argv=None):
         elif len(args) == 2 and args[1] in COMMANDS:
             help_parser(args[1]).print_help()
         else:
-            fail("Usage: vpn-route help [run|list|status|check|stop|gc]")
+            fail("Usage: vpn-route help [run|list|status|check|stop|gc|subscription]")
         return 0
     if args[0] == "_manager":
         if len(args) != 3:
             fail("Invalid manager invocation")
         return manager_main(args[1], args[2])
     command = args[0]
+    if command == "subscription":
+        return subscription_module().main(args[1:], profile_dir(),
+                                          lambda: set(manual_profiles(allow_duplicates=True)),
+                                          proxy_contract_module())
     if command == "run":
         # Help is only recognized in the run-option section, i.e. before
         # PROFILE. `vpn-route run example -- curl --help` must reach curl.
