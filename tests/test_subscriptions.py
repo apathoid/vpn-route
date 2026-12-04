@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import tempfile
@@ -21,6 +22,37 @@ UUID = "11111111-1111-4111-8111-111111111111"
 URL = "https://example.invalid/private-token"
 FEED = ("vless://" + UUID + "@one.example:443?security=tls&type=tcp#One\n"
         "trojan://synthetic-password@two.example:443?security=tls#Two\n").encode()
+
+
+def cli_process(action, name, feed, entered, release, started, results):
+    """Run actual CLI transactions in independent processes with explicit gates."""
+    import subscription_state
+    original_remove = subscription_state._Writer.remove
+
+    def gate():
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("fixture gate timeout")
+
+    def fetch(*args, **kwargs):
+        gate()
+        return feed
+
+    def remove(writer):
+        gate()
+        return original_remove(writer)
+
+    args = ["subscription", action, name]
+    if action == "add":
+        args += ["--url-stdin"]
+    out, err = io.StringIO(), io.StringIO()
+    started.set()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+         mock.patch("sys.stdin", io.StringIO(URL+"\n")), \
+         mock.patch.object(sub, "fetch", side_effect=fetch), \
+         mock.patch.object(sub, "validate_profiles"), \
+         mock.patch.object(subscription_state._Writer, "remove", remove):
+        results.put((cli.main(args), out.getvalue(), err.getvalue()))
 
 
 class SubscriptionIntegrationTests(unittest.TestCase):
@@ -118,6 +150,150 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertEqual(self.invoke("update", "provider")[0], 1)
         self.assertEqual(self.store.load("provider")["profiles"], after)
 
+    def test_replacement_does_not_inherit_removed_slug(self):
+        for changed in (
+                f"vless://{UUID}@new.example:443?security=tls#Germany-REALITY",
+                "trojan://synthetic-password@new.example:443#Germany%20REALITY"):
+            with self.subTest(replacement=changed.split("://")[0]):
+                self.fetch.return_value = (f"vless://{UUID}@old.example:443?security=tls#Germany%20REALITY\n").encode()
+                self.add()
+                old = self.store.load("provider")["profiles"]
+                self.assertEqual(list(old), ["germany-reality"])
+                policy = {"version":1,"connections":{"default":"provider/germany-reality","work":"manual"}}
+                route = self.profiles/"routes"/"combo.json"
+                route.write_text(json.dumps(policy))
+                (self.profiles/"proxy"/"manual.json").write_text("{}")
+                self.fetch.return_value = changed.encode()
+                result = self.invoke("update", "provider")
+                self.assertEqual(result[0], 0, result)
+                self.assertIn("added=1 updated=0 unchanged=0 removed=1", result[1])
+                after = self.store.load("provider")["profiles"]
+                self.assertEqual(len(after), 1)
+                self.assertNotIn("germany-reality", after)
+                self.assertTrue(next(iter(after)).startswith("germany-reality-"))
+                with self.assertRaisesRegex(ValueError, "Missing"):
+                    cli.capture_profile("composite", route, cli.profiles())
+                self.assertEqual(self.invoke("remove","provider")[0],0)
+
+    def test_corrupt_state_isolated_and_not_repaired_on_update(self):
+        self.add("broken")
+        self.add("healthy")
+        manual = self.profiles / "proxy" / "manual.json"
+        manual.write_text("{}")
+        path = self.root / "state" / "vpn-route" / "subscriptions" / self.store.scope / "broken.json"
+        good = path.read_text()
+        variants = [
+            good.replace('"server_port":443', '"server_port":1e999', 1),
+            good.replace('"password":"synthetic-password"', '"password":123', 1),
+            good.replace('"server":"one.example"', '"server":"invalid/host"', 1),
+            good.replace('"tls":{', '"detour":"secret-sentinel","tls":{', 1),
+        ]
+        for raw in variants:
+            self.assertNotEqual(raw, good)
+            path.write_text(raw)
+            out = io.StringIO()
+            with contextlib.redirect_stderr(out):
+                self.assertEqual(set(cli.profiles()), {"manual","healthy/one","healthy/two"})
+            self.assertIn("invalid subscription state: broken", out.getvalue())
+            self.assertNotIn("secret-sentinel", out.getvalue())
+            self.assertEqual(self.invoke("update","broken")[0], 1)
+            self.assertEqual(path.read_text(), raw)
+            self.assertEqual(self.invoke("list")[0], 1)
+        self.assertEqual(self.invoke("remove","broken")[0], 0)
+        self.assertEqual(set(cli.profiles()), {"manual","healthy/one","healthy/two"})
+
+    def test_unknown_scheme_and_known_secrets_preserve_last_good(self):
+        self.add()
+        old = self.store.load("provider")["profiles"]
+        for feed in (
+            FEED.replace(b"vless://", b"vles://"),
+            FEED.replace(b"#One", b"#synthetic-password"),
+            FEED.replace(b"#One", b"#private%20token"),
+            FEED.replace(b"#One", ("#"+UUID).encode())):
+            self.fetch.return_value = feed
+            code, out, err = self.invoke("update","provider")
+            self.assertEqual(code,1,(out,err))
+            self.assertNotIn("private-token",out+err)
+            self.assertNotIn(UUID,out+err)
+            self.assertEqual(self.store.load("provider")["profiles"], old)
+
+    def test_safe_diagnostics_no_native_or_old_log_replay(self):
+        log = self.root / "manager.log"
+        log.write_text("vpn-route: Profile changed during tunnel startup\n")
+        offset = log.stat().st_size
+        with log.open("a") as stream:
+            stream.write("native error: synthetic-password\n")
+        self.assertIsNone(cli.safe_startup_reason([log],offset=offset))
+        with log.open("a") as stream:
+            stream.write("vpn-route: sing-box exited before TUN initialization\n")
+        self.assertEqual(cli.safe_startup_reason([log],offset=offset),
+                         "sing-box exited before TUN initialization")
+        self.add()
+        with mock.patch.object(cli,"resolve_ipv4",side_effect=ValueError("synthetic-password")):
+            with self.assertRaisesRegex(ValueError,"Invalid or unresolved proxy endpoint") as caught:
+                cli.check_endpoints("provider/one", cli.profiles())
+        self.assertNotIn("synthetic-password",str(caught.exception))
+
+    def test_cli_process_interleavings(self):
+        ctx = multiprocessing.get_context("fork")
+        def worker(action, name, feed, *, released=False):
+            entered, release, started = ctx.Event(), ctx.Event(), ctx.Event()
+            if released:
+                release.set()
+            result = ctx.Queue()
+            process = ctx.Process(target=cli_process, args=(action,name,feed,entered,release,started,result))
+            process.start()
+            return process, entered, release, started, result
+
+        for first, second, before_exists, expected, final_exists in (
+                ("add","add",False,(0,1),True),
+                ("update","update",True,(0,0),True),
+                ("update","remove",True,(0,0),False),
+                ("remove","add",True,(0,0),True)):
+            with self.subTest(first=first,second=second):
+                if "provider" in self.store.names():
+                    self.assertEqual(self.invoke("remove","provider")[0],0)
+                self.fetch.return_value = FEED
+                if before_exists:
+                    self.add()
+                old = self.store.load("provider") if before_exists else None
+                feed1 = FEED.replace(b"one.example",b"first.example")
+                feed2 = FEED.replace(b"one.example",b"second.example")
+                a = worker(first,"provider",feed1)
+                b = None
+                c = None
+                try:
+                    self.assertTrue(a[1].wait(5))
+                    b = worker(second,"provider",feed2,released=True)
+                    self.assertTrue(b[3].wait(5))
+                    # An independent subscription publishes while A is holding its lock.
+                    if "independent" in self.store.names():
+                        self.assertEqual(self.invoke("remove","independent")[0],0)
+                    c = worker("add","independent",FEED,released=True)
+                    self.assertTrue(c[1].wait(5))
+                    self.assertEqual(c[4].get(timeout=5)[0],0)
+                    self.assertFalse(b[1].is_set())
+                    if old is not None:
+                        self.assertEqual(self.store.load("provider"),old)
+                    else:
+                        self.assertNotIn("provider",self.store.names())
+                    a[2].set()
+                    self.assertEqual((a[4].get(timeout=5)[0],b[4].get(timeout=5)[0]),expected)
+                    self.assertEqual("provider" in self.store.names(),final_exists)
+                    if final_exists:
+                        actual = self.store.load("provider")["profiles"]["one"]["outbound"]["server"]
+                        self.assertEqual(actual, "first.example" if second=="add" and first=="add" else "second.example")
+                finally:
+                    a[2].set()
+                    for item in (a,b,c):
+                        if item:
+                            item[2].set()
+                            item[0].join(5)
+                            if item[0].is_alive():
+                                item[0].kill()
+                                item[0].join()
+                            item[4].close()
+
     def test_manual_collision_and_local_management(self):
         folder = self.profiles / "proxy" / "provider"
         folder.mkdir()
@@ -198,7 +374,7 @@ class SubscriptionIntegrationTests(unittest.TestCase):
                 errors.append(exc)
 
         with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR":str(runtime),
-                                          "VPN_ROUTE_SHARED_IDLE_SECONDS":"0.3"}), \
+                                          "VPN_ROUTE_SHARED_IDLE_SECONDS":"10"}), \
              mock.patch.object(cli, "tunnel_session", side_effect=tunnel):
             thread = threading.Thread(target=run_manager, daemon=True)
             thread.start()
@@ -215,6 +391,10 @@ class SubscriptionIntegrationTests(unittest.TestCase):
                         time.sleep(.01)
                 self.assertIsNotNone(conn)
                 self.assertEqual(data["digest"], digest)
+                self.assertEqual(self.invoke("update","provider")[0],0)
+                same, data2 = cli.ensure_manager(name,"proxy",cli.profiles()[name][1])
+                self.assertEqual(data2["digest"],digest)
+                same.close()
                 self.fetch.return_value = FEED.replace(b"one.example", b"new.example")
                 self.assertEqual(self.invoke("update", "provider")[0], 0)
                 with self.assertRaisesRegex(ValueError, "changed"):
@@ -225,12 +405,69 @@ class SubscriptionIntegrationTests(unittest.TestCase):
                     self.assertTrue(any(x["profile"] == name for x in cli.shared_status()))
                 with self.assertRaisesRegex(ValueError, "Unknown"):
                     cli.run([name, "--", "echo"])
+                self.add()
+                with self.assertRaisesRegex(ValueError,"changed"):
+                    cli.ensure_manager(name,"proxy",cli.profiles()[name][1])
+                self.assertEqual(self.invoke("remove","provider")[0],0)
+                conn.close()
+                conn = None
+                # A close and control handshake can be processed in either order.
+                stop_deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        self.assertEqual(cli.stop_shared(name),0)
+                        break
+                    except ValueError as exc:
+                        if "Other applications" not in str(exc) or time.monotonic() >= stop_deadline:
+                            raise
+                        time.sleep(.01)
             finally:
                 if conn is not None:
                     conn.close()
                 thread.join(3)
             self.assertTrue(exited.is_set())
             self.assertEqual(errors, [])
+
+    def test_managed_isolated_compiles_captured_profile_and_survives_remove(self):
+        self.add()
+        runtime = self.root/"runtime"
+        runtime.mkdir(mode=0o700)
+        work = self.root/"compiled"
+        work.mkdir()
+        name = "provider/one"
+        snapshot = cli.profiles()[name][1]
+        digest = cli.profile_digest(snapshot)
+        exited = []
+        @contextlib.contextmanager
+        def tunnel(profile, kind, captured, owner):
+            self.assertEqual(cli.profile_digest(captured),digest)
+            # Update after the caller captured the snapshot, before actual compilation.
+            self.fetch.return_value = FEED.replace(b"one.example",b"new.example")
+            self.assertEqual(self.invoke("update","provider")[0],0)
+            file, ip, port, network, _ = cli.read_proxy(captured, work)
+            compiled = file.read_bytes()
+            self.assertEqual(ip,"192.0.2.1")
+            self.assertEqual(json.loads(compiled)["outbounds"][0]["tls"]["server_name"],"one.example")
+            yield {"namespace":"vo_vrabc123-u"+str(os.getuid()),"profile":profile,
+                   "kind":kind,"protocol":"vless","ip":ip,"port":port,"network":network}
+            self.assertEqual(file.read_bytes(),compiled)
+            exited.append(True)
+
+        def application(namespace, argv):
+            self.assertEqual(self.invoke("remove","provider")[0],0)
+            self.assertNotIn(name,cli.profiles())
+            self.assertTrue(any(x["profile"]==name for x in cli.isolated_status()))
+            return 17
+
+        with mock.patch.dict(os.environ,{"XDG_RUNTIME_DIR":str(runtime)}), \
+             mock.patch.object(cli,"resolve_ipv4",side_effect=lambda host: {"one.example":"192.0.2.1",
+                                                                        "new.example":"192.0.2.9"}[host]), \
+             mock.patch.object(cli,"namespace_exists",return_value=True), \
+             mock.patch.object(cli,"tunnel_session",side_effect=tunnel), \
+             mock.patch.object(cli,"run_user_application",side_effect=application):
+            self.assertEqual(cli.run(["--isolated",name,"--","echo"]),17)
+            self.assertEqual(exited,[True])
+            self.assertEqual(cli.isolated_status(),[])
 
     def test_manager_rejects_changed_snapshot_before_tunnel(self):
         self.add()
