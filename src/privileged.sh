@@ -164,6 +164,7 @@ link_detail="$(host_ip -d -o link show dev "$host_iface")"
 [[ "$link_detail" == *"link-netns $ns_name"* ]] || { echo 'Host veth is attached to a different namespace' >&2; exit 1; }
 host_nft -j list chain inet filter forward >/dev/null || { echo 'Host inet filter forward missing' >&2; exit 1; }
 
+root_proxy_dir=''
 wg_iface=''
 awg_iface=''
 awg_mtu=''
@@ -224,26 +225,13 @@ elif [[ "$kind" == wireguard ]]; then
   done < <("$VPN_ROUTE_WG" show "$wg_iface" endpoints)
   (( count == 1 )) || { echo 'Expected exactly one WireGuard peer' >&2; exit 1; }
 else
-  # Restrict root-run sing-box to its known generated TUN mode and pinned endpoint.
-  "$VPN_ROUTE_JQ" -e --arg ip "$server_ip" --argjson port "$server_port" '
-    (keys|sort) == ["dns","inbounds","log","outbounds","route"]
-    and (.inbounds|length == 1)
-    and .inbounds[0].type == "tun"
-    and .inbounds[0].interface_name == "tun0"
-    and .inbounds[0].address == ["172.19.0.1/30"]
-    and .inbounds[0].auto_route == true
-    and .inbounds[0].auto_redirect == true
-    and .inbounds[0].strict_route == true
-    and (.outbounds|length == 1)
-    and (.outbounds[0].type as $t | ["vless","vmess","trojan","shadowsocks"] | index($t) != null)
-    and .outbounds[0].tag == "tunnel"
-    and .outbounds[0].server == $ip
-    and .outbounds[0].server_port == $port
-    and .route.final == "tunnel"
-    and .route.auto_detect_interface == true
-    and (.dns.servers|length == 1)
-    and .dns.servers[0].detour == "tunnel"
-  ' "$config" >/dev/null || { echo 'Untrusted sing-box runtime configuration' >&2; exit 2; }
+  # Copy and validate once in a root-only directory. The same canonical bytes
+  # are checked and consumed by sing-box, never the caller-owned path.
+  root_proxy_dir="$(mktemp -d /run/vpn-route-proxy.XXXXXXXX)"
+  trap 'rm -f -- "$root_proxy_dir/config.json"; rmdir -- "$root_proxy_dir"' EXIT
+  "$VPN_ROUTE_PYTHON" -I "$VPN_ROUTE_PROXY_CONTRACT" "$config" "$root_proxy_dir/config.json" "$server_ip" "$server_port"
+  config="$root_proxy_dir/config.json"
+  "$VPN_ROUTE_SINGBOX" check -c "$config" >/dev/null 2>&1 || { echo 'Invalid sing-box configuration' >&2; exit 2; }
 fi
 
 # All guarded resource modifications below are cleaned on normal exit or signal.
@@ -262,6 +250,10 @@ cleanup() {
     "$VPN_ROUTE_IP" link del dev "$awg_iface" 2>/dev/null || true
   fi
   cleanup_by_tag "$rule_tag"
+  if [[ -n "$root_proxy_dir" ]]; then
+    rm -f -- "$root_proxy_dir/config.json"
+    rmdir -- "$root_proxy_dir"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -349,7 +341,7 @@ if [[ "$kind" == amneziawg ]]; then
   "$VPN_ROUTE_IP" -4 route replace "$server_ip/32" via "$wan_gateway" dev "$wan_iface"
   "$VPN_ROUTE_IP" -4 route replace default dev "$awg_iface"
 elif [[ "$kind" == proxy ]]; then
-  "$VPN_ROUTE_SINGBOX" run -c "$config" &
+  "$VPN_ROUTE_SINGBOX" run -c "$config" >/dev/null 2>&1 &
   sing_pid=$!
 fi
 : > "$workdir/helper-ready"
