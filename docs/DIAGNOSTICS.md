@@ -129,3 +129,7 @@ VPN_ROUTE_PROBE_URL='https://1.1.1.1/cdn-cgi/trace' vpn-route run wrk zsh
 ## Native acceptance
 
 Используйте тестовые профили и отдельную машину/VM. По [матрице](../tests/ACCEPTANCE_MATRIX.md) подтвердите IPv4 routing, блокирование direct/неправильного tunnel, DNS и IPv6 leak checks, сброс capabilities, TTY, остановку и cleanup при ошибках. Записывайте версию vopono/nixpkgs/backend, команды, наблюдения, выходные коды и ограничения, удаляя секреты.
+
+## Subscription diagnostics
+
+`subscription list` показывает last success/attempt и safe result, не URL/credentials. Failed update сохраняет last known good; ошибка durability после публикации означает изменение могло уже произойти. Отдельно проверяйте `vpn-route check NAME/slug` или `--group NAME`; успешная синхронизация/schema check не подтверждают handshake. Для proxy/composite необработанные sing-box stderr и startup log tails не выводятся, чтобы исключить утечки credentials. [SUBSCRIPTIONS](SUBSCRIPTIONS.md).
