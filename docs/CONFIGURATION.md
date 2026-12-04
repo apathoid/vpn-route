@@ -315,3 +315,7 @@ curl -4 --noproxy '*' --max-time 15 https://example.com/
 ```
 
 On DoH failure, name resolution fails (SERVFAIL) rather than leaking to a host/plaintext fallback. The supervisor cleans up if the DoH relay exits. `--no-nss-isolate` should not be used for composite split DNS.
+
+## Управляемые proxy-профили
+
+`vpn-route subscription add NAME` создаёт обычные логические профили NAME/slug в отдельном приватном XDG state, не в profileDir и не в Nix store. Ручные файлы не затрагиваются. Composite использует те же логические ссылки; удаление подписки не меняет policy. [Форматы, identity и конфликты](SUBSCRIPTIONS.md).
