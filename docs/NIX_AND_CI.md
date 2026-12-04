@@ -31,3 +31,7 @@ nix run --no-update-lock-file . -- --help
 Без Nix: Python 3, Bash, Linux/PTY и стандартные coreutils. `bash scripts/check.sh` выполняет полный unittest discovery, AST parse, JSON sample validation и Bash syntax. Пакет `writeShellApplication` применяет shellcheck при сборке, с существующим узким исключением SC2016 в root helper. Не отключать предупреждения без конкретного основания. Flake check не поднимает настоящие VPN, не меняет host firewall и не требует реальных секретов. GitHub Actions выполняет rootless regression и Nix checks; отсутствие нативной проверки = UNVERIFIED, а не PASS. Проверка установленного CLI отделена от unit-тестов. При обновлении lock проверять все checks и отсутствие неожиданного изменения lock после сборки.
 
 Native acceptance отдельно в [матрице](../tests/ACCEPTANCE_MATRIX.md) и [DIAGNOSTICS](DIAGNOSTICS.md).
+
+## C02
+
+Новые модули подписок размещены в immutable Nix linkFarm; runtime использует Python stdlib, existing curl и sing-box, пакетный CA bundle. Новых runtime downloads, NixOS options, sudo permissions и service units нет. `checks.x86_64-linux.proxySchema` выполняет offline synthetic sing-box schema check с locked binary. Installed smoke включает subscription help/list/update --all/completion без записи XDG state. Это не native VPN handshake. `nixpkgs.follows` может изменить фактический backend и требует отдельной проверки. См. [STATUS](roadmap/STATUS.md).
