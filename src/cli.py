@@ -363,7 +363,7 @@ def compile_composite_proxy(src, target, resolver):
         fail('Proxy profile too large')
     module = proxy_contract_module()
     outbound, endpoint, port, network = module.prepare_outbound(
-        json.loads(src.read_text(encoding='utf-8')), resolver)
+        module.strict_json(src.read_bytes()), resolver)
     index = int(target.stem.rsplit('-', 1)[1])
     config, iface, address = module.tunnel_config(outbound, index)
     target.write_text(json.dumps(config, ensure_ascii=False, sort_keys=True) + "\n", encoding='utf-8')
@@ -377,16 +377,67 @@ def read_proxy(src, directory):
     contract = proxy_contract_module()
     try:
         obj = contract.strict_json(src.read_bytes())
+        protocol = obj.get("type") if isinstance(obj, dict) else None
+        if protocol not in ("vless", "vmess", "trojan", "shadowsocks"):
+            fail("Invalid or unsupported proxy protocol")
         outbound, ip, port, network = contract.prepare_outbound(obj, resolve_ipv4)
         config = contract.standalone_config(outbound, os.environ.get("VPN_ROUTE_LOG_LEVEL", "warn"))
         file = directory / "sing-box.json"
-        file.write_bytes(contract.canonical_json(config))
+        data = contract.canonical_json(config)
+        if len(data) > 65536:
+            fail("Proxy runtime configuration too large")
+        file.write_bytes(data)
         file.chmod(0o600)
+    except (ValueError, TypeError, KeyError, OSError, AttributeError, RecursionError):
+        fail("Invalid or unsupported proxy profile")
+    try:
         subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"], "check", "-c", str(file)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError, RecursionError):
-        fail("Invalid or unsupported proxy profile")
+    except (KeyError, OSError, subprocess.SubprocessError):
+        fail("Invalid or unsupported " + protocol + " profile (sing-box schema check)")
     return file, ip, port, network, "172.19.0.2"
+
+
+# Only fixed messages emitted by our code may cross the diagnostics boundary.
+# Do not redact arbitrary native output or replay a previous startup's log.
+SAFE_STARTUP_REASONS = (
+    "Profile changed during tunnel startup",
+    "Profile disappeared during tunnel startup",
+    "Invalid or unsupported proxy profile",
+    "Invalid or unsupported vless profile (sing-box schema check)",
+    "Invalid or unsupported vmess profile (sing-box schema check)",
+    "Invalid or unsupported trojan profile (sing-box schema check)",
+    "Invalid or unsupported shadowsocks profile (sing-box schema check)",
+    "invalid private proxy runtime configuration",
+    "privileged sing-box schema check failed",
+    "sing-box rejected composite TUN config",
+    "sing-box exited before TUN initialization",
+    "sing-box TUN initialization timed out",
+    "sing-box exited unexpectedly",
+    "unsafe composite proxy configuration",
+    "unsafe composite proxy endpoint mismatch",
+    "tunnel validation failed; application was NOT launched.",
+    "Namespace guardian did not become ready",
+)
+
+
+def safe_startup_reason(paths, *, offset=0):
+    allowed = {"vpn-route: " + reason: reason for reason in SAFE_STARTUP_REASONS}
+    allowed.update({reason: reason for reason in SAFE_STARTUP_REASONS})
+    allowed.update({"vpn-route: Namespace guardian did not become ready: " + reason: reason
+                    for reason in SAFE_STARTUP_REASONS})
+    for path in paths:
+        try:
+            with path.open("rb") as stream:
+                end = stream.seek(0, os.SEEK_END)
+                stream.seek(max(offset, end - 16384))
+                data = stream.read(16384).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in reversed(data.splitlines()):
+            if line in allowed:
+                return allowed[line]
+    return None
 
 
 def encode_command(argv):
@@ -743,7 +794,8 @@ def tunnel_session(name, kind, src, owner_pid):
                 time.sleep(0.1)
             if stop_fd is None:
                 if kind in ("proxy", "composite"):
-                    fail("Namespace guardian did not become ready")
+                    reason = safe_startup_reason([work / "privileged.log", vopono_log])
+                    fail("Namespace guardian did not become ready" + (": " + reason if reason else ""))
                 diagnostics = []
                 for path in (work / "privileged.log", vopono_log):
                     if path.is_file():
@@ -831,6 +883,7 @@ def ensure_manager(name, kind, src):
         # No live manager. The subprocess is deliberately detached and keeps
         # all privileged network resources until the last attached client ends.
         with log_path.open("ab") as log:
+            start_offset = log.seek(0, os.SEEK_END)
             proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
                                      "_manager", name, digest], stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=subprocess.STDOUT,
@@ -849,14 +902,17 @@ def ensure_manager(name, kind, src):
                 except (ConnectionError, OSError):
                     pass
             time.sleep(0.1)
-        diagnostics = log_path.read_text(errors="replace")[-6000:] if kind not in ("proxy", "composite") and log_path.exists() else ""
+        if kind in ("proxy", "composite"):
+            reason = safe_startup_reason([log_path], offset=start_offset)
+            fail(f"Shared tunnel {name} failed to start" + (": " + reason if reason else ""))
+        diagnostics = log_path.read_text(errors="replace")[-6000:] if log_path.exists() else ""
         fail(f"Shared tunnel {name} failed to start:\n{diagnostics}")
 
 
 def manager_main(name, expected_digest):
     entries = profiles()
     if name not in entries:
-        fail(f"Unknown profile {name!r}")
+        fail("Profile disappeared during tunnel startup")
     kind, src = entries[name]
     src = capture_profile(kind, src, entries)
     if profile_digest(src) != expected_digest:
@@ -1133,13 +1189,17 @@ def check_endpoints(name, entries):
             result.extend((label, *point) for point in check_endpoints(ref, entries))
         return result
     if kind == "proxy":
-        data = json.loads(src.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("type") not in KINDS:
-            fail("Invalid proxy outbound")
-        host = data.get("server")
-        if not isinstance(host, str) or not host:
-            fail("Proxy outbound requires server (hostname)")
-        port = valid_port(data.get("server_port"))
+        try:
+            data = proxy_contract_module().strict_json(src.read_bytes())
+            if not isinstance(data, dict) or data.get("type") not in KINDS:
+                fail("Invalid proxy outbound")
+            host = data.get("server")
+            if not isinstance(host, str) or not host:
+                fail("Invalid proxy endpoint")
+            port = valid_port(data.get("server_port"))
+            return [(resolve_ipv4(host), port)]
+        except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError):
+            fail("Invalid or unresolved proxy endpoint")
     else:
         section = None
         matches = []
