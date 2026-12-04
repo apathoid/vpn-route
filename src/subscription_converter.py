@@ -218,6 +218,9 @@ def _vmess(line):
                            "type", "host", "path", "tls", "sni", "alpn", "fp"}
             or obj.get("v", "2") not in ("2", 2)):
         _error()
+    for field in ("ps", "scy", "net", "type", "host", "path", "tls", "sni", "alpn", "fp"):
+        if field in obj:
+            _text(obj[field], empty=True)
     label = _text(obj.get("ps", ""), empty=True)
     if separator:
         alternative = _unquote(fragment)
@@ -263,9 +266,10 @@ def _shadowsocks(line):
     body, _, query = data.partition("?")
     if _params(query):
         _error()  # no plugin, plugin options or unknown extensions
-    if "@" not in body:
+    legacy = "@" not in body
+    if legacy:
         body = _b64(body).decode("utf-8")
-    if body.count("@") != 1:
+    if "@" not in body or (not legacy and body.count("@") != 1):
         _error()
     userinfo, address = body.rsplit("@", 1)
     if ":" not in userinfo:
@@ -273,7 +277,8 @@ def _shadowsocks(line):
         method, password = userinfo.split(":", 1)
     else:
         method, password = userinfo.split(":", 1)
-        method, password = _unquote(method), _unquote(password)
+        if not legacy:
+            method, password = _unquote(method), _unquote(password)
     endpoint = urlsplit("ss://" + address)
     if endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or endpoint.username:
         _error()
