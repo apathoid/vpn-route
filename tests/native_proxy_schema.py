@@ -48,3 +48,14 @@ additional, _ = convert((f"vless://{uuid}@example.invalid:443?security=tls&packe
     f"vless://{uuid}@example.invalid:443?security=reality&fp=chrome&pbk={key}&sid=&spx=&pqv=#REALITY").encode())
 validate_profiles(additional, contract)
 print("Manual VMess/VLESS packet encoding, TLS/transport and URI defaults PASS")
+
+more_manual = [("manual-quic", {"type":"vmess","server":"example.invalid","server_port":443,
+    "uuid":uuid,"security":"auto","network":["tcp","udp"],"tls":{"enabled":True},
+    "transport":{"type":"quic"}}),
+    ("manual-ss-uot", {"type":"shadowsocks","server":"example.invalid","server_port":8388,
+     "method":"aes-128-gcm","password":"synthetic-password","udp_over_tcp":{"enabled":True,"version":2}}),
+    ("manual-mux", {"type":"trojan","server":"example.invalid","server_port":443,
+     "password":"synthetic-password","tls":{"enabled":True},
+     "multiplex":{"enabled":True,"protocol":"smux","max_connections":1,"padding":True}})]
+validate_profiles(more_manual, contract)
+print("Manual QUIC UDP, native network list, Shadowsocks UDP-over-TCP and multiplex PASS")
