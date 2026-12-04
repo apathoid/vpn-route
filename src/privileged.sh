@@ -7,6 +7,23 @@ set -euo pipefail
 host_ip()  { "$VPN_ROUTE_NSENTER" --net=/proc/1/ns/net -- "$VPN_ROUTE_IP" "$@"; }
 host_nft() { "$VPN_ROUTE_NSENTER" --net=/proc/1/ns/net -- "$VPN_ROUTE_NFT" "$@"; }
 
+wait_proxy_tun() {
+  local pid="$1" attempt
+  for ((attempt=0; attempt<100; attempt++)); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo 'vpn-route: sing-box exited before TUN initialization' >&2
+      return 1
+    fi
+    if "$VPN_ROUTE_IP" link show dev tun0 >/dev/null 2>&1 &&
+       kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo 'vpn-route: sing-box TUN initialization timed out' >&2
+  return 1
+}
+
 if [[ "$(id -u)" != 0 || -z "${SUDO_UID:-}" || "$SUDO_UID" == 0 ]]; then
   echo 'vpn-route: expected sudo from an authorized non-root user' >&2
   exit 2
@@ -231,7 +248,9 @@ else
   trap 'rm -f -- "$root_proxy_dir/config.json"; rmdir -- "$root_proxy_dir"' EXIT
   "$VPN_ROUTE_PYTHON" -I "$VPN_ROUTE_PROXY_CONTRACT" "$config" "$root_proxy_dir/config.json" "$server_ip" "$server_port" "$network"
   config="$root_proxy_dir/config.json"
-  "$VPN_ROUTE_SINGBOX" check -c "$config" >/dev/null 2>&1 || { echo 'Invalid sing-box configuration' >&2; exit 2; }
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  "$VPN_ROUTE_SINGBOX" check -c "$config" >/dev/null 2>&1 || { echo 'vpn-route: privileged sing-box schema check failed' >&2; exit 2; }
 fi
 
 # All guarded resource modifications below are cleaned on normal exit or signal.
@@ -343,17 +362,13 @@ if [[ "$kind" == amneziawg ]]; then
 elif [[ "$kind" == proxy ]]; then
   "$VPN_ROUTE_SINGBOX" run -c "$config" >/dev/null 2>&1 &
   sing_pid=$!
+  wait_proxy_tun "$sing_pid"
 fi
-if [[ "$kind" == proxy ]]; then
-  # The caller owns the directory and may replace the marker with a symlink.
-  # Create it only after dropping privileges, never truncate/chmod as root.
-  (umask 077; "$VPN_ROUTE_SETPRIV" --reuid "$SUDO_UID" --regid "$sudo_gid" \
-    --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
-    --no-new-privs touch -- "$workdir/helper-ready")
-else
-  : > "$workdir/helper-ready"
-  chmod 600 "$workdir/helper-ready"
-fi
+# All caller-owned readiness paths are touched after privilege drop.
+# This includes the existing WG/AWG branches, not just proxy.
+(umask 077; "$VPN_ROUTE_SETPRIV" --reuid "$SUDO_UID" --regid "$sudo_gid" \
+  --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+  --no-new-privs touch -- "$workdir/helper-ready")
 
 # stdin is a FIFO with one writer held by the unprivileged supervisor. EOF
 # marks its death/completion; never run the user application as root.
