@@ -67,12 +67,29 @@
           assert nixpkgs.lib.any (p: p.outPath == package.outPath) cfg.environment.systemPackages;
           assert cfg.systemd.services.vopono-daemon.serviceConfig.ExecStart == "${testSystem.pkgs.vopono}/bin/vopono daemon";
           pkgs.runCommand "vpn-route-module-evaluation" {} ''touch "$out"'';
+        proxySchema = pkgs.runCommand "vpn-route-proxy-native-schema" {
+          nativeBuildInputs = [ pkgs.python3 pkgs.sing-box ];
+          VPN_ROUTE_SINGBOX_BIN = "${pkgs.sing-box}/bin/sing-box";
+          VPN_ROUTE_PROXY_CONTRACT = "${../src/proxy_composite_contract.py}";
+          VPN_ROUTE_SUBSCRIPTION_MODULES = "${../src}";
+        } ''
+          sing-box version
+          python3 ${../tests/native_proxy_schema.py}
+          touch "$out"
+        '';
         smoke = pkgs.runCommand "vpn-route-installed-smoke" {
           nativeBuildInputs = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
         } ''
           vpn-route --help > help.txt
           vpn-route run --help > run-help.txt
           vpn-route check --help > check-help.txt
+          export XDG_STATE_HOME="$TMPDIR/state"
+          vpn-route subscription --help > subscription-help.txt
+          vpn-route subscription add --help > subscription-add-help.txt
+          vpn-route subscription list
+          vpn-route subscription update --all
+          vpn-route __complete subscription | grep -q update
+          test ! -e "$XDG_STATE_HOME"
           test -f ${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/share/bash-completion/completions/vpn-route
           test -f ${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/share/zsh/site-functions/_vpn-route
           touch "$out"
