@@ -69,6 +69,9 @@ def validate_proxy_runtime_config(config, peer, iface):
             die('unsafe composite proxy TUN configuration')
         outbound = config['outbounds'][0]
         contract.validate_outbound(outbound)
+        expected, _, _ = contract.tunnel_config(outbound, index)
+        if contract.canonical_json(config) != contract.canonical_json(expected):
+            die('unsafe composite proxy configuration')
         contract.validate_endpoint_network(outbound, peer['network'])
         if (outbound['server'] != peer['endpoint'] or outbound['server_port'] != peer['port']):
             die('unsafe composite proxy endpoint mismatch')
@@ -102,14 +105,14 @@ def assert_backends_alive(proxy_processes, awg_processes):
         die('AmneziaWG process exited unexpectedly')
 
 
-def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes, *, captured=None):
+def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes, *, captured):
     """Start sing-box on a pre-authorized TUN without changing route tables.
 
     Pass a sealed in-memory config to avoid mutable user-owned config paths at
     the root execution boundary. Bind upstream dialing to the WAN veth.
     """
     # Production passes the object captured and validated before network effects.
-    config = captured if captured is not None else proxy_contract_module().strict_json(Path(peer['config']).read_bytes())
+    config = captured
     validate_proxy_runtime_config(config, peer, iface)
     config['route']['default_interface'] = wan_iface
     encoded = (json.dumps(config, ensure_ascii=False, sort_keys=True)+'\n').encode('utf-8')
