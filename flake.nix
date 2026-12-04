@@ -75,6 +75,7 @@
         } ''
           sing-box version
           python3 ${./tests/native_proxy_schema.py}
+          python3 ${./scripts/benchmark-subscriptions.py}
           touch "$out"
         '';
         smoke = pkgs.runCommand "vpn-route-installed-smoke" {
