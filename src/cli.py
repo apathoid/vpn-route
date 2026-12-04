@@ -123,16 +123,17 @@ def profiles():
     for name in names:
         try:
             document = store.load(name)
+            managed = {name + "/" + slug: ("proxy", ProfileBytes(subscriptions.encode(entry["outbound"])))
+                       for slug, entry in document["profiles"].items()}
         except FileNotFoundError:
             continue
         except (ValueError, OSError):
             print(f"vpn-route: invalid subscription state: {name}", file=sys.stderr)
             continue
-        for slug, entry in document["profiles"].items():
-            logical_name = name + "/" + slug
-            if logical_name in result:
-                fail(f"Duplicate profile name: {logical_name} (manual and managed)")
-            result[logical_name] = ("proxy", ProfileBytes(subscriptions.encode(entry["outbound"])))
+        collisions = result.keys() & managed.keys()
+        if collisions:
+            fail(f"Duplicate profile name: {min(collisions)} (manual and managed)")
+        result.update(managed)
     return dict(sorted(result.items()))
 
 
