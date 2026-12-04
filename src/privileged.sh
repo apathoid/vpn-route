@@ -344,8 +344,16 @@ elif [[ "$kind" == proxy ]]; then
   "$VPN_ROUTE_SINGBOX" run -c "$config" >/dev/null 2>&1 &
   sing_pid=$!
 fi
-: > "$workdir/helper-ready"
-chmod 600 "$workdir/helper-ready"
+if [[ "$kind" == proxy ]]; then
+  # The caller owns the directory and may replace the marker with a symlink.
+  # Create it only after dropping privileges, never truncate/chmod as root.
+  (umask 077; "$VPN_ROUTE_SETPRIV" --reuid "$SUDO_UID" --regid "$sudo_gid" \
+    --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+    --no-new-privs touch -- "$workdir/helper-ready")
+else
+  : > "$workdir/helper-ready"
+  chmod 600 "$workdir/helper-ready"
+fi
 
 # stdin is a FIFO with one writer held by the unprivileged supervisor. EOF
 # marks its death/completion; never run the user application as root.
