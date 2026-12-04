@@ -25,3 +25,7 @@ vpn-route — координационный слой для запуска су
 - Не гарантирует сетевую доступность удалённой системы лишь по ready marker. Не гарантирует privacy/security вне явно проверенных границ.
 
 См. [конфигурацию](CONFIGURATION.md), [архитектуру](ARCHITECTURE.md), [безопасность](SECURITY.md), [матрицу приёмки](../tests/ACCEPTANCE_MATRIX.md).
+
+## Подписки
+
+C02 добавляет источник обычных proxy profiles из HTTPS URI feeds; только ручное управление, без новых backend, service, timer, failover или provider-specific rules. [SUBSCRIPTIONS](SUBSCRIPTIONS.md).
