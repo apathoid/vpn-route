@@ -84,6 +84,7 @@ class ResolverIsolationRegression(unittest.TestCase):
         with mock.patch.object(cli, 'profiles', return_value={
                     'wrk': ('wireguard', Path('/test/wrk.conf')),
                     'combined': ('composite', Path('/test/combined.json'))}), \
+             mock.patch.object(cli, 'capture_profile', side_effect=lambda kind, src, entries: src), \
              mock.patch.object(cli, 'ensure_manager', return_value=(Conn(), {'namespace': 'vo_vrabc123-u1000'})), \
              mock.patch.object(cli, 'app_command', side_effect=lambda app, nss, **kw: [nss, kw['composite'], *app]) as wrapper, \
              mock.patch.object(cli, 'run_user_application', return_value=0):
