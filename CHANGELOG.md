@@ -18,3 +18,11 @@
 - Initial CLI: recursive profiles, immutable narrow privileged helper, direct TTY, common/shared and isolated namespaces, status/gc, Bash/Zsh completion.
 
 Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firewall/DNS acceptance not performed in its verification environment. Historical audit traces and checksum lists were not imported as active spec; see STATUS for provenance and current evidence.
+
+## Unreleased — C02 proxy subscription management
+
+- Add manual HTTPS subscriptions, plain/Base64 URI conversion, atomic private state and unified logical proxy profiles.
+- Capture selected profile/dependencies for shared digest and runtime compilation; preserve active sessions on update/remove.
+- Share strict proxy contract, preserve hostname-derived authority and bind privileged check/use to captured configuration; reject unsafe manual passthrough.
+- Add offline schema check and installed subscription smoke; correct Nix module assertion string context without changing sudo rules.
+- Native VPN acceptance remains unverified; see roadmap STATUS.
