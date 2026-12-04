@@ -336,6 +336,58 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing"):
             cli.profile_digest(path)
 
+    def test_managed_composite_pairings_and_roles(self):
+        self.add()
+        wg = """[Interface]
+PrivateKey = synthetic
+Address = 10.10.0.2/32
+[Peer]
+PublicKey = synthetic
+Endpoint = wg.example:51820
+AllowedIPs = 0.0.0.0/0
+"""
+        (self.profiles/"wireguard").mkdir()
+        (self.profiles/"wireguard"/"wg.conf").write_text(wg)
+        (self.profiles/"amneziawg").mkdir()
+        awg = wg.replace("Address = 10.10.0.2/32", """Address = 10.12.0.2/32
+Jc = 4
+Jmin = 50
+Jmax = 1000
+S1 = 15
+S2 = 15
+H1 = 123456
+H2 = 234567
+H3 = 345678
+H4 = 456789""").replace("wg.example","awg.example")
+        (self.profiles/"amneziawg"/"awg.conf").write_text(awg)
+        (self.profiles/"proxy"/"manual.json").write_text(json.dumps({
+            "type":"trojan","server":"manual.example","server_port":443,
+            "password":"manual-synthetic","tls":{"enabled":True}}))
+        endpoints = {"one.example":"192.0.2.1","two.example":"192.0.2.2",
+                     "wg.example":"192.0.2.3","awg.example":"192.0.2.4","manual.example":"192.0.2.5"}
+        def awg_adapter(path, target, resolver):
+            return cli.read_amneziawg(path, target.parent, resolver=resolver, require_full_tunnel=False,
+                                     config_name=target.name, metadata_name=target.stem+".meta.json", details=True)
+        for other, kind in (("wg","wireguard"),("awg","amneziawg"),("manual","proxy"),("provider/two","proxy")):
+            for role in ("default","split"):
+                with self.subTest(other=other,managed_role=role):
+                    opposite = "split" if role=="default" else "default"
+                    policy = {"version":1,"connections":{role:"provider/one",opposite:other},
+                              "routing":{"default":"default","rules":[{"via":"split","destinations":["10.20.0.0/16"]}]},
+                              "dns":{"default_servers":["8.8.8.8"],"rules":[
+                                  {"via":"split","suffixes":["internal.example"],"servers":["10.20.0.53"]}]}}
+                    file = self.profiles/"routes"/"combo.json"
+                    file.write_text(json.dumps(policy))
+                    capture = cli.capture_profile("composite",file,cli.profiles())
+                    work = Path(tempfile.mkdtemp(dir=self.root))
+                    _, plan = cli.composite_module().compile_policy(capture,capture.dependencies,work,
+                        endpoints.__getitem__,adapters={"proxy":cli.compile_composite_proxy,"amneziawg":awg_adapter})
+                    self.assertEqual(plan["connections"][role]["kind"],"proxy")
+                    self.assertEqual(plan["connections"][role]["endpoint"],"192.0.2.1")
+                    self.assertEqual(plan["connections"][opposite]["kind"],kind)
+                    self.assertEqual(plan["connections"][role]["allowed"],["0.0.0.0/0"])
+                    self.assertEqual(cli.profile_digest(capture),cli.profile_digest(file))
+
     def test_safe_stdin_hidden_prompt_and_invalid_arguments(self):
         with mock.patch.object(sub.getpass, "getpass", return_value=URL):
             self.assertEqual(self.invoke("add", "provider")[0], 0)
