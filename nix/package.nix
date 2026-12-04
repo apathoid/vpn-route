@@ -50,6 +50,7 @@ let
     text = builtins.readFile ../src/session.sh;
   };
   subscriptionModules = pkgs.linkFarm "vpn-route-subscription-modules" [
+    { name = "proxy_composite_contract.py"; path = proxyContract; }
     { name = "subscription_state.py"; path = ../src/subscription_state.py; }
     { name = "subscription_converter.py"; path = ../src/subscription_converter.py; }
     { name = "subscription_http.py"; path = ../src/subscription_http.py; }
