@@ -204,7 +204,10 @@ def prepare_outbound(original, resolver):
     if source_ip is not None and (source_ip.version != 4 or source_ip.is_loopback or
                                   source_ip.is_unspecified or source_ip.is_multicast or source_ip.is_link_local):
         raise ValueError('invalid proxy source endpoint')
-    ip = resolver(host)
+    try:
+        ip = resolver(host)
+    except (ValueError, OSError):
+        raise ValueError('proxy endpoint resolution failed') from None
     # Pin the transport IP without changing the original TLS/HTTP authority.
     # sing-box otherwise derives TLS SNI and WebSocket Host from `server`;
     # replacing a hostname with an IPv4 would silently break such profiles.
