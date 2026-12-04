@@ -48,12 +48,20 @@ let
     runtimeEnv.VPN_ROUTE_PRIVILEGED_BIN = "${privileged}/bin/vpn-route-privileged";
     text = builtins.readFile ../src/session.sh;
   };
+  subscriptionModules = pkgs.linkFarm "vpn-route-subscription-modules" [
+    { name = "subscription_state.py"; path = ../src/subscription_state.py; }
+    { name = "subscription_converter.py"; path = ../src/subscription_converter.py; }
+    { name = "subscription_http.py"; path = ../src/subscription_http.py; }
+    { name = "subscriptions.py"; path = ../src/subscriptions.py; }
+  ];
   script = pkgs.writeText "vpn-route-cli.py" (builtins.readFile ../src/cli.py);
   launcher = pkgs.writeShellApplication {
     name = "vpn-route";
     runtimeInputs = with pkgs; [ coreutils pkg-config python3 vopono sing-box bubblewrap curl iputils ];
     runtimeEnv = {
       VPN_ROUTE_PROFILE_DIR = profileDir;
+      VPN_ROUTE_SUBSCRIPTION_MODULES = "${subscriptionModules}";
+      VPN_ROUTE_SUBSCRIPTION_CA_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
       VPN_ROUTE_SESSION_BIN = "${session}/bin/vpn-route-session";
       VPN_ROUTE_PRIVILEGED_BIN = "${privileged}/bin/vpn-route-privileged";
       VPN_ROUTE_SINGBOX_BIN = "${pkgs.sing-box}/bin/sing-box";
