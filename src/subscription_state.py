@@ -147,7 +147,7 @@ def _sync_directory(fd):
 
 def _publish(directory, filename, document):
     data = _encode(document)
-    temporary = ".stage-" + secrets.token_hex(16)
+    temporary = ".stage-" + filename + "-" + secrets.token_hex(16)
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | FILE_FLAGS,
                  0o600, dir_fd=directory)
     try:
@@ -163,14 +163,9 @@ def _publish(directory, filename, document):
         # Replacing a symlink would not follow it, but an unsafe existing
         # target is an error, not a way to silently overwrite corrupt state.
         try:
-            old = os.open(filename, os.O_RDONLY | FILE_FLAGS, dir_fd=directory)
+            _read(directory, filename)
         except FileNotFoundError:
             pass
-        else:
-            try:
-                _check_file(old)
-            finally:
-                os.close(old)
         os.replace(temporary, filename, src_dir_fd=directory, dst_dir_fd=directory)
         _sync_directory(directory)
     finally:
@@ -186,6 +181,8 @@ def _open_component(parent, name, create, private):
             os.mkdir(name, 0o700, dir_fd=parent)
         except FileExistsError:
             pass
+        else:
+            os.fsync(parent)
     fd = os.open(name, DIR_FLAGS, dir_fd=parent)
     try:
         info = os.fstat(fd)
@@ -204,6 +201,24 @@ def _open_component(parent, name, create, private):
     except BaseException:
         os.close(fd)
         raise
+
+
+def _clean_staging(directory, filename):
+    # The lock for this subscription is already held; never touch another
+    # subscription's staging files or follow links.
+    pattern = re.compile(re.escape(".stage-" + filename + "-") + r"[0-9a-f]{32}")
+    for entry in os.listdir(directory):
+        if not pattern.fullmatch(entry):
+            continue
+        try:
+            fd = os.open(entry, os.O_RDONLY | FILE_FLAGS, dir_fd=directory)
+        except FileNotFoundError:
+            continue
+        try:
+            _check_file(fd)
+            os.unlink(entry, dir_fd=directory)
+        finally:
+            os.close(fd)
 
 
 class SubscriptionStore:
@@ -263,6 +278,7 @@ class SubscriptionStore:
                 try:
                     _check_file(lock)
                     fcntl.flock(lock, fcntl.LOCK_EX)
+                    _clean_staging(directory, name + ".json")
                     transaction = _Writer(directory, name + ".json")
                     try:
                         yield transaction
