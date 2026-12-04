@@ -229,7 +229,7 @@ else
   # are checked and consumed by sing-box, never the caller-owned path.
   root_proxy_dir="$(mktemp -d /run/vpn-route-proxy.XXXXXXXX)"
   trap 'rm -f -- "$root_proxy_dir/config.json"; rmdir -- "$root_proxy_dir"' EXIT
-  "$VPN_ROUTE_PYTHON" -I "$VPN_ROUTE_PROXY_CONTRACT" "$config" "$root_proxy_dir/config.json" "$server_ip" "$server_port"
+  "$VPN_ROUTE_PYTHON" -I "$VPN_ROUTE_PROXY_CONTRACT" "$config" "$root_proxy_dir/config.json" "$server_ip" "$server_port" "$network"
   config="$root_proxy_dir/config.json"
   "$VPN_ROUTE_SINGBOX" check -c "$config" >/dev/null 2>&1 || { echo 'Invalid sing-box configuration' >&2; exit 2; }
 fi
