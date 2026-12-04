@@ -7,6 +7,8 @@ external plugins, routes, or arbitrary sing-box inbounds.
 import copy
 import ipaddress
 import json
+import math
+import re
 import os
 import stat
 
@@ -16,14 +18,18 @@ PROTOCOLS = {'vmess', 'vless', 'trojan', 'shadowsocks'}
 COMMON = {'type', 'server', 'server_port', 'tag', 'tls', 'transport', 'network',
           'multiplex', 'udp_over_tcp'}
 FIELDS = {
-    'vmess': {'uuid', 'security', 'alter_id', 'global_padding', 'authenticated_length'},
+    'vmess': {'uuid', 'security', 'alter_id', 'global_padding', 'authenticated_length', 'packet_encoding'},
     'vless': {'uuid', 'flow', 'packet_encoding'},
     'trojan': {'password'},
     'shadowsocks': {'password', 'method'},
 }
-TLS_FIELDS = {'enabled', 'server_name', 'insecure', 'alpn', 'utls', 'reality'}
+TLS_FIELDS = {'enabled', 'server_name', 'insecure', 'alpn', 'utls', 'reality',
+              'disable_sni', 'min_version', 'max_version', 'cipher_suites',
+              'curve_preferences', 'certificate', 'certificate_public_key_sha256',
+              'client_certificate', 'client_key', 'fragment', 'fragment_fallback_delay',
+              'record_fragment', 'handshake_timeout', 'engine'}
 TRANSPORT_FIELDS = {'type', 'path', 'headers', 'host', 'service_name', 'method',
-                    'max_early_data', 'early_data_header_name', 'idle_timeout', 'ping_timeout'}
+                    'max_early_data', 'early_data_header_name', 'idle_timeout', 'ping_timeout', 'permit_without_stream'}
 
 
 def validate_outbound(outbound):
@@ -50,11 +56,18 @@ def validate_outbound(outbound):
         raise ValueError('proxy password missing')
     if kind == 'shadowsocks' and not isinstance(outbound.get('method'), str):
         raise ValueError('proxy encryption method missing')
+    def string_list(value):
+        return isinstance(value, str) or (isinstance(value, list) and
+                                           all(isinstance(x, str) for x in value))
+
+    for field in ('tls', 'transport', 'multiplex', 'udp_over_tcp'):
+        if field in outbound and outbound[field] is None:
+            raise ValueError('null proxy option')
     tls = outbound.get('tls')
     if tls is not None:
         if not isinstance(tls, dict) or set(tls) - TLS_FIELDS:
             raise ValueError('unsupported proxy option: tls')
-        if type(tls.get('enabled')) is not bool:
+        if 'enabled' in tls and type(tls['enabled']) is not bool:
             raise ValueError('invalid proxy tls.enabled')
         if 'server_name' in tls and not isinstance(tls['server_name'], str):
             raise ValueError('invalid proxy tls.server_name')
@@ -64,8 +77,7 @@ def validate_outbound(outbound):
         if 'reality' in tls and (not isinstance(tls['reality'], dict)
                                 or set(tls['reality']) - {'enabled', 'public_key', 'short_id'}):
             raise ValueError('unsupported proxy option: tls.reality')
-        if 'alpn' in tls and (not isinstance(tls['alpn'], list)
-                               or any(not isinstance(x, str) for x in tls['alpn'])):
+        if 'alpn' in tls and not string_list(tls['alpn']):
             raise ValueError('invalid proxy tls.alpn')
     transport = outbound.get('transport')
     if transport is not None:
@@ -74,7 +86,7 @@ def validate_outbound(outbound):
         if transport.get('type') not in ('ws', 'http', 'grpc', 'httpupgrade'):
             raise ValueError('unsupported proxy transport')
         if 'headers' in transport and (not isinstance(transport['headers'], dict)
-                                      or any(not isinstance(k, str) or not isinstance(v, str)
+                                      or any(not isinstance(k, str) or not string_list(v)
                                              for k,v in transport['headers'].items())):
             raise ValueError('invalid transport headers')
     # Explicit recursive schemas: no arbitrary nested native objects cross the root boundary.
@@ -84,15 +96,22 @@ def validate_outbound(outbound):
         for k, v in obj.items():
             if type(v) not in fields[k]:
                 raise ValueError('invalid nested proxy option type')
-    for key in ('uuid', 'password', 'method', 'security', 'flow', 'packet_encoding', 'network'):
+    for key in ('uuid', 'password', 'method'):
         if key in outbound and (not isinstance(outbound[key], str) or not outbound[key]):
             raise ValueError('invalid proxy option type')
+    for key in ('security', 'flow', 'packet_encoding', 'network'):
+        if key in outbound and not isinstance(outbound[key], str):
+            raise ValueError('invalid proxy option type')
+    if 'packet_encoding' in outbound and outbound['packet_encoding'] not in ('', 'packetaddr', 'xudp'):
+        raise ValueError('invalid packet encoding')
+    if 'flow' in outbound and outbound['flow'] not in ('', 'xtls-rprx-vision'):
+        raise ValueError('invalid flow')
     for key in ('global_padding', 'authenticated_length'):
         if key in outbound and type(outbound[key]) is not bool:
             raise ValueError('invalid proxy boolean')
     if 'alter_id' in outbound and (type(outbound['alter_id']) is not int or outbound['alter_id'] < 0):
         raise ValueError('invalid alter_id')
-    if 'network' in outbound and outbound['network'] not in ('tcp', 'udp'):
+    if 'network' in outbound and outbound['network'] not in ('', 'tcp', 'udp'):
         raise ValueError('invalid proxy network')
     if 'multiplex' in outbound:
         m = outbound['multiplex']
@@ -103,16 +122,25 @@ def validate_outbound(outbound):
     if 'udp_over_tcp' in outbound and type(outbound['udp_over_tcp']) is not bool:
         scalar(outbound['udp_over_tcp'], {'enabled': (bool,), 'version': (int,)})
     if tls is not None:
-        scalar(tls, {'enabled': (bool,), 'server_name': (str,), 'insecure': (bool,),
-                     'alpn': (list,), 'utls': (dict,), 'reality': (dict,)})
+        listable = ('alpn', 'cipher_suites', 'curve_preferences', 'certificate',
+                    'certificate_public_key_sha256', 'client_certificate', 'client_key')
+        scalar(tls, {k: (str, list) for k in listable} |
+               {k: (bool,) for k in ('enabled', 'insecure', 'disable_sni', 'fragment', 'record_fragment')} |
+               {k: (str,) for k in ('server_name', 'min_version', 'max_version', 'engine',
+                                      'fragment_fallback_delay', 'handshake_timeout')} |
+               {'utls': (dict,), 'reality': (dict,)})
+        if any(not string_list(tls[k]) for k in listable if k in tls):
+            raise ValueError('invalid TLS list')
+        if tls.get('engine', '') not in ('', 'go'):
+            raise ValueError('unsupported TLS engine')
         if 'utls' in tls:
             scalar(tls['utls'], {'enabled': (bool,), 'fingerprint': (str,)})
         if 'reality' in tls:
             scalar(tls['reality'], {'enabled': (bool,), 'public_key': (str,), 'short_id': (str,)})
     if transport is not None:
         scalar(transport, {k: (str,) for k in TRANSPORT_FIELDS
-                           if k not in ('headers', 'host', 'max_early_data')} |
-               {'headers': (dict,), 'host': (str, list), 'max_early_data': (int,)})
+                           if k not in ('headers', 'host', 'max_early_data', 'permit_without_stream')} |
+               {'headers': (dict,), 'host': (str, list), 'max_early_data': (int,), 'permit_without_stream': (bool,)})
         if isinstance(transport.get('host'), list) and not all(isinstance(x, str) for x in transport['host']):
             raise ValueError('invalid transport host')
     # Never pass a nested external process or filesystem-reference field
@@ -120,6 +148,8 @@ def validate_outbound(outbound):
     def check_tree(value, depth=0):
         if depth > 8:
             raise ValueError('proxy options too deeply nested')
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError('invalid proxy numeric value')
         if isinstance(value, dict):
             for k, v in value.items():
                 if not isinstance(k, str) or k.lower() in ('plugin', 'plugin_opts', 'exec', 'command', 'script', 'path_file', 'certificate_path', 'key_path', 'netns', 'detour', 'bind_interface', 'routing_mark'):
@@ -148,8 +178,15 @@ def prepare_outbound(original, resolver):
     if network not in ('tcp', 'udp', 'both'):
         raise ValueError('invalid proxy endpoint_network')
     host = obj.get('server')
-    if not isinstance(host, str) or not host:
+    if not isinstance(host, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,253}', host):
         raise ValueError('proxy server must be a hostname or IPv4 address')
+    try:
+        source_ip = ipaddress.ip_address(host)
+    except ValueError:
+        source_ip = None
+    if source_ip is not None and (source_ip.version != 4 or source_ip.is_loopback or
+                                  source_ip.is_unspecified or source_ip.is_multicast or source_ip.is_link_local):
+        raise ValueError('invalid proxy source endpoint')
     ip = resolver(host)
     # Pin the transport IP without changing the original TLS/HTTP authority.
     # sing-box otherwise derives TLS SNI and WebSocket Host from `server`;
@@ -161,7 +198,7 @@ def prepare_outbound(original, resolver):
         hostname = True
     if hostname:
         tls = obj.get('tls')
-        if isinstance(tls, dict) and tls.get('enabled') is True and 'server_name' not in tls:
+        if isinstance(tls, dict) and tls.get('enabled') is True and not tls.get('server_name'):
             tls['server_name'] = host
         transport = obj.get('transport')
         if isinstance(transport, dict):
@@ -227,7 +264,12 @@ def strict_json(data):
         return result
     def constant(_):
         raise ValueError('invalid JSON constant')
-    return json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
+    def finite(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError('invalid JSON number')
+        return number
+    return json.loads(data, object_pairs_hook=pairs, parse_constant=constant, parse_float=finite)
 
 
 def validate_endpoint_network(outbound, network):
