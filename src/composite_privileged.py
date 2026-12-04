@@ -619,8 +619,14 @@ def main():
             die('DNS forwarder failed to start')
         # Detect an already-dead resolver before advertising readiness.
         ready_file = directory / 'helper-ready'
-        ready_file.touch(mode=0o600)
-        os.chmod(ready_file, 0o600)
+        # The runtime directory is caller-owned; do not follow a readiness
+        # symlink or change an arbitrary file as root.
+        subprocess.run([os.environ['VPN_ROUTE_SETPRIV'], '--reuid', invoking_uid,
+                        '--regid', os.environ['SUDO_GID'], '--clear-groups',
+                        '--bounding-set=-all', '--inh-caps=-all', '--ambient-caps=-all',
+                        '--no-new-privs', sys.executable, '-I', '-c',
+                        'import os,sys; os.umask(0o077); from pathlib import Path; Path(sys.argv[1]).touch(mode=0o600)',
+                        str(ready_file)], check=True)
         while True:
             assert_backends_alive(proxy_processes, awg_processes)
             if any(process.poll() is not None for process in doh_processes):
