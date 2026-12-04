@@ -40,20 +40,32 @@ trap 'exit 143' TERM
 ) &
 helper_pid=$!
 ready=false
-for ((attempt=0; attempt<12; attempt++)); do
+# First wait for the local backend and guard, independent of the optional probe.
+# 18 seconds accommodates standalone's 10s TUN deadline and composite setup.
+for ((attempt=0; attempt<30; attempt++)); do
   if ! kill -0 "$helper_pid" 2>/dev/null; then break; fi
-  if [[ -z "$probe" ]]; then
-    [[ -f "$runtime_dir/helper-ready" ]] && { ready=true; break; }
-  elif curl --noproxy '*' -4 --fail --silent \
-         --connect-timeout 3 --max-time 7 "$probe" >/dev/null 2>/dev/null; then
+  if [[ -f "$runtime_dir/helper-ready" ]]; then
     ready=true
     break
   fi
   sleep 0.6
 done
-if [[ "$ready" != true ]]; then
+if [[ "$ready" == true && -n "$probe" ]]; then
+  ready=false
+  # The outer CLI waits 105s. Keep local readiness + probes within that bound.
+  for ((attempt=0; attempt<10; attempt++)); do
+    if ! kill -0 "$helper_pid" 2>/dev/null; then break; fi
+    if curl --noproxy '*' -4 --fail --silent \
+         --connect-timeout 3 --max-time 7 "$probe" >/dev/null 2>/dev/null; then
+      ready=true
+      break
+    fi
+    sleep 0.6
+  done
+fi
+if [[ "$ready" != true ]] || ! kill -0 "$helper_pid" 2>/dev/null; then
   echo 'vpn-route: tunnel validation failed; application was NOT launched.' >&2
-  tail -n 90 "$log" >&2
+  if [[ "$kind" != proxy && "$kind" != composite ]]; then tail -n 90 "$log" >&2; fi
   exit 1
 fi
 : > "$ready_file"
