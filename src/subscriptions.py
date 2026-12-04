@@ -34,7 +34,7 @@ def names_for(entries, previous):
     for label, outbound in entries:
         kind = outbound["type"]
         # Never put known authentication material into the public name.
-        if label and any(outbound.get(k) and str(outbound[k]) in label
+        if label and any(outbound.get(k) and str(outbound[k]).casefold() in label.casefold()
                          for k in ("uuid", "password")):
             raise StateError("Node label contains authentication material")
         identity = (label, kind) if label else (kind, outbound["server"], str(outbound["server_port"]))
@@ -76,8 +76,9 @@ def validate_profiles(entries, contract):
                 config = contract.standalone_config(pinned)
                 if len(contract.canonical_json(config)) > 65536:
                     raise ValueError("configuration too large")
-                path.write_bytes(contract.canonical_json(config))
-                path.chmod(0o600)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(contract.canonical_json(config))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired("sing-box check", 60)
@@ -114,7 +115,8 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
             body = fetch(url, user_agent, ca_file=os.environ.get("VPN_ROUTE_SUBSCRIPTION_CA_FILE"))
             entries, unsupported = convert(body)
             after = names_for(entries, before)
-            if any(name + "/" + slug in manual_names() for slug in after):
+            manual = manual_names()
+            if any(name + "/" + slug in manual for slug in after):
                 raise StateError("Managed profile name collides with a manual profile")
             validate_profiles(entries, contract)
             document = {"version": 1, "url": url, "user_agent": user_agent,
