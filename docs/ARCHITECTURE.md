@@ -48,3 +48,7 @@ flowchart TD
 ## Направление изменений
 
 Сначала установить, существует ли нативный механизм backend. Изменять vpn-route только при конкретной обязанности. Не подменять контракт vopono или sing-box неподтверждёнными предположениями; сравнивать прямой backend и vpn-route при поиске регрессии. Документы определяют публичное поведение, а native acceptance проверяет фактические границы (см. [SECURITY](SECURITY.md)).
+
+## C02: источники профилей и snapshot
+
+Manual discovery объединяется с локальными managed outbounds из приватного XDG state. Один атомарный JSON на подписку, writer flock, читатели без ожидания HTTP. Subscription CLI выполняет fetch/convert/schema validation только по явной команде. Снимок выбранного профиля и прямых composite dependencies передаётся существующим компиляторам и используется для digest; manager подтверждает digest в greeting. VPN lifecycle остаётся в прежних компонентах. Root standalone принимает проверенную root-only копию, composite использует захваченный runtime config через sealed memfd. [SUBSCRIPTIONS](SUBSCRIPTIONS.md).
