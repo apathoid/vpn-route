@@ -133,3 +133,7 @@ VPN_ROUTE_PROBE_URL='https://1.1.1.1/cdn-cgi/trace' vpn-route run wrk zsh
 ## Subscription diagnostics
 
 `subscription list` показывает last success/attempt и safe result, не URL/credentials. Failed update сохраняет last known good; ошибка durability после публикации означает изменение могло уже произойти. Отдельно проверяйте `vpn-route check NAME/slug` или `--group NAME`; успешная синхронизация/schema check не подтверждают handshake. Для proxy/composite необработанные sing-box stderr и startup log tails не выводятся, чтобы исключить утечки credentials. [SUBSCRIPTIONS](SUBSCRIPTIONS.md).
+
+## C02R: безопасные стадии диагностики
+
+Ошибки fetch/conversion/state/schema validation различаются; startup передаёт только фиксированные сообщения root validation, TUN timeout/early exit и смены profile digest. Для shared startup читается ограниченный хвост только текущего запуска. `VPN_ROUTE_LOG_LEVEL` задаёт native log level, но не включает вывод сырых proxy логов пользователю: безопасного полного debug dump нет. `check --ping-server` проверяет host ICMP, `check` — connectivity внутри namespace; ready marker означает только локальную готовность после TUN/guard. Не выводить URL подписки, URI или необработанные native ошибки в отчёты.
