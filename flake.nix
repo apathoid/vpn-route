@@ -59,7 +59,11 @@
         in
           assert cfg.services.vpn-route.enable;
           assert nixpkgs.lib.any ruleMatches cfg.security.sudo.extraRules;
-          assert nixpkgs.lib.hasInfix "Defaults!${package.privilegedCommand} !use_pty" cfg.security.sudo.extraConfig;
+          # Regex evaluation cannot carry a derivation string context.
+          # Strip it only from this assertion, not from the sudo rule.
+          assert nixpkgs.lib.hasInfix
+            (builtins.unsafeDiscardStringContext "Defaults!${package.privilegedCommand} !use_pty")
+            cfg.security.sudo.extraConfig;
           assert nixpkgs.lib.any (p: p.outPath == package.outPath) cfg.environment.systemPackages;
           assert cfg.systemd.services.vopono-daemon.serviceConfig.ExecStart == "${testSystem.pkgs.vopono}/bin/vopono daemon";
           pkgs.runCommand "vpn-route-module-evaluation" {} ''touch "$out"'';
