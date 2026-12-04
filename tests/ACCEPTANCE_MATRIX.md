@@ -19,4 +19,21 @@ Rootless regression подтверждает только наблюдаемые
 | A13 | No private profile data in repository/store; installation requires explicit authorization | Review source tree, module/sudo package, check store inputs, synthetic fixtures only |
 | A14 | Privileged input validation and no unauthorized host effects (including malformed/mutated files, symlinks, TOCTOU and config extensions) | Independent security review and native negative tests in VM; no real user data |
 
+| A15 | Manual subscription add/list/remove, hidden URL input and stdin | Rootless CLI + private state fixtures; duplicate/failed add, no partial registration |
+| A16 | Bounded HTTPS fetch, certificate validation, UA, safe redirects | Local HTTP(S) fixtures: timeout/size/TLS/HTTP errors, no secret diagnostics |
+| A17 | Plain and Base64 URI lists for VLESS/VMess/Trojan/Shadowsocks | Converter golden fixtures, completeness and unsupported/malformed handling |
+| A18 | Preserve REALITY, Vision, TLS/uTLS and supported transport semantics | Golden fixtures + actual pinned sing-box schema check; handshake A30 |
+| A19 | Stable logical names for retained unambiguous identities | Reorder, rotation, endpoint change, slug collision and ambiguous identity fixtures |
+| A20 | Atomic publication of complete per-subscription state | Real filesystem/process interruption and concurrent reader fixtures |
+| A21 | Last known good on failed sync, digest unchanged on no-op | HTTP/conversion/validation failure, unchanged metadata-only update |
+| A22 | Serialized same-subscription writers, independent others, coherent readers | Real multi-process add/update/remove and snapshot tests |
+| A23 | Manual profile ownership and collisions, private per-user/profileDir state | Discovery/storage negative fixtures, manual bytes unchanged |
+| A24 | Unified profile discovery, run/check/list and local completion | Existing CLI/completion regressions, conflict/corruption recovery, reserved command escape |
+| A25 | No interference with active shared/isolated sessions | Runtime lifecycle fixtures, changed digest refusal and deleted active profile status/stop |
+| A26 | Same snapshot for digest and runtime, composite dependencies | Forced update races, same-subscription dependencies, missing references, pairings/roles |
+| A27 | Untrusted input boundaries, safe secret handling and independent validated/use-bound proxy config | Rootless negative fixtures and independent native A14 checks; no full PASS from mocks |
+| A28 | Manual update NAME and update --all; independent failures, offline discovery | CLI/HTTP fixtures, sequential all updates, aggregate exit code, no scheduler |
+| A29 | Locked reproducible package, immutable dependency and no regressions | scripts/check.sh, nix flake check/build, installed smoke, CI evidence |
+| A30 | Real subscription and VLESS + REALITY connectivity, shared/isolated/composite | Agreed native environment, actual egress/DNS/guard/cleanup; record backend versions and results |
+
 Observed statuses and missing checks: [STATUS](../docs/roadmap/STATUS.md).

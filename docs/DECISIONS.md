@@ -16,3 +16,14 @@
 | D10 | Nix flake + lock, opt-in module, explicit users/profileDir | Не hardcode UID и не навязывать host firewall. Package-only install не является полной настройкой |
 | D11 | Импорт baseline без переписывания runtime; `src/`, `nix/`, `tests/`, `docs/`, `.agents/` по назначению | Не копировать JS/Node-архитектуру RO и не обобщать заранее; исторические одноразовые logs не часть спецификации |
 | D12 | Evidence: regression, package build, native acceptance отдельно | Успех mocks не доказывает real namespace/kill switch. Проверки с root выполнять только в согласованной среде |
+
+## C02 — planning decisions (implementation pending)
+
+| ID | Решение | Альтернатива и компромисс |
+|---|---|---|
+| D13 | Подписка — источник обычных proxy profiles; только явная ручная синхронизация, один локальный converter | Не новый backend, не daemon/timer и не provider registry; auto-update отложено |
+| D14 | Private XDG state per canonical profileDir, atomic last-known-good publication, per-subscription writer lock | Предпочтителен единый JSON, generations допустимы только при меньшей сложности интеграции; конкретный выбор обосновать по коду |
+| D15 | Идентичность по стабильному ID или label+protocol; явный отказ при неоднозначности; snapshot выбранного профиля и зависимостей | Нет fuzzy matching, глобальной транзакции или перезапуска существующих туннелей |
+| D16 | Недоверенный remote outbound проходит общий безопасный контракт и независимую проверку фактически потребляемых root bytes | Не доверять managed marker, не оставлять unsafe passthrough; конкретную совместимость ручных options зафиксировать, не расширять sudo |
+
+Окончательный converter/version/license, storage choice, supported formats и security compatibility evidence добавляет исполнитель. См. [C02](roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md).

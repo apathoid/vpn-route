@@ -1,4 +1,10 @@
-# STATUS — C01 repository bootstrap
+# STATUS — C02 planning / C01 historical evidence
+
+## C02 — PLANNED (2026-12-04)
+
+Implementation baseline: `ba519135124a9bba17e6951ac7fdbf3b0f82c3e7`. Branch: `feature/proxy-subscriptions`. Directive: [C02_PROXY_SUBSCRIPTION_MANAGEMENT.md](C02_PROXY_SUBSCRIPTION_MANAGEMENT.md). Planning only; no runtime changes, no new tests executed. A15–A30: NOT RUN / implementation pending. Manual sync only; automatic updates deferred. Converter, storage integration choice and native compatibility pending implementation evidence. Proxy privileged validation and snapshot consistency are required scope, not optional follow-ups. C01 historical results below are not evidence for C02. Next: implement C02 according to directive and record actual evidence; retain outstanding A09–A14.
+
+## C01 repository bootstrap (historical)
 
 **2026-11-29.** Импорт baseline из пользовательского архива `vpn-route.zip` (SHA-256 `3db08638eeac3b051e52b49d2ff7e371f004ceba922a839db420e73ded9a0680`, исходные файлы 2026-11-09). Runtime Python/Bash и completion сохранены byte-for-byte; tests перенесены с адаптацией путей и shebang тестовых fixtures. Изменены только packaging/system module, структура и документация. Не переносятся исторические verification logs, audit dumps, архивный SHA256SUMS и временные файлы: они не активная спецификация. Changelog консолидирует существенные изменения; оригинальный архив остаётся источником historical details.
 
