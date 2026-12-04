@@ -9,5 +9,5 @@ if base.version == "1.14.4" then
   base.overrideAttrs (old: {
     patches = (old.patches or []) ++ [ ./patches/sing-box-reality-39501357.patch ];
   })
-else if pkgs.lib.versionAtLeast base.version "1.14.6" then base
-else throw "vpn-route: sing-box package needs the reviewed REALITY ClientHello fix (use 1.14.4 with backport or a fixed release >= 1.14.6)"
+else if pkgs.lib.versionAtLeast base.version "1.14.5" then base
+else throw "vpn-route: sing-box package needs the reviewed REALITY ClientHello fix (use 1.14.4 with backport or a fixed release >= 1.14.5)"
