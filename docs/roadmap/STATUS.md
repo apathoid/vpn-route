@@ -1,10 +1,54 @@
-# STATUS — C02 implementation / C01 historical evidence
+# STATUS — C02R review remediation / historical evidence
 
-## C02 — implemented; native acceptance pending (2026-12-04)
+## C02R — review remediation (2026-12-04)
+
+Remediation baseline: `662d1c144d86ebadfaf835abf15d33a464a0c8d7`; branch `feature/proxy-subscriptions`. Architecture remains C02: one atomic private JSON per subscription, per-subscription flock, local converter/curl, operation-local ProfileBytes, shared proxy contract, existing VPN lifecycle. No automatic synchronization, extra runtime services, sudo permissions or lock changes.
+
+| Scope | Implementation / evidence |
+|---|---|
+| R01 | FIXED: exact upstream 39501357a backport on locked sing-box 1.14.4; source ancestry confirms v1.14.5/6/7 contain fix. Patched binary built and with_utls schema tested. Alternative nixpkgs evaluation 1.14.7/module PASS. Actual handshake UNVERIFIED. |
+| R02 | FIXED: reserve previous slugs throughout update, identity-based counts; regression for replacement/protocol change and old composite reference. No history/tombstones. |
+| R03 | FIXED: reject nonfinite/invalid state and structurally invalid outbounds, all-or-none catalog merge; healthy and manual profiles remain visible; true collisions still fail. Corrupt update does not replace state. |
+| R04 | FIXED for supported URI subset: VLESS TLS default chrome; REALITY fp required, missing SNI uses hostname, missing/empty sid, explicit empty packet encoding; reject unknown schemes and nonempty spx/pqv. Known unsupported schemes skip with count; their internals are not converted. |
+| R05 | FIXED for reviewed safe manual options: native packet encoding, empty flow, TLS scalar/list and inline material, transport/multiplex/UOT fields, QUIC UDP pin, common strict nested schemas. Unsupported/unsafe options explicitly documented; native connections UNVERIFIED. |
+| R06 | FIXED: live process and local TUN before marker; optional probe cannot bypass it; bounded timeout/early exit tested rootlessly. |
+| R07 | FIXED: fixed safe stage messages, manager digest race propagated, no raw proxy logs, no stale log replay; secret sentinel fixtures. |
+| R08 | VERIFIED (rootless): actual multi-process CLI interleavings, shared attachment/update/remove/re-add/stop deleted idle, isolated captured bytes and lifetime fixtures, all managed composite pairings/roles, manager digest/snapshot races. Native runtime remains UNVERIFIED. |
+| R09 | VERIFIED: measured per-profile timeout, bounded native batches and equivalence fixtures; no discovery cache/worker pool. |
+| R10 | FIXED affected paths: privilege-drop marker all standalone backends, exact runtime snapshot remains, known secret name checks. Root-only SIGKILL residue documented; broader WG/AWG audit and native adversarial tests UNVERIFIED. |
+
+### Observed C02R evidence
+
+- Patched sing-box build: [47383923469](https://github.com/apathoid/vpn-route/actions/runs/47383923469), commit `80c75e79df38fd6e71fc443e8b8bbd792a749bef`, SUCCESS; exact upstream patch applied to both TLS source files. Backend 1.14.4, Go 1.26.10, linux/amd64, with_utls/with_quic, CGO enabled. Locked nixpkgs unchanged.
+- [47386715870](https://github.com/apathoid/vpn-route/actions/runs/47386715870), commit `3d5fbe54c7c3fbdc3fe323e503294966b0e40617`: both jobs SUCCESS, 204 tests. Alternative input `60b0e9b47256a75be59276a980d97f222abafe73`: nix eval --no-write-lock-file --override-input nixpkgs ... selected 1.14.7 and evaluated module derivation; no alternate native build or switch.
+- [47387170442](https://github.com/apathoid/vpn-route/actions/runs/47387170442), commit `cdaf78ab829bfe2ad6783e9587e7703bc8fbdeeb`: regression and Nix SUCCESS, 206/206 both suites; native schema for all supported protocols and reviewed manual options, individual/batch equivalence incl. invalid non-final outbound PASS; package/module/smoke/build/lock diff PASS. Test fixture TLS reset may emit a traceback during negative cases; overall unittest exit success.
+- Final runtime/test checkpoint `adfed1709833f6cef089f1f701f864f334d64387` adds sanitized resolver failure and a regression. CI [47387877548](https://github.com/apathoid/vpn-route/actions/runs/47387877548) rootless job SUCCESS, Nix result not yet recorded here. Subsequent commits update docs, remove one-off benchmark and alternate-input evaluation from regular checks. [47388196270](https://github.com/apathoid/vpn-route/actions/runs/47388196270) is final regular CI checkpoint at `dc32572d2744e340e73c7a93ca3cf147e71c402b`; status to verify separately.
+- No local Nix execution available; CI is the source of build evidence. No real subscription, privileged network test, host firewall mutation or NixOS activation.
+
+### R09 measurements
+
+Actual CI synthetic native checks, seconds. Before: [47385867352](https://github.com/apathoid/vpn-route/actions/runs/47385867352), `1c2da12ba569a1a599e964cc3a0b1137cd5796ad`; after: [47387170442](https://github.com/apathoid/vpn-route/actions/runs/47387170442). Different runners: these are observations, not controlled throughput comparisons. Before also varies by runner (another run validated 1000 in 32.25s; 47386715870 hit timeout after 929 processes).
+
+| Profiles | Before validation / processes | After conversion | After validation / processes | After discovery | After completion |
+|---:|---|---:|---|---:|---:|
+| 20 | 1.3006 / 20 PASS | 0.0013 | 0.0653 / 1 PASS | 0.0018 | 0.0016 |
+| 100 | 6.5016 / 100 PASS | 0.0046 | 0.1338 / 2 PASS | 0.0058 | 0.0060 |
+| 500 | 32.5050 / 500 PASS | 0.0183 | 0.5367 / 8 PASS | 0.0274 | 0.0289 |
+| 1000 | 60.0019 / 923 FAILED_OR_TIMEOUT | 0.0363 | 1.0747 / 16 PASS | 0.0542 | 0.0563 |
+
+Before conversion: 0.0017/0.0048/0.0215/0.0425s. After identity: 0.0002/0.0009/0.0042/0.0075s; publication: 0.0263/0.0076/0.0306/0.0747s. Multi 5×200: after discovery 0.0552s, completion 0.0554s; peak self RSS 38012 KiB, peak child RSS 78380 KiB (not sum or full process-tree RSS). Batch cap 64 profiles/512 KiB, same 60s total deadline, individual 64 KiB config guard, unique tags. No discovery optimization. Reproduce via [NIX_AND_CI](../NIX_AND_CI.md).
+
+### Acceptance after C02R
+
+A01–A08: PASS (regression and Nix checkpoint). A09–A12: UNVERIFIED native. A13: PARTIAL (source/module/store synthetic checks; native authority pending). A14: UNVERIFIED native security audit. A15–A17, A19–A24, A28: PASS for rootless fixtures. A18: PASS native schema, not handshake. A25–A26: PASS for reviewed rootless lifecycle/snapshot/role scenarios, native pending. A27: PARTIAL / native UNVERIFIED; exact capture and negative fixtures are not a privilege proof. A29: PASS on 206-test checkpoint; final regular CI status as above. A30: UNVERIFIED. No production readiness assertion. Native checks require agreed NixOS VM and private credentials; no real user data in Git/CI.
+
+### Historical C02 evidence (before C02R)
+
+## C02 — historical implementation checkpoint; native acceptance pending (2026-12-04)
 
 Implementation baseline: `ba519135124a9bba17e6951ac7fdbf3b0f82c3e7`. Planning HEAD: `59a61b10c90c2c33582deca76f343f5a34d5db1e`. Branch: `feature/proxy-subscriptions`. Directive: [C02_PROXY_SUBSCRIPTION_MANAGEMENT.md](C02_PROXY_SUBSCRIPTION_MANAGEMENT.md).
 
-C02.0–C02.7 implementation includes local URI conversion, atomic private state, manual sync CLI, unified catalog, profile/dependency snapshots, independent root-side proxy validation/check-use binding, package/docs and regression coverage. No automatic update, new backend/service/sudo permission or nixpkgs lock change. Current code checkpoint: `5284ae69e4dda4611c83d4f79a7ded999862046a` (includes final affected-path readiness marker privilege drop).
+C02.0–C02.7 implementation includes local URI conversion, atomic private state, manual sync CLI, unified catalog, profile/dependency snapshots, independent root-side proxy validation/check-use binding, package/docs and regression coverage. No automatic update, new backend/service/sudo permission or nixpkgs lock change. Historical code checkpoint: `5284ae69e4dda4611c83d4f79a7ded999862046a` (includes final affected-path readiness marker privilege drop).
 
 ### Observed evidence
 
