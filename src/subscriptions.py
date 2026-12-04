@@ -6,15 +6,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 import warnings
 
-from subscription_state import SubscriptionStore, StateError, DurabilityError, component
+from subscription_state import (SubscriptionStore, StateError, DurabilityError, component,
+                                slugify, secret_patterns, assert_public)
 from subscription_converter import convert, ConversionError
 from subscription_http import fetch, validate_url, validate_user_agent, FetchError, MAX_URL
 
@@ -28,15 +27,14 @@ def encode(outbound):
                       separators=(",", ":"), allow_nan=False).encode("ascii")
 
 
-def names_for(entries, previous):
+def names_for(entries, previous, url=None):
     """Preserve retained label/protocol identity; reject duplicate identities."""
+    patterns = secret_patterns((outbound for _, outbound in entries), url)
     by_identity = {}
     for label, outbound in entries:
         kind = outbound["type"]
-        # Never put known authentication material into the public name.
-        if label and any(outbound.get(k) and str(outbound[k]).casefold() in label.casefold()
-                         for k in ("uuid", "password")):
-            raise StateError("Node label contains authentication material")
+        # Check every label against all known values, not just its own password.
+        assert_public(label or outbound["server"], patterns)
         identity = (label, kind) if label else (kind, outbound["server"], str(outbound["server_port"]))
         if identity in by_identity:
             raise StateError("Ambiguous duplicate node identity; use distinct provider labels")
@@ -49,8 +47,7 @@ def names_for(entries, previous):
             slug = old[identity]
         else:
             label = identity[0] if len(identity) == 2 else "-".join(identity)
-            slug = unicodedata.normalize("NFKD", label).encode("ascii", "ignore").decode().lower()
-            slug = re.sub(r"[^a-z0-9_-]+", "-", slug).strip("-_")[:64] or outbound["type"]
+            slug = slugify(label)[:64] or outbound["type"]
             if slug in allocated:
                 base = slug[:47]
                 suffix = hashlib.sha256(encode(identity)).hexdigest()
@@ -61,6 +58,7 @@ def names_for(entries, previous):
                 else:
                     raise StateError("Node name collision")
             allocated.add(slug)
+        assert_public(slug, patterns)
         result[slug] = {"identity": list(identity), "outbound": outbound}
     return result
 
@@ -86,7 +84,10 @@ def validate_profiles(entries, contract):
                                timeout=remaining, check=True, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
             except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RecursionError):
-                raise StateError("Unsupported or invalid sing-box profile (schema check)") from None
+                protocol = outbound.get("type") if isinstance(outbound, dict) else None
+                if protocol not in ("vless", "vmess", "trojan", "shadowsocks"):
+                    protocol = "proxy"
+                raise StateError(f"Unsupported or invalid {protocol} profile (sing-box schema check)") from None
 
 
 def counts(before, after, unsupported):
@@ -116,7 +117,7 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
         try:
             body = fetch(url, user_agent, ca_file=os.environ.get("VPN_ROUTE_SUBSCRIPTION_CA_FILE"))
             entries, unsupported = convert(body)
-            after = names_for(entries, before)
+            after = names_for(entries, before, url)
             manual = manual_names()
             if any(name + "/" + slug in manual for slug in after):
                 raise StateError("Managed profile name collides with a manual profile")
