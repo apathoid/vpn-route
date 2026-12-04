@@ -73,7 +73,7 @@ def validate_proxy_runtime_config(config, peer, iface):
             die('unsafe composite proxy endpoint mismatch')
         return True
     except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
-        die('unsafe composite proxy configuration: ' + str(exc))
+        die('unsafe composite proxy configuration')
 
 
 def host_forward_rules(connections, host_iface, tag):
@@ -101,13 +101,14 @@ def assert_backends_alive(proxy_processes, awg_processes):
         die('AmneziaWG process exited unexpectedly')
 
 
-def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes):
+def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes, *, captured=None):
     """Start sing-box on a pre-authorized TUN without changing route tables.
 
     Pass a sealed in-memory config to avoid mutable user-owned config paths at
     the root execution boundary. Bind upstream dialing to the WAN veth.
     """
-    config = json.loads(Path(peer['config']).read_text(encoding='utf-8'))
+    # Production passes the object captured and validated before network effects.
+    config = captured if captured is not None else proxy_contract_module().strict_json(Path(peer['config']).read_bytes())
     validate_proxy_runtime_config(config, peer, iface)
     config['route']['default_interface'] = wan_iface
     encoded = (json.dumps(config, ensure_ascii=False, sort_keys=True)+'\n').encode('utf-8')
@@ -124,9 +125,9 @@ def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes):
         cmd_result = subprocess.run([singbox, 'check', '-c', fdpath], pass_fds=(fd,),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if cmd_result.returncode != 0:
-            die('sing-box rejected composite TUN config: ' + (cmd_result.stderr or cmd_result.stdout).strip())
+            die('sing-box rejected composite TUN config')
         proc = subprocess.Popen([singbox, 'run', '-c', fdpath], pass_fds=(fd,),
-                                stdin=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     finally:
         os.close(fd)
     proxy_processes.append(proc)
@@ -408,7 +409,8 @@ def main():
     directory = file.parent
     if directory.is_symlink() or directory.stat().st_uid != int(invoking_uid) or (directory.stat().st_mode & 0o777) != 0o700:
         die('unsafe runtime directory')
-    plan = json.loads(file.read_text(encoding='utf-8'))
+    contract = proxy_contract_module()
+    plan = contract.strict_json(contract.capture_private_file(file, int(invoking_uid), 1024 * 1024))
     if set(plan) != {'version','default','split','routes','connections','dns'} or type(plan['version']) is not int or plan['version'] != 1:
         die('invalid manifest keys')
     connections = plan['connections']
@@ -436,6 +438,7 @@ def main():
         return value
     validate_compiled_config_files(connections, directory, invoking_uid)
     ifaces = {}
+    captured_proxies = {}
     for i, (role, peer) in enumerate(connections.items()):
         if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', role)
                 or set(peer) != {'kind', 'config', 'endpoint', 'port', 'network', 'addresses', 'mtu', 'allowed', 'dns'}
@@ -446,8 +449,8 @@ def main():
         if type(peer['port']) is not int or not 1 <= peer['port'] <= 65535:
             die('invalid transport port')
         conf = Path(peer['config'])
-        content = conf.read_text(encoding='utf-8')
         if peer['kind'] != 'proxy':
+            content = conf.read_text(encoding='utf-8')
             # Pin-check actual config. `wg setconf` never runs shell hooks.
             actual = [line.split('=', 1)[1].strip() for line in content.splitlines()
                       if re.match(r'^\s*Endpoint\s*=', line, re.I)]
@@ -471,7 +474,9 @@ def main():
         if peer['kind'] == 'proxy':
             proxy_index = Path(peer['config']).stem.split('-')[-1]
             ifaces[role] = f'vrpx{proxy_index}'
-            validate_proxy_runtime_config(json.loads(content),peer,ifaces[role])
+            config = contract.strict_json(contract.capture_private_file(conf, int(invoking_uid)))
+            validate_proxy_runtime_config(config, peer, ifaces[role])
+            captured_proxies[role] = config
         else:
             ifaces[role] = (f'vrag{namespace[5:11]}{i}' if peer['kind'] == 'amneziawg'
                             else f'vrwg{i}')
@@ -582,7 +587,7 @@ def main():
             host(nft, *rule)
         for role, peer in connections.items():
             if peer['kind'] == 'proxy':
-                start_proxy(peer, ifaces[role], wan_iface, ip, singbox, created, proxy_processes)
+                start_proxy(peer, ifaces[role], wan_iface, ip, singbox, created, proxy_processes, captured=captured_proxies[role])
             else:
                 start_tunnel(peer, ifaces[role], ip, wg, awg, awg_go, created, awg_processes)
         cmd(ip, '-4', 'route', 'replace', 'default', 'dev', ifaces[plan['default']])
