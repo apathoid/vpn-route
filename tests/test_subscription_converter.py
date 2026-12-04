@@ -1,0 +1,111 @@
+import base64
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from subscription_converter import convert, ConversionError
+
+UUID = "00000000-0000-4000-8000-000000000001"
+KEY = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+VLESS = ("vless://" + UUID + "@node.example:443?security=reality&type=tcp"
+         "&sni=tls.example&fp=chrome&pbk=" + KEY + "&sid=0123&flow=xtls-rprx-vision"
+         "&encryption=none#Germany%20REALITY")
+
+
+class ConverterTests(unittest.TestCase):
+    def test_reality_vision_fields(self):
+        entries, skipped = convert(VLESS.encode())
+        self.assertEqual(skipped, 0)
+        self.assertEqual(entries, [("Germany REALITY", {
+            "type": "vless", "server": "node.example", "server_port": 443,
+            "uuid": UUID, "flow": "xtls-rprx-vision",
+            "tls": {"enabled": True, "server_name": "tls.example",
+                    "utls": {"enabled": True, "fingerprint": "chrome"},
+                    "reality": {"enabled": True, "public_key": KEY, "short_id": "0123"}},
+        })])
+
+    def test_all_protocols_and_base64_envelopes(self):
+        vmess = {"v":"2", "ps":"VMess", "add":"vmess.example", "port":"443", "id":UUID,
+                 "aid":"0", "scy":"auto", "net":"ws", "type":"none", "host":"ws.example",
+                 "path":"/path", "tls":"tls", "sni":"tls.example"}
+        vmess_uri = "vmess://" + base64.b64encode(json.dumps(vmess).encode()).decode()
+        ss_user = base64.urlsafe_b64encode(b"aes-256-gcm:secret%25").decode().rstrip("=")
+        raw = ("\n".join([VLESS, vmess_uri,
+                         "trojan://synthetic%3Apass@trojan.example:443?security=tls&type=grpc&serviceName=svc#T",
+                         "ss://" + ss_user + "@ss.example:8388/#SS",
+                         "hysteria2://unsupported@example.invalid:443#U"]) + "\n").encode()
+        entries, skipped = convert(raw)
+        self.assertEqual(skipped, 1)
+        self.assertEqual(len(entries), 4)
+        self.assertEqual(entries[1], ("VMess", {
+            "type":"vmess", "server":"vmess.example", "server_port":443, "uuid":UUID,
+            "alter_id":0, "security":"auto", "tls":{"enabled":True,"server_name":"tls.example"},
+            "transport":{"type":"ws","path":"/path","headers":{"Host":"ws.example"}},
+        }))
+        self.assertEqual(entries[2], ("T", {
+            "type":"trojan", "server":"trojan.example", "server_port":443,
+            "password":"synthetic:pass", "tls":{"enabled":True},
+            "transport":{"type":"grpc","service_name":"svc"},
+        }))
+        self.assertEqual(entries[3], ("SS", {
+            "type":"shadowsocks", "server":"ss.example","server_port":8388,
+            "method":"aes-256-gcm","password":"secret%25",
+        }))
+        for encode in (base64.b64encode, base64.urlsafe_b64encode):
+            for padded in (True, False):
+                data = encode(raw)
+                if not padded:
+                    data = data.rstrip(b"=")
+                self.assertEqual(convert(data), (entries, skipped))
+
+    def test_shadowsocks_legacy_and_plain_userinfo(self):
+        legacy = base64.b64encode(b"aes-256-gcm:synthetic%25@node.example:443")
+        entries, _ = convert(b"ss://" + legacy + b"#legacy")
+        self.assertEqual(entries[0][1]["password"], "synthetic%25")
+        entries, _ = convert(b"ss://aes-256-gcm:synthetic%25@node.example:443#plain")
+        self.assertEqual(entries[0][1]["password"], "synthetic%")
+
+    def test_transport_fields(self):
+        for kind, query, expected in (
+                ("ws", "path=%2Fa&host=ws.example", {"type":"ws","path":"/a","headers":{"Host":"ws.example"}}),
+                ("httpupgrade", "path=%2Fa&host=ws.example", {"type":"httpupgrade","path":"/a","host":"ws.example"}),
+                ("h2", "path=%2Fa&host=a.example%2Cb.example", {"type":"http","path":"/a","host":["a.example","b.example"]})):
+            uri = f"vless://{UUID}@node.example:443?security=tls&type={kind}&{query}"
+            entries, _ = convert(uri.encode())
+            self.assertEqual(entries[0][1]["transport"], expected)
+
+    def test_unsupported_or_malformed_supported_is_atomic(self):
+        bad = [
+            VLESS.replace("encryption=none", "encryption=unsupported"),
+            VLESS.replace("&sid=0123", ""),
+            VLESS.replace("&fp=chrome", ""),
+            VLESS.replace("type=tcp", "type=xhttp"),
+            VLESS.replace("&encryption=none", "&allowInsecure=1"),
+            VLESS.replace("&encryption=none", "&sid=abcd"),
+            VLESS.replace("Germany%20REALITY", "%ZZ"),
+            "trojan://SECRET_SENTINEL@node.example:443?detour=other",
+            "ss://aes-256-gcm:secret@node.example:443/?plugin=obfs-local",
+            "vmess://" + base64.b64encode(b'{"v":"2","v":"2"}').decode(),
+            "<html>error</html>",
+        ]
+        for line in bad:
+            with self.subTest(case=bad.index(line)):
+                with self.assertRaises(ConversionError) as caught:
+                    convert((VLESS + "\n" + line).encode())
+                self.assertNotIn("SECRET_SENTINEL", str(caught.exception))
+
+    def test_no_supported_and_duplicate_labels_not_silently_removed(self):
+        for data in (b"", b"hysteria2://x", b"eyJ4IjoxfQ=="):
+            with self.assertRaises(ConversionError):
+                convert(data)
+        entries, skipped = convert((VLESS + "\n" + VLESS).encode())
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(skipped, 0)
+
+    def test_bounded_input(self):
+        with self.assertRaises(ConversionError):
+            convert(b"x" * (8 * 1024 * 1024 + 1))
+        with self.assertRaises(ConversionError):
+            convert((VLESS + "\n").encode() * 4097)
