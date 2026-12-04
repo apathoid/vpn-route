@@ -6,6 +6,9 @@ external plugins, routes, or arbitrary sing-box inbounds.
 """
 import copy
 import ipaddress
+import json
+import os
+import stat
 
 PROTOCOLS = {'vmess', 'vless', 'trojan', 'shadowsocks'}
 # Only transport/authentication options are allowed to vary with the profile.
@@ -29,12 +32,12 @@ def validate_outbound(outbound):
     kind = outbound['type']
     extras = set(outbound) - COMMON - FIELDS[kind]
     if extras:
-        raise ValueError('unsupported proxy option(s): ' + ', '.join(sorted(map(str, extras))))
+        raise ValueError('unsupported proxy option')
     for field in ('server', 'tag'):
         if not isinstance(outbound.get(field), str) or not outbound[field]:
             raise ValueError('invalid proxy ' + field)
     ip = ipaddress.ip_address(outbound['server'])
-    if ip.version != 4 or str(ip) != outbound['server'] or ip.is_unspecified or ip.is_multicast or ip.is_loopback:
+    if ip.version != 4 or str(ip) != outbound['server'] or ip.is_unspecified or ip.is_multicast or ip.is_loopback or ip.is_link_local:
         raise ValueError('proxy endpoint must be pinned to a public IPv4 address')
     port = outbound.get('server_port')
     if type(port) is not int or not 1 <= port <= 65535:
@@ -74,6 +77,44 @@ def validate_outbound(outbound):
                                       or any(not isinstance(k, str) or not isinstance(v, str)
                                              for k,v in transport['headers'].items())):
             raise ValueError('invalid transport headers')
+    # Explicit recursive schemas: no arbitrary nested native objects cross the root boundary.
+    def scalar(obj, fields):
+        if not isinstance(obj, dict) or set(obj) - set(fields):
+            raise ValueError('unsupported nested proxy option')
+        for k, v in obj.items():
+            if type(v) not in fields[k]:
+                raise ValueError('invalid nested proxy option type')
+    for key in ('uuid', 'password', 'method', 'security', 'flow', 'packet_encoding', 'network'):
+        if key in outbound and (not isinstance(outbound[key], str) or not outbound[key]):
+            raise ValueError('invalid proxy option type')
+    for key in ('global_padding', 'authenticated_length'):
+        if key in outbound and type(outbound[key]) is not bool:
+            raise ValueError('invalid proxy boolean')
+    if 'alter_id' in outbound and (type(outbound['alter_id']) is not int or outbound['alter_id'] < 0):
+        raise ValueError('invalid alter_id')
+    if 'network' in outbound and outbound['network'] not in ('tcp', 'udp'):
+        raise ValueError('invalid proxy network')
+    if 'multiplex' in outbound:
+        m = outbound['multiplex']
+        scalar(m, {'enabled': (bool,), 'protocol': (str,), 'max_connections': (int,),
+                   'min_streams': (int,), 'max_streams': (int,), 'padding': (bool,), 'brutal': (dict,)})
+        if 'brutal' in m:
+            scalar(m['brutal'], {'enabled': (bool,), 'up_mbps': (int,), 'down_mbps': (int,)})
+    if 'udp_over_tcp' in outbound and type(outbound['udp_over_tcp']) is not bool:
+        scalar(outbound['udp_over_tcp'], {'enabled': (bool,), 'version': (int,)})
+    if tls is not None:
+        scalar(tls, {'enabled': (bool,), 'server_name': (str,), 'insecure': (bool,),
+                     'alpn': (list,), 'utls': (dict,), 'reality': (dict,)})
+        if 'utls' in tls:
+            scalar(tls['utls'], {'enabled': (bool,), 'fingerprint': (str,)})
+        if 'reality' in tls:
+            scalar(tls['reality'], {'enabled': (bool,), 'public_key': (str,), 'short_id': (str,)})
+    if transport is not None:
+        scalar(transport, {k: (str,) for k in TRANSPORT_FIELDS
+                           if k not in ('headers', 'host', 'max_early_data')} |
+               {'headers': (dict,), 'host': (str, list), 'max_early_data': (int,)})
+        if isinstance(transport.get('host'), list) and not all(isinstance(x, str) for x in transport['host']):
+            raise ValueError('invalid transport host')
     # Never pass a nested external process or filesystem-reference field
     # through to a privileged sing-box process.
     def check_tree(value, depth=0):
@@ -82,7 +123,7 @@ def validate_outbound(outbound):
         if isinstance(value, dict):
             for k, v in value.items():
                 if not isinstance(k, str) or k.lower() in ('plugin', 'plugin_opts', 'exec', 'command', 'script', 'path_file', 'certificate_path', 'key_path', 'netns', 'detour', 'bind_interface', 'routing_mark'):
-                    raise ValueError('unsupported proxy option: ' + str(k))
+                    raise ValueError('unsupported proxy option')
                 check_tree(v, depth+1)
         elif isinstance(value, list):
             if len(value) > 100:
@@ -154,3 +195,99 @@ def tunnel_config(outbound, index):
         'route': {'final': 'tunnel'},
     }
     return config, iface, address
+
+
+def standalone_config(outbound, log_level='warn'):
+    if log_level not in ('trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'):
+        raise ValueError('invalid proxy log level')
+    return {
+        'log': {'level': log_level, 'timestamp': True},
+        'dns': {'servers': [{'tag': 'remote-dns', 'type': 'https', 'server': '1.1.1.1',
+                             'server_port': 443, 'tls': {'enabled': True, 'server_name': 'cloudflare-dns.com'},
+                             'detour': 'tunnel'}], 'final': 'remote-dns', 'strategy': 'ipv4_only'},
+        'inbounds': [{'type': 'tun', 'tag': 'tun-in', 'interface_name': 'tun0', 'address': ['172.19.0.1/30'],
+                      'auto_route': True, 'auto_redirect': True, 'strict_route': True, 'stack': 'system'}],
+        'outbounds': [outbound],
+        'route': {'auto_detect_interface': True, 'rules': [{'protocol': 'dns', 'action': 'hijack-dns'}], 'final': 'tunnel'},
+    }
+
+
+def canonical_json(obj):
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, allow_nan=False).encode('utf-8')
+
+
+def strict_json(data):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError('duplicate JSON key')
+            result[key] = value
+        return result
+    def constant(_):
+        raise ValueError('invalid JSON constant')
+    return json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
+
+
+def validate_standalone_config(config, ip, port):
+    if not isinstance(config, dict) or not isinstance(config.get('outbounds'), list) or len(config['outbounds']) != 1:
+        raise ValueError('invalid standalone configuration')
+    outbound = config['outbounds'][0]
+    validate_outbound(outbound)
+    if outbound['server'] != ip or outbound['server_port'] != port:
+        raise ValueError('proxy endpoint mismatch')
+    level = config.get('log', {}).get('level')
+    expected = standalone_config(outbound, level)
+    if canonical_json(config) != canonical_json(expected):
+        raise ValueError('unsafe standalone proxy configuration')
+    return expected
+
+
+def capture_private_file(filename, uid, limit=65536):
+    """Read exactly one bounded, caller-owned regular file via nofollow dirfds."""
+    from pathlib import Path
+    path = Path(filename)
+    if not path.is_absolute() or '..' in path.parts or not path.name:
+        raise ValueError('invalid runtime path')
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY | os.O_CLOEXEC
+    directory = os.open('/', flags)
+    try:
+        for index, name in enumerate(path.parts[1:-1]):
+            child = os.open(name, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+            info = os.fstat(directory)
+            mode = stat.S_IMODE(info.st_mode)
+            if info.st_uid not in (0, uid) or (mode & 0o022 and not (info.st_uid == 0 and mode & stat.S_ISVTX)):
+                raise ValueError('unsafe runtime ancestor')
+        info = os.fstat(directory)
+        if info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError('unsafe runtime directory')
+        fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > limit:
+                raise ValueError('unsafe runtime file')
+            data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError('oversized runtime file')
+            return data
+    finally:
+        os.close(directory)
+
+
+if __name__ == '__main__':
+    import sys
+    try:
+        source, destination, ip, port = sys.argv[1:]
+        uid = int(os.environ['SUDO_UID'])
+        if os.geteuid() != 0 or uid <= 0:
+            raise ValueError('invalid root invocation')
+        data = capture_private_file(source, uid)
+        expected = validate_standalone_config(strict_json(data), ip, int(port))
+        fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(canonical_json(expected))
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError):
+        print('vpn-route: invalid private proxy runtime configuration', file=sys.stderr)
+        sys.exit(2)
