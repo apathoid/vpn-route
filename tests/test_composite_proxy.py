@@ -206,7 +206,7 @@ class RuntimeProxyTests(unittest.TestCase):
         with mock.patch.object(priv.subprocess,'run',side_effect=fake_run), \
              mock.patch.object(priv.subprocess,'Popen',side_effect=fake_popen), \
              mock.patch.object(priv,'cmd',side_effect=fake_cmd):
-            priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',created,processes)
+            priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',created,processes, captured=json.loads(self.config.read_text()))
         self.assertEqual([step[0] for step in calls], ['check','run'])
         self.assertEqual(created,['vrpx0']);self.assertEqual(len(processes),1)
 
@@ -216,7 +216,7 @@ class RuntimeProxyTests(unittest.TestCase):
         self.config.write_text(json.dumps(config))
         with mock.patch.object(priv.subprocess,'Popen') as popen:
             with self.assertRaisesRegex(RuntimeError,'unsafe composite proxy'):
-                priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',[],[])
+                priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',[],[], captured=json.loads(self.config.read_text()))
             popen.assert_not_called()
 
     def test_proxy_guard_accepts_only_local_dnat_without_public_wan_fallback(self):
