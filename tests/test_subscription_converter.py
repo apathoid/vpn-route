@@ -79,7 +79,7 @@ class ConverterTests(unittest.TestCase):
     def test_unsupported_or_malformed_supported_is_atomic(self):
         bad = [
             VLESS.replace("encryption=none", "encryption=unsupported"),
-            VLESS.replace("&sid=0123", ""),
+            VLESS.replace("&sid=0123", "&sid=badhex"),
             VLESS.replace("&fp=chrome", ""),
             VLESS.replace("type=tcp", "type=xhttp"),
             VLESS.replace("&encryption=none", "&allowInsecure=1"),
@@ -103,6 +103,33 @@ class ConverterTests(unittest.TestCase):
         entries, skipped = convert((VLESS + "\n" + VLESS).encode())
         self.assertEqual(len(entries), 2)
         self.assertEqual(skipped, 0)
+
+    def test_vless_defaults_and_explicit_empty_values(self):
+        omitted = VLESS.replace("&sni=tls.example", "").replace("&sid=0123", "")
+        for uri in (omitted, omitted.replace("&flow=", "&sid=&spx=&pqv=&flow=")):
+            out = convert(uri.encode())[0][0][1]
+            self.assertNotIn("server_name", out["tls"])
+            self.assertEqual(out["tls"]["reality"]["short_id"], "")
+        tls = f"vless://{UUID}@node.example:443?security=tls&flow=&packetEncoding=#TLS"
+        out = convert(tls.encode())[0][0][1]
+        self.assertEqual(out["tls"]["utls"], {"enabled":True,"fingerprint":"chrome"})
+        self.assertEqual(out["packet_encoding"], "")
+        self.assertNotIn("flow", out)
+        for uri in (VLESS.replace("&fp=chrome","&fp="), VLESS.replace("&sni=tls.example","&sni="),
+                    VLESS.replace("&sid=0123","&sid=0123&spx=%2F"),
+                    VLESS.replace("&sid=0123","&sid=0123&pqv=unknown"),
+                    tls.replace("flow=&","flow=xtls-rprx-vision&type=ws&")):
+            with self.assertRaises(ConversionError):
+                convert(uri.encode())
+
+    def test_known_unsupported_vs_unknown_scheme(self):
+        data = (VLESS + "\n" + "hysteria2://secret@example.invalid:443#known").encode()
+        entries, skipped = convert(data)
+        self.assertEqual((len(entries), skipped), (1, 1))
+        for bad in ("vles://secret@example.invalid:443", "https://example.invalid", "hysteria2://#empty"):
+            with self.assertRaises(ConversionError) as caught:
+                convert((VLESS + "\n" + bad).encode())
+            self.assertNotIn("secret", str(caught.exception))
 
     def test_bounded_input(self):
         with self.assertRaises(ConversionError):
