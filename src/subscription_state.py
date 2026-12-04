@@ -8,11 +8,14 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import secrets
 import stat
+
+from proxy_composite_contract import prepare_outbound, canonical_json
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 MAX_STATE = 16 * 1024 * 1024
@@ -49,6 +52,8 @@ def _constant(_value):
 
 
 def _depth(value, depth=0):
+    if isinstance(value, float) and not math.isfinite(value):
+        raise StateError("Invalid JSON number")
     if depth > 16:
         raise StateError("Subscription state too deeply nested")
     if isinstance(value, dict):
@@ -84,6 +89,17 @@ def _validate(document):
                 or not isinstance(entry["outbound"].get("type"), str)
                 or entry["outbound"]["type"] not in PROTOCOLS):
             raise StateError("Invalid stored proxy entry")
+        try:
+            # Reuse the runtime structural contract with a synthetic pin; no DNS/native process.
+            outbound = entry["outbound"]
+            if set(outbound) & {"tag", "_vpn_route"}:
+                raise ValueError("runtime-owned field in managed source")
+            prepared, _, _, _ = prepare_outbound(outbound, lambda _: "192.0.2.1")
+            if len(canonical_json(prepared)) > 65536:
+                raise ValueError("oversized outbound")
+            canonical_json(outbound)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            raise StateError("Invalid stored proxy entry") from None
         identity = tuple(entry["identity"])
         if identity in identities:
             raise StateError("Duplicate stored proxy identity")
