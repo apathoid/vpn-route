@@ -21,4 +21,8 @@ jobs:
       - run: nix flake check --no-update-lock-file --print-build-logs
       - run: nix build --no-update-lock-file .#vpn-route
       - run: nix run --no-update-lock-file .#vpn-route -- --help
+      # C02R one-off follow-input compatibility evidence (no lock write).
+      - run: |
+          nix eval --no-write-lock-file --override-input nixpkgs github:NixOS/nixpkgs/60b0e9b47256a75be59276a980d97f222abafe73 .#packages.x86_64-linux.vpn-route.singBox.version --raw
+          nix eval --no-write-lock-file --override-input nixpkgs github:NixOS/nixpkgs/60b0e9b47256a75be59276a980d97f222abafe73 .#checks.x86_64-linux.module.drvPath --raw
       - run: git diff --exit-code -- flake.lock
