@@ -1,5 +1,5 @@
 """Real loopback HTTPS/curl fixture; no external network, VPN or sudo."""
-import http.server
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import ssl
@@ -16,7 +16,7 @@ import subscription_http as http
 BODY = b"vless://11111111-1111-4111-8111-111111111111@example.invalid:443#synthetic"
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
@@ -58,7 +58,7 @@ class RealHTTPSFixture(unittest.TestCase):
                         "-keyout", str(key), "-out", str(cert)], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.cert = str(cert)
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.addCleanup(self.server.server_close)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
