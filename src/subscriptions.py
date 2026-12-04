@@ -63,31 +63,69 @@ def names_for(entries, previous, url=None):
     return result
 
 
+MAX_SCHEMA_BATCH_PROFILES = 64
+MAX_SCHEMA_BATCH_BYTES = 512 * 1024
+
+
 def validate_profiles(entries, contract):
-    """Native schema validation using synthetic pin; no endpoint DNS/probes."""
+    """Validate each source and use bounded native schema checks, without dialing.
+
+    sing-box check calls box.New, which constructs every outbound (not just
+    route.final). Independent admitted outbounds cannot refer to other tags.
+    Keep the standalone TUN/DNS/route template; only synthetic validation tags
+    differ. The real runtime still checks a single exact pinned configuration.
+    """
     deadline = time.monotonic() + 60
     with tempfile.TemporaryDirectory(prefix="vpn-route-validate-") as tmp:
         path = Path(tmp) / "sing-box.json"
-        for _, outbound in entries:
+        batch = []
+        size = 0
+
+        def check_batch():
+            if not batch:
+                return
+            protocols = "/".join(sorted({item["type"] for item in batch}))
+            config = contract.standalone_config(batch[0])
+            config["outbounds"] = [dict(item, tag="tunnel" if i == 0 else f"validate-{i}")
+                                   for i, item in enumerate(batch)]
             try:
-                pinned, _, _, _ = contract.prepare_outbound(outbound, lambda _: "192.0.2.1")
-                config = contract.standalone_config(pinned)
-                if len(contract.canonical_json(config)) > 65536:
-                    raise ValueError("configuration too large")
+                encoded = contract.canonical_json(config)
+                if len(encoded) > MAX_SCHEMA_BATCH_BYTES:
+                    raise ValueError("schema batch too large")
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, "wb") as stream:
-                    stream.write(contract.canonical_json(config))
+                    stream.write(encoded)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired("sing-box check", 60)
                 subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"], "check", "-c", str(path)],
                                timeout=remaining, check=True, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                raise StateError("Subscription sing-box schema validation timed out") from None
             except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RecursionError):
-                protocol = outbound.get("type") if isinstance(outbound, dict) else None
-                if protocol not in ("vless", "vmess", "trojan", "shadowsocks"):
-                    protocol = "proxy"
-                raise StateError(f"Unsupported or invalid {protocol} profile (sing-box schema check)") from None
+                raise StateError(f"Invalid or unsupported {protocols} profile batch (sing-box schema check)") from None
+
+        for _, outbound in entries:
+            protocol = outbound.get("type") if isinstance(outbound, dict) else None
+            if protocol not in ("vless", "vmess", "trojan", "shadowsocks"):
+                protocol = "proxy"
+            try:
+                pinned, _, _, _ = contract.prepare_outbound(outbound, lambda _: "192.0.2.1")
+                config = contract.standalone_config(pinned)
+                individual_size = len(contract.canonical_json(config))
+                if individual_size > 65536:
+                    raise ValueError("configuration too large")
+            except (ValueError, KeyError, TypeError, OSError, AttributeError, RecursionError):
+                raise StateError(f"Invalid or unsupported {protocol} profile (structural validation)") from None
+            if batch and (len(batch) >= MAX_SCHEMA_BATCH_PROFILES or
+                          size + individual_size > MAX_SCHEMA_BATCH_BYTES):
+                check_batch()
+                batch.clear()
+                size = 0
+            batch.append(pinned)
+            size += individual_size
+        check_batch()
 
 
 def counts(before, after, unsupported):
