@@ -16,6 +16,7 @@ MAX_PAYLOAD = 8 * 1024 * 1024
 MAX_ENTRY = 64 * 1024
 MAX_ENTRIES = 4096
 SUPPORTED = {"vless", "vmess", "trojan", "ss"}
+KNOWN_UNSUPPORTED = {"hysteria", "hysteria2", "hy2", "tuic", "ssr", "socks", "socks5", "wireguard", "anytls"}
 
 
 class ConversionError(ValueError):
@@ -105,7 +106,7 @@ def _bool_false(params, key):
         _error()
 
 
-def _tls(params, default):
+def _tls(params, default, *, vless_share=False):
     security = params.pop("security", default)
     _bool_false(params, "allowInsecure")
     if security not in ("none", "tls", "reality"):
@@ -113,6 +114,8 @@ def _tls(params, default):
     if security == "none":
         return None
     tls = {"enabled": True}
+    if vless_share and "sni" in params and not params["sni"]:
+        _error()
     sni = params.pop("sni", "")
     if sni:
         tls["server_name"] = sni
@@ -122,17 +125,25 @@ def _tls(params, default):
         if not all(values) or len(values) > 16:
             _error()
         tls["alpn"] = values
-    fp = params.pop("fp", "")
+    # Xray share-link proposal: TLS default chrome; REALITY requires fp.
+    if vless_share and (("fp" in params and not params["fp"]) or
+                        (security == "reality" and "fp" not in params)):
+        _error()
+    fp = params.pop("fp", "chrome" if vless_share and security == "tls" else "")
     if fp:
         tls["utls"] = {"enabled": True, "fingerprint": fp}
     if security == "reality":
         key = params.pop("pbk", "")
-        sid = params.pop("sid", None)
-        if not sni or not fp or len(_b64(key)) != 32 or sid is None:
+        sid = params.pop("sid", "")
+        if not fp or len(_b64(key)) != 32:
             _error()
         if len(sid) > 16 or len(sid) % 2 or not re.fullmatch(r"[0-9A-Fa-f]*", sid):
             _error()
-        tls["reality"] = {"enabled": True, "public_key": key, "short_id": sid}
+        # Neither spider crawling nor ML-DSA verification has a sing-box
+        # outbound equivalent. Empty extensions request no behavior.
+        if params.pop("spx", "") or params.pop("pqv", ""):
+            raise ConversionError("Unsupported REALITY extension (spx/pqv)")
+        tls["reality"] = {"enabled": True, "public_key": base64.urlsafe_b64encode(_b64(key)).decode("ascii").rstrip("="), "short_id": sid}
     return tls
 
 
@@ -143,7 +154,7 @@ def _transport(params, network):
     if network in ("tcp", "raw"):
         return None
     if network not in ("ws", "http", "h2", "grpc", "httpupgrade"):
-        _error()
+        raise ConversionError("Unsupported proxy transport")
     transport = {"type": "http" if network == "h2" else network}
     if network == "grpc":
         if params.pop("mode", "gun") not in ("", "gun"):
@@ -193,7 +204,7 @@ def _secure_uri(line, protocol):
             outbound["packet_encoding"] = encoding
     else:
         outbound["password"] = _text(credential)
-    tls = _tls(params, "tls" if protocol == "trojan" else "none")
+    tls = _tls(params, "tls" if protocol == "trojan" else "none", vless_share=protocol == "vless")
     if protocol == "trojan" and (not tls or "reality" in tls):
         _error()
     if outbound.get("flow") and not tls:
@@ -312,6 +323,10 @@ def convert(payload):
             if not marker or not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
                 _error()
             if scheme not in SUPPORTED:
+                if scheme not in KNOWN_UNSUPPORTED:
+                    raise ConversionError("Unknown proxy URI scheme")
+                if not line.partition("://")[2].split("#", 1)[0]:
+                    _error()
                 unsupported += 1
                 continue
             if scheme in ("vless", "trojan"):
