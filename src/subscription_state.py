@@ -14,8 +14,11 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import unicodedata
+from urllib.parse import urlsplit, unquote, parse_qsl
 
 from proxy_composite_contract import prepare_outbound, canonical_json
+from subscription_http import validate_url, validate_user_agent
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 MAX_STATE = 16 * 1024 * 1024
@@ -36,6 +39,34 @@ def component(name):
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise StateError("Invalid subscription name")
     return name
+
+
+def slugify(value):
+    ascii_value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9_-]+", "-", ascii_value).strip("-_")
+
+
+def secret_patterns(outbounds, url=None):
+    """Known auth values and conservative URL token candidates, not a secret detector."""
+    values = {outbound[k] for outbound in outbounds for k in ("uuid", "password")
+              if isinstance(outbound.get(k), str) and outbound[k]}
+    if url:
+        parts = urlsplit(url)
+        values.update(unquote(segment) for segment in parts.path.split("/") if segment)
+        values.update(value for _, value in parse_qsl(parts.query, keep_blank_values=False))
+    raw = {value.casefold() for value in values if value}
+    normalized = {slugify(value) for value in values if slugify(value)}
+    # Match all known values in one pass per name, without per-entry nested loops.
+    def pattern(items):
+        return re.compile("|".join(re.escape(x) for x in sorted(items))) if items else None
+    return pattern(raw), pattern(normalized)
+
+
+def assert_public(value, patterns):
+    raw, normalized = patterns
+    if ((raw is not None and raw.search(value.casefold())) or
+            (normalized is not None and normalized.search(slugify(value)))):
+        raise StateError("Node name contains known authentication or URL material")
 
 
 def _pairs(pairs):
@@ -78,6 +109,11 @@ def _validate(document):
     for key in ("user_agent", "last_attempt_at", "last_success_at"):
         if document[key] is not None and not isinstance(document[key], str):
             raise StateError("Invalid subscription metadata")
+    try:
+        validate_url(document['url'])
+        validate_user_agent(document['user_agent'])
+    except ValueError:
+        raise StateError('Invalid subscription metadata') from None
     identities = set()
     for name, entry in document["profiles"].items():
         component(name)
@@ -104,6 +140,17 @@ def _validate(document):
         if identity in identities:
             raise StateError("Duplicate stored proxy identity")
         identities.add(identity)
+    patterns = secret_patterns((entry['outbound'] for entry in document['profiles'].values()), document['url'])
+    for name, entry in document['profiles'].items():
+        identity = entry['identity']
+        kind = entry['outbound']['type']
+        if len(identity) == 2 and identity[1] == kind:
+            assert_public(identity[0], patterns)
+        elif identity == [kind, entry['outbound']['server'], str(entry['outbound']['server_port'])]:
+            assert_public(identity[1], patterns)
+        else:
+            raise StateError('Invalid stored proxy identity')
+        assert_public(name, patterns)
 
 
 def _decode(raw):
