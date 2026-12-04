@@ -1,0 +1,264 @@
+"""Manual subscription synchronization; no session or privileged operations."""
+import argparse
+import datetime
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+import warnings
+
+from subscription_state import SubscriptionStore, StateError, DurabilityError, component
+from subscription_converter import convert, ConversionError
+from subscription_http import fetch, validate_url, validate_user_agent, FetchError, MAX_URL
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def encode(outbound):
+    return json.dumps(outbound, sort_keys=True, ensure_ascii=True,
+                      separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def names_for(entries, previous):
+    """Preserve retained label/protocol identity; reject duplicate identities."""
+    by_identity = {}
+    for label, outbound in entries:
+        kind = outbound["type"]
+        # Never put known authentication material into the public name.
+        if label and any(outbound.get(k) and str(outbound[k]) in label
+                         for k in ("uuid", "password")):
+            raise StateError("Node label contains authentication material")
+        identity = (label, kind) if label else (kind, outbound["server"], str(outbound["server_port"]))
+        if identity in by_identity:
+            raise StateError("Ambiguous duplicate node identity; use distinct provider labels")
+        by_identity[identity] = outbound
+    old = {tuple(entry["identity"]): slug for slug, entry in previous.items()}
+    allocated = {old[i] for i in by_identity if i in old}
+    result = {}
+    for identity, outbound in sorted(by_identity.items()):
+        if identity in old:
+            slug = old[identity]
+        else:
+            label = identity[0] if len(identity) == 2 else "-".join(identity)
+            slug = unicodedata.normalize("NFKD", label).encode("ascii", "ignore").decode().lower()
+            slug = re.sub(r"[^a-z0-9_-]+", "-", slug).strip("-_")[:64] or outbound["type"]
+            if slug in allocated:
+                base = slug[:47]
+                suffix = hashlib.sha256(encode(identity)).hexdigest()
+                for size in range(8, 17, 2):
+                    slug = base + "-" + suffix[:size]
+                    if slug not in allocated:
+                        break
+                else:
+                    raise StateError("Node name collision")
+            allocated.add(slug)
+        result[slug] = {"identity": list(identity), "outbound": outbound}
+    return result
+
+
+def validate_profiles(entries, contract):
+    """Native schema validation using synthetic pin; no endpoint DNS/probes."""
+    deadline = time.monotonic() + 60
+    with tempfile.TemporaryDirectory(prefix="vpn-route-validate-") as tmp:
+        path = Path(tmp) / "sing-box.json"
+        for _, outbound in entries:
+            try:
+                pinned, _, _, _ = contract.prepare_outbound(outbound, lambda _: "192.0.2.1")
+                config = contract.standalone_config(pinned)
+                if len(contract.canonical_json(config)) > 65536:
+                    raise ValueError("configuration too large")
+                path.write_bytes(contract.canonical_json(config))
+                path.chmod(0o600)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired("sing-box check", 60)
+                subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"], "check", "-c", str(path)],
+                               timeout=remaining, check=True, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RecursionError):
+                raise StateError("Unsupported or invalid sing-box profile (schema check)") from None
+
+
+def counts(before, after, unsupported):
+    common = before.keys() & after.keys()
+    unchanged = sum(before[k]["outbound"] == after[k]["outbound"] for k in common)
+    return (f"added={len(after.keys() - before.keys())} updated={len(common) - unchanged} "
+            f"unchanged={unchanged} removed={len(before.keys() - after.keys())} unsupported={unsupported}")
+
+
+def synchronize(store, name, manual_names, contract, *, add=False, url=None, user_agent=None):
+    component(name)
+    with store.writer(name) as writer:
+        try:
+            old = writer.load()
+        except FileNotFoundError:
+            old = None
+        if add and old is not None:
+            raise StateError("Subscription already exists")
+        if not add and old is None:
+            raise StateError("Unknown subscription")
+        if old is not None:
+            url, user_agent = old["url"], old["user_agent"]
+        before = old["profiles"] if old else {}
+        attempt = now()
+        try:
+            body = fetch(url, user_agent, ca_file=os.environ.get("VPN_ROUTE_SUBSCRIPTION_CA_FILE"))
+            entries, unsupported = convert(body)
+            after = names_for(entries, before)
+            if any(name + "/" + slug in manual_names() for slug in after):
+                raise StateError("Managed profile name collides with a manual profile")
+            validate_profiles(entries, contract)
+            document = {"version": 1, "url": url, "user_agent": user_agent,
+                        "last_attempt_at": attempt, "last_success_at": now(),
+                        "last_result": "success", "profiles": after}
+            writer.publish(document)
+        except DurabilityError:
+            raise
+        except (FetchError, ConversionError, StateError, OSError, ValueError, RecursionError):
+            if old is not None:
+                # Best effort only; never replace the last known good profiles.
+                try:
+                    writer.publish(dict(old, last_attempt_at=attempt, last_result="failed"))
+                except (StateError, OSError):
+                    pass
+            raise
+        return counts(before, after, unsupported)
+
+
+class SubscriptionParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse's default diagnostics can echo a URL mistakenly passed as argv.
+        super().error("Invalid subscription arguments")
+
+
+def parser():
+    p = SubscriptionParser(prog="vpn-route subscription",
+                           description="Manually synchronize private HTTPS proxy subscriptions")
+    sub = p.add_subparsers(dest="action", required=True, parser_class=SubscriptionParser)
+    add = sub.add_parser("add", help="Register and synchronize")
+    add.add_argument("name")
+    add.add_argument("--url-stdin", action="store_true", help="Read URL from standard input")
+    add.add_argument("--user-agent", help="Optional HTTP User-Agent")
+    sub.add_parser("list", help="List local subscriptions")
+    update = sub.add_parser("update", help="Synchronize existing subscriptions")
+    group = update.add_mutually_exclusive_group(required=True)
+    group.add_argument("name", nargs="?")
+    group.add_argument("--all", action="store_true")
+    sub.add_parser("remove", help="Remove local subscription").add_argument("name")
+    return p
+
+
+def read_url(from_stdin):
+    try:
+        if from_stdin:
+            data = sys.stdin.read(MAX_URL + 2)
+            if len(data) > MAX_URL + 1 or sys.stdin.read(1):
+                raise StateError("Invalid subscription URL input")
+            lines = data.splitlines()
+            if not lines or any(line.strip() for line in lines[1:]):
+                raise StateError("Expected one subscription URL")
+            url = lines[0]
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                url = getpass.getpass("Subscription HTTPS URL: ")
+        validate_url(url)
+        return url
+    except (getpass.GetPassWarning, EOFError, OSError, UnicodeError):
+        raise StateError("Cannot read subscription URL privately; use --url-stdin") from None
+
+
+def show(store):
+    result = 0
+    for name in store.names():
+        try:
+            doc = store.load(name)
+            # Metadata from a corrupted file is untrusted; never print arbitrary strings.
+            def timestamp(value):
+                try:
+                    return datetime.datetime.fromisoformat(value).isoformat(timespec="seconds")
+                except (ValueError, TypeError):
+                    return "-"
+            status = doc["last_result"] if doc["last_result"] in ("success", "failed") else "invalid"
+            print(f"{name}\t{len(doc['profiles'])}\t{timestamp(doc['last_success_at'])}\t"
+                  f"{timestamp(doc['last_attempt_at'])}\t{status}")
+        except (StateError, OSError):
+            print(f"{name}\tinvalid")
+            result = 1
+    return result
+
+
+def main(args, profile_dir, manual_names, contract):
+    options = parser().parse_args(args)
+    store = SubscriptionStore(profile_dir)
+    try:
+        if options.action == "list":
+            return show(store)
+        if options.action == "remove":
+            component(options.name)
+            with store.writer(options.name) as writer:
+                writer.remove()
+            print(f"{options.name}: removed")
+            return 0
+        if options.action == "add":
+            component(options.name)
+            validate_user_agent(options.user_agent)
+            url = read_url(options.url_stdin)
+            result = synchronize(store, options.name, manual_names, contract, add=True,
+                                 url=url, user_agent=options.user_agent)
+            print(f"{options.name}: {result}")
+            return 0
+        names = store.names() if options.all else [component(options.name)]
+        if not names:
+            print("No subscriptions")
+        failed = False
+        for name in names:
+            try:
+                print(f"{name}: {synchronize(store, name, manual_names, contract)}")
+            except DurabilityError:
+                print(f"{name}: publication occurred, durability unconfirmed", file=sys.stderr)
+                failed = True
+            except (StateError, FetchError, ConversionError) as exc:
+                print(f"{name}: {exc}", file=sys.stderr)
+                failed = True
+            except (OSError, ValueError):
+                print(f"{name}: synchronization failed", file=sys.stderr)
+                failed = True
+        return int(failed)
+    except DurabilityError:
+        print("Subscription state changed; durability unconfirmed", file=sys.stderr)
+    except FileNotFoundError:
+        print("Unknown subscription", file=sys.stderr)
+    except (StateError, FetchError, ConversionError) as exc:
+        print(f"vpn-route: {exc}", file=sys.stderr)
+    except (OSError, ValueError):
+        print("vpn-route: subscription operation failed", file=sys.stderr)
+    return 1
+
+
+def completion(store, words):
+    options = {"add": ["--url-stdin", "--user-agent", "--help"], "update": ["--all", "--help"],
+               "remove": ["--help"], "list": ["--help"]}
+    if not words:
+        return [("word", x, "Subscription command") for x in options]
+    action, *rest = words
+    if action not in options:
+        return []
+    if rest and rest[-1] == "--user-agent":
+        return [("argument", "", "User-Agent")]
+    result = [("word", x, "Subscription option") for x in options[action] if x not in rest]
+    if action in ("update", "remove") and not rest:
+        try:
+            result += [("word", x, "Subscription") for x in store.names()]
+        except (StateError, OSError):
+            pass
+    return result
