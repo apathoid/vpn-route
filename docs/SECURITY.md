@@ -21,3 +21,7 @@
 Хранить реальные `.conf`/`.json` вне проекта и `/nix/store`, с ограниченным доступом (0600/0700). Не импортировать их через Nix path literal, `builtins.readFile` или `environment.etc.*.source`. Временные файлы/логи и diagnostics могут раскрывать endpoint, DNS и другие параметры; приватные логи не публиковать. В репозитории только synthetic fixtures и placeholders.
 
 `ready` означает готовность локального setup (или успешный optional probe), но не доказанный VPN handshake и не полную проверку маршрутов. Native приёмка: trusted test VM, проверить host firewall неизменность, tunnel loss, root helper termination, daemon/firewall reload, IPv6 и DNS утечки. См. [матрицу](../tests/ACCEPTANCE_MATRIX.md) и [STATUS](roadmap/STATUS.md).
+
+## C02: недоверенные подписки и proxy configuration
+
+Секреты остаются в приватном XDG state; URL передаётся curl через stdin, не argv. Только TLS с CA trust, same-origin redirects, bounded response. Общий allowlist outbound применяется к manual и managed, включая nested TLS/transport/multiplex/udp_over_tcp. Standalone root helper проверяет полный runtime shape, endpoint и допустимый network из bounded regular file, создаёт root-only private copy; check/run используют её. Composite захватывает proxy config до сетевых эффектов, запускает с sealed memfd. Это не доказательство native adversarial security; A14/A27/A30 требуют согласованной VM. Существующие WG/AWG пути не проходили расширенный audit. [SUBSCRIPTIONS](SUBSCRIPTIONS.md).
