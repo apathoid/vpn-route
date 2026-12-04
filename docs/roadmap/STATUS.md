@@ -4,10 +4,11 @@
 
 Implementation baseline: `ba519135124a9bba17e6951ac7fdbf3b0f82c3e7`. Planning HEAD: `59a61b10c90c2c33582deca76f343f5a34d5db1e`. Branch: `feature/proxy-subscriptions`. Directive: [C02_PROXY_SUBSCRIPTION_MANAGEMENT.md](C02_PROXY_SUBSCRIPTION_MANAGEMENT.md).
 
-C02.0–C02.7 implementation includes local URI conversion, atomic private state, manual sync CLI, unified catalog, profile/dependency snapshots, independent root-side proxy validation/check-use binding, package/docs and regression coverage. No automatic update, new backend/service/sudo permission or nixpkgs lock change. Current code checkpoint: `5284ae69e4dda4611c83d4f79a7ded999862046a` (includes final affected-path readiness marker privilege drop; CI result recorded separately).
+C02.0–C02.7 implementation includes local URI conversion, atomic private state, manual sync CLI, unified catalog, profile/dependency snapshots, independent root-side proxy validation/check-use binding, package/docs and regression coverage. No automatic update, new backend/service/sudo permission or nixpkgs lock change. Current code checkpoint: `5284ae69e4dda4611c83d4f79a7ded999862046a` (includes final affected-path readiness marker privilege drop).
 
 ### Observed evidence
 
+- Final code checkpoint `5284ae69e4dda4611c83d4f79a7ded999862046a`: [CI 47380723059](https://github.com/apathoid/vpn-route/actions/runs/47380723059), both jobs SUCCESS, 191/191 in runner and Nix, 17 flake checks, native schema PASS, package build and lock diff PASS. Subsequent commits are documentation only.
 - CI [47380359321](https://github.com/apathoid/vpn-route/actions/runs/47380359321), commit `822b24f451ff21c699bb02d61d80a62b99c00f06`: regression and nix jobs SUCCESS; `bash scripts/check.sh` 191/191, 38 new tests relative to C01, Python 3.12.16; Nix regression 191/191 with Python 3.14.8; AST/JSON/Bash checks, locked flake check, package build, module evaluation, installed smoke, lock unchanged. No native privileged network checks executed.
 - Native sing-box **schema only**: locked sing-box 1.14.4 (with_utls, Go 1.26.10, linux/amd64), VLESS REALITY/Vision, VMess WS/TLS, Trojan gRPC/TLS, SS synthetic configurations PASS. No handshake or real endpoint.
 - Real local HTTPS fixtures: CA/hostname rejection, same-origin redirect, UA, size, HTTP error/empty/downgrade; mocked/fake child fixtures for timeout, redirect limit, secret transport. No external URL or real credentials.
