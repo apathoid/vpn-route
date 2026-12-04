@@ -64,8 +64,27 @@ class ProxySecurityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 contract.capture_private_file(path, os.getuid())
 
+    def test_safe_manual_options_and_nested_types(self):
+        for kind, fields in (("vmess", {"packet_encoding":"xudp","security":"auto"}),
+                             ("vless", {"packet_encoding":"","flow":""})):
+            cfg = self.config()
+            cfg["outbounds"][0].update(type=kind, **fields)
+            cfg["outbounds"][0]["tls"] = {"enabled":True, "disable_sni":False,
+                "min_version":"1.2","max_version":"1.3", "alpn":"h2",
+                "curve_preferences":["X25519"], "handshake_timeout":"5s"}
+            cfg["outbounds"][0]["transport"] = {"type":"grpc", "service_name":"test",
+                "permit_without_stream":True}
+            self.assertEqual(contract.validate_standalone_config(cfg,"192.0.2.1",443), cfg)
+            for unsafe in ({"certificate_path":"/etc/passwd"}, {"client_key_path":"/etc/shadow"},
+                           {"spoof":"example.invalid"}, {"kernel_tx":True},
+                           {"cipher_suites":[{"path":"/etc/passwd"}]}, {"ech":{"config_path":"/tmp/key"}}):
+                broken = json.loads(json.dumps(cfg))
+                broken["outbounds"][0]["tls"].update(unsafe)
+                with self.assertRaises(ValueError):
+                    contract.validate_standalone_config(broken,"192.0.2.1",443)
+
     def test_strict_json_and_authority_preservation(self):
-        for raw in (b'{"a": 1, "a": 2}', b'{"a": NaN}'):
+        for raw in (b'{"a": 1, "a": 2}', b'{"a": NaN}', b'{"a": 1e999}'):
             with self.assertRaises(ValueError):
                 contract.strict_json(raw)
         outbound = {"type":"vless", "server":"authority.example", "server_port":443,
