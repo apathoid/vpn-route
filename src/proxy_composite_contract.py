@@ -178,6 +178,7 @@ def prepare_outbound(original, resolver):
     obj['server'] = ip
     obj['tag'] = 'tunnel'
     validate_outbound(obj)
+    validate_endpoint_network(obj, network)
     return obj, ip, obj['server_port'], network
 
 
@@ -229,11 +230,20 @@ def strict_json(data):
     return json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
 
 
-def validate_standalone_config(config, ip, port):
+def validate_endpoint_network(outbound, network):
+    # All admitted VLESS/VMess/Trojan transports use TCP to the pinned endpoint.
+    # Shadowsocks may use TCP and/or UDP; keep its explicit narrowing option.
+    allowed = ('tcp', 'udp', 'both') if outbound['type'] == 'shadowsocks' else ('tcp',)
+    if network not in allowed:
+        raise ValueError('unsupported endpoint transport')
+
+
+def validate_standalone_config(config, ip, port, network='tcp'):
     if not isinstance(config, dict) or not isinstance(config.get('outbounds'), list) or len(config['outbounds']) != 1:
         raise ValueError('invalid standalone configuration')
     outbound = config['outbounds'][0]
     validate_outbound(outbound)
+    validate_endpoint_network(outbound, network)
     if outbound['server'] != ip or outbound['server_port'] != port:
         raise ValueError('proxy endpoint mismatch')
     level = config.get('log', {}).get('level')
@@ -252,7 +262,7 @@ def capture_private_file(filename, uid, limit=65536):
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY | os.O_CLOEXEC
     directory = os.open('/', flags)
     try:
-        for index, name in enumerate(path.parts[1:-1]):
+        for name in path.parts[1:-1]:
             child = os.open(name, flags, dir_fd=directory)
             os.close(directory)
             directory = child
@@ -279,12 +289,12 @@ def capture_private_file(filename, uid, limit=65536):
 if __name__ == '__main__':
     import sys
     try:
-        source, destination, ip, port = sys.argv[1:]
+        source, destination, ip, port, network = sys.argv[1:]
         uid = int(os.environ['SUDO_UID'])
         if os.geteuid() != 0 or uid <= 0:
             raise ValueError('invalid root invocation')
         data = capture_private_file(source, uid)
-        expected = validate_standalone_config(strict_json(data), ip, int(port))
+        expected = validate_standalone_config(strict_json(data), ip, int(port), network)
         fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'wb') as stream:
             stream.write(canonical_json(expected))
