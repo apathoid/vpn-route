@@ -69,6 +69,7 @@ def validate_proxy_runtime_config(config, peer, iface):
             die('unsafe composite proxy TUN configuration')
         outbound = config['outbounds'][0]
         contract.validate_outbound(outbound)
+        contract.validate_endpoint_network(outbound, peer['network'])
         if (outbound['server'] != peer['endpoint'] or outbound['server_port'] != peer['port']):
             die('unsafe composite proxy endpoint mismatch')
         return True
