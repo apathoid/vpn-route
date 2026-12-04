@@ -22,7 +22,7 @@
       checks = forSystems (pkgs: {
         package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         regression = pkgs.runCommand "vpn-route-regression" {
-          nativeBuildInputs = with pkgs; [ python3 bash coreutils ];
+          nativeBuildInputs = with pkgs; [ python3 bash coreutils curl openssl ];
         } ''
           cp -r ${./src} src
           cp -r ${./tests} tests
