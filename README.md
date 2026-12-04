@@ -71,3 +71,15 @@ vpn-route stop work
 ## Лицензия
 
 [GNU General Public License, version 3](LICENSE) — существующая лицензия репозитория сохранена.
+
+## Ручные подписки proxy (C02)
+
+```sh
+vpn-route subscription add provider  # скрытый ввод HTTPS URL
+vpn-route subscription update provider
+vpn-route subscription list
+vpn-route list
+vpn-route run provider de-reality -- firefox
+```
+
+Поддерживаются URI и Base64 URI lists (VLESS/REALITY, VMess, Trojan, Shadowsocks). Обновление только вручную, без остановки активных VPN. [Подробности и ограничения](docs/SUBSCRIPTIONS.md). Native acceptance см. в [STATUS](docs/roadmap/STATUS.md).
