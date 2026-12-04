@@ -56,16 +56,22 @@ def secret_patterns(outbounds, url=None):
         values.update(value for _, value in parse_qsl(parts.query, keep_blank_values=False))
     raw = {value.casefold() for value in values if value}
     normalized = {slugify(value) for value in values if slugify(value)}
-    # Match all known values in one pass per name, without per-entry nested loops.
-    def pattern(items):
-        return re.compile("|".join(re.escape(x) for x in sorted(items))) if items else None
-    return pattern(raw), pattern(normalized)
+    # Length ordering avoids constructing a potentially huge regex from remote
+    # credentials and lets short names skip longer candidates immediately.
+    return sorted(raw, key=len), sorted(normalized, key=len)
 
 
 def assert_public(value, patterns):
+    def contains(text, candidates):
+        for candidate in candidates:
+            if len(candidate) > len(text):
+                return False
+            if candidate in text:
+                return True
+        return False
+
     raw, normalized = patterns
-    if ((raw is not None and raw.search(value.casefold())) or
-            (normalized is not None and normalized.search(slugify(value)))):
+    if contains(value.casefold(), raw) or contains(slugify(value), normalized):
         raise StateError("Node name contains known authentication or URL material")
 
 
@@ -104,7 +110,7 @@ def _validate(document):
             or not isinstance(document["url"], str) or not document["url"]
             or not isinstance(document["last_result"], str)
             or not isinstance(document["profiles"], dict)
-            or not document["profiles"]):
+            or not 1 <= len(document["profiles"]) <= 4096):
         raise StateError("Invalid subscription state")
     for key in ("user_agent", "last_attempt_at", "last_success_at"):
         if document[key] is not None and not isinstance(document[key], str):
