@@ -83,6 +83,22 @@ class ProxySecurityTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     contract.validate_standalone_config(broken,"192.0.2.1",443)
 
+    def test_manual_quic_uses_only_udp_and_network_list(self):
+        source = {"type":"vmess","server":"example.invalid","server_port":443,
+                  "uuid":"11111111-1111-4111-8111-111111111111",
+                  "network":["tcp","udp"],"tls":{"enabled":True},
+                  "transport":{"type":"quic"}}
+        out, ip, port, network = contract.prepare_outbound(source, lambda _: "192.0.2.1")
+        self.assertEqual(network,"udp")
+        cfg = contract.standalone_config(out)
+        self.assertEqual(contract.validate_standalone_config(cfg,ip,port,"udp"),cfg)
+        for invalid in ("tcp","both"):
+            with self.assertRaises(ValueError):
+                contract.validate_standalone_config(cfg,ip,port,invalid)
+        for transport in ({"type":"quic","path":"/tmp/x"},{"type":"ws","permit_without_stream":True}):
+            with self.assertRaises(ValueError):
+                contract.prepare_outbound(dict(source,transport=transport),lambda _:"192.0.2.1")
+
     def test_strict_json_and_authority_preservation(self):
         for raw in (b'{"a": 1, "a": 2}', b'{"a": NaN}', b'{"a": 1e999}'):
             with self.assertRaises(ValueError):
