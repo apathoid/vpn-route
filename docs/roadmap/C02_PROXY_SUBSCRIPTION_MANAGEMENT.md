@@ -1,6 +1,6 @@
 # C02 — Proxy Subscription Management
 
-Status: PLANNED (implementation not started).
+Status: implemented; acceptance not fully closed (native UNVERIFIED and remaining fixture gaps). See [STATUS](STATUS.md) for observed evidence and blockers.
 Repository: apathoid/vpn-route
 Branch: feature/proxy-subscriptions
 Implementation baseline: `ba519135124a9bba17e6951ac7fdbf3b0f82c3e7`
