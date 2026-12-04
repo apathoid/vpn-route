@@ -42,7 +42,7 @@ def names_for(entries, previous):
             raise StateError("Ambiguous duplicate node identity; use distinct provider labels")
         by_identity[identity] = outbound
     old = {tuple(entry["identity"]): slug for slug, entry in previous.items()}
-    allocated = {old[i] for i in by_identity if i in old}
+    allocated = set(previous)
     result = {}
     for identity, outbound in sorted(by_identity.items()):
         if identity in old:
@@ -90,10 +90,12 @@ def validate_profiles(entries, contract):
 
 
 def counts(before, after, unsupported):
-    common = before.keys() & after.keys()
-    unchanged = sum(before[k]["outbound"] == after[k]["outbound"] for k in common)
-    return (f"added={len(after.keys() - before.keys())} updated={len(common) - unchanged} "
-            f"unchanged={unchanged} removed={len(before.keys() - after.keys())} unsupported={unsupported}")
+    old = {tuple(entry["identity"]): entry["outbound"] for entry in before.values()}
+    new = {tuple(entry["identity"]): entry["outbound"] for entry in after.values()}
+    common = old.keys() & new.keys()
+    unchanged = sum(old[k] == new[k] for k in common)
+    return (f"added={len(new.keys() - old.keys())} updated={len(common) - unchanged} "
+            f"unchanged={unchanged} removed={len(old.keys() - new.keys())} unsupported={unsupported}")
 
 
 def synchronize(store, name, manual_names, contract, *, add=False, url=None, user_agent=None):
