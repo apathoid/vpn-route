@@ -221,7 +221,8 @@ class SubscriptionIntegrationTests(unittest.TestCase):
                     cli.ensure_manager(name, "proxy", cli.profiles()[name][1])
                 self.assertEqual(self.invoke("remove", "provider")[0], 0)
                 self.assertFalse(exited.is_set())
-                self.assertTrue(any(x["profile"] == name for x in cli.shared_status()))
+                with mock.patch.object(cli, "namespace_exists", return_value=True):
+                    self.assertTrue(any(x["profile"] == name for x in cli.shared_status()))
                 with self.assertRaisesRegex(ValueError, "Unknown"):
                     cli.run([name, "--", "echo"])
             finally:
