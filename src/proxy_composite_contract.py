@@ -15,21 +15,26 @@ import stat
 PROTOCOLS = {'vmess', 'vless', 'trojan', 'shadowsocks'}
 # Only transport/authentication options are allowed to vary with the profile.
 # Never accept dial overrides, external plugins, custom file paths or routing.
-COMMON = {'type', 'server', 'server_port', 'tag', 'tls', 'transport', 'network',
-          'multiplex', 'udp_over_tcp'}
+COMMON = {'type', 'server', 'server_port', 'tag', 'network', 'multiplex'}
+STREAM = {'tls', 'transport'}
 FIELDS = {
-    'vmess': {'uuid', 'security', 'alter_id', 'global_padding', 'authenticated_length', 'packet_encoding'},
-    'vless': {'uuid', 'flow', 'packet_encoding'},
-    'trojan': {'password'},
-    'shadowsocks': {'password', 'method'},
+    'vmess': STREAM | {'uuid', 'security', 'alter_id', 'global_padding', 'authenticated_length', 'packet_encoding'},
+    'vless': STREAM | {'uuid', 'flow', 'packet_encoding'},
+    'trojan': STREAM | {'password'},
+    'shadowsocks': {'password', 'method', 'udp_over_tcp'},
 }
 TLS_FIELDS = {'enabled', 'server_name', 'insecure', 'alpn', 'utls', 'reality',
               'disable_sni', 'min_version', 'max_version', 'cipher_suites',
               'curve_preferences', 'certificate', 'certificate_public_key_sha256',
               'client_certificate', 'client_key', 'fragment', 'fragment_fallback_delay',
               'record_fragment', 'handshake_timeout', 'engine'}
-TRANSPORT_FIELDS = {'type', 'path', 'headers', 'host', 'service_name', 'method',
-                    'max_early_data', 'early_data_header_name', 'idle_timeout', 'ping_timeout', 'permit_without_stream'}
+TRANSPORT_FIELDS = {
+    'ws': {'path', 'headers', 'max_early_data', 'early_data_header_name'},
+    'http': {'host', 'path', 'method', 'headers', 'idle_timeout', 'ping_timeout'},
+    'grpc': {'service_name', 'idle_timeout', 'ping_timeout', 'permit_without_stream'},
+    'httpupgrade': {'host', 'path', 'headers'},
+    'quic': set(),
+}
 
 
 def validate_outbound(outbound):
@@ -81,10 +86,12 @@ def validate_outbound(outbound):
             raise ValueError('invalid proxy tls.alpn')
     transport = outbound.get('transport')
     if transport is not None:
-        if not isinstance(transport, dict) or set(transport) - TRANSPORT_FIELDS:
+        if not isinstance(transport, dict):
             raise ValueError('unsupported proxy option: transport')
-        if transport.get('type') not in ('ws', 'http', 'grpc', 'httpupgrade'):
+        if not isinstance(transport.get('type'), str) or transport['type'] not in TRANSPORT_FIELDS:
             raise ValueError('unsupported proxy transport')
+        if set(transport) - {'type'} - TRANSPORT_FIELDS[transport['type']]:
+            raise ValueError('unsupported proxy option: transport')
         if 'headers' in transport and (not isinstance(transport['headers'], dict)
                                       or any(not isinstance(k, str) or not string_list(v)
                                              for k,v in transport['headers'].items())):
@@ -99,7 +106,7 @@ def validate_outbound(outbound):
     for key in ('uuid', 'password', 'method'):
         if key in outbound and (not isinstance(outbound[key], str) or not outbound[key]):
             raise ValueError('invalid proxy option type')
-    for key in ('security', 'flow', 'packet_encoding', 'network'):
+    for key in ('security', 'flow', 'packet_encoding'):
         if key in outbound and not isinstance(outbound[key], str):
             raise ValueError('invalid proxy option type')
     if 'packet_encoding' in outbound and outbound['packet_encoding'] not in ('', 'packetaddr', 'xudp'):
@@ -111,8 +118,12 @@ def validate_outbound(outbound):
             raise ValueError('invalid proxy boolean')
     if 'alter_id' in outbound and (type(outbound['alter_id']) is not int or outbound['alter_id'] < 0):
         raise ValueError('invalid alter_id')
-    if 'network' in outbound and outbound['network'] not in ('', 'tcp', 'udp'):
-        raise ValueError('invalid proxy network')
+    if 'network' in outbound:
+        value = outbound['network']
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list) or not all(x in ('tcp', 'udp') for x in value):
+            raise ValueError('invalid proxy network')
     if 'multiplex' in outbound:
         m = outbound['multiplex']
         scalar(m, {'enabled': (bool,), 'protocol': (str,), 'max_connections': (int,),
@@ -138,11 +149,14 @@ def validate_outbound(outbound):
         if 'reality' in tls:
             scalar(tls['reality'], {'enabled': (bool,), 'public_key': (str,), 'short_id': (str,)})
     if transport is not None:
-        scalar(transport, {k: (str,) for k in TRANSPORT_FIELDS
+        scalar(transport, {k: (str,) for k in TRANSPORT_FIELDS[transport['type']] | {'type'}
                            if k not in ('headers', 'host', 'max_early_data', 'permit_without_stream')} |
                {'headers': (dict,), 'host': (str, list), 'max_early_data': (int,), 'permit_without_stream': (bool,)})
-        if isinstance(transport.get('host'), list) and not all(isinstance(x, str) for x in transport['host']):
+        if 'host' in transport and (not string_list(transport['host']) or
+                (transport['type'] == 'httpupgrade' and not isinstance(transport['host'], str))):
             raise ValueError('invalid transport host')
+        if 'max_early_data' in transport and not 0 <= transport['max_early_data'] <= 2**32-1:
+            raise ValueError('invalid transport early data')
     # Never pass a nested external process or filesystem-reference field
     # through to a privileged sing-box process.
     def check_tree(value, depth=0):
@@ -174,7 +188,10 @@ def prepare_outbound(original, resolver):
     if not isinstance(metadata, dict) or set(metadata) - {'endpoint_network'}:
         raise ValueError('invalid _vpn_route metadata')
     kind = obj.get('type')
-    network = metadata.get('endpoint_network', 'both' if kind == 'shadowsocks' else 'tcp')
+    transport = obj.get('transport')
+    default_network = ('both' if kind == 'shadowsocks' else
+                       'udp' if isinstance(transport, dict) and transport.get('type') == 'quic' else 'tcp')
+    network = metadata.get('endpoint_network', default_network)
     if network not in ('tcp', 'udp', 'both'):
         raise ValueError('invalid proxy endpoint_network')
     host = obj.get('server')
@@ -198,7 +215,7 @@ def prepare_outbound(original, resolver):
         hostname = True
     if hostname:
         tls = obj.get('tls')
-        if isinstance(tls, dict) and tls.get('enabled') is True and not tls.get('server_name'):
+        if isinstance(tls, dict) and tls.get('enabled') is True and tls.get('server_name', '') == '':
             tls['server_name'] = host
         transport = obj.get('transport')
         if isinstance(transport, dict):
@@ -273,9 +290,14 @@ def strict_json(data):
 
 
 def validate_endpoint_network(outbound, network):
-    # All admitted VLESS/VMess/Trojan transports use TCP to the pinned endpoint.
+    # Native QUIC dials UDP; other admitted V2Ray transports dial TCP.
     # Shadowsocks may use TCP and/or UDP; keep its explicit narrowing option.
-    allowed = ('tcp', 'udp', 'both') if outbound['type'] == 'shadowsocks' else ('tcp',)
+    if outbound['type'] == 'shadowsocks':
+        allowed = ('tcp', 'udp', 'both')
+    elif outbound.get('transport', {}).get('type') == 'quic':
+        allowed = ('udp',)
+    else:
+        allowed = ('tcp',)
     if network not in allowed:
         raise ValueError('unsupported endpoint transport')
 
