@@ -24,16 +24,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/feed")
+            self.send_header("Content-Length", "0")
             self.end_headers()
         elif self.path == "/downgrade":
             self.send_response(302)
             self.send_header("Location", "http://127.0.0.1/secret")
+            self.send_header("Content-Length", "0")
             self.end_headers()
         elif self.path == "/status":
             self.send_response(403)
+            self.send_header("Content-Length", "0")
             self.end_headers()
         elif self.path == "/empty":
             self.send_response(200)
+            self.send_header("Content-Length", "0")
             self.end_headers()
         else:
             body = BODY if self.headers.get("User-Agent") == "fixture-agent" else b"wrong UA"
