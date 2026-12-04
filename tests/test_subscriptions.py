@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -166,6 +168,79 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         with contextlib.redirect_stderr(out), self.assertRaises(SystemExit):
             cli.main(["subscription", "add", "other", URL])
         self.assertNotIn(URL, out.getvalue())
+
+    def test_shared_manager_lives_after_update_and_remove(self):
+        self.add()
+        runtime = self.root / "runtime"
+        runtime.mkdir(mode=0o700)
+        name = "provider/one"
+        snapshot = cli.profiles()[name][1]
+        digest = cli.profile_digest(snapshot)
+        entered, exited = threading.Event(), threading.Event()
+        errors = []
+
+        @contextlib.contextmanager
+        def tunnel(profile, kind, captured, owner):
+            self.assertEqual(cli.profile_digest(captured), digest)
+            self.assertEqual(captured.read_bytes(), snapshot.read_bytes())
+            entered.set()
+            try:
+                yield {"namespace":"vo_vrabc123-u"+str(os.getuid()), "profile":profile,
+                       "kind":kind, "protocol":"vless", "ip":"192.0.2.1",
+                       "port":443, "network":"tcp"}
+            finally:
+                exited.set()
+
+        def run_manager():
+            try:
+                cli.manager_main(name, digest)
+            except BaseException as exc:
+                errors.append(exc)
+
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR":str(runtime),
+                                          "VPN_ROUTE_SHARED_IDLE_SECONDS":"0.3"}), \
+             mock.patch.object(cli, "tunnel_session", side_effect=tunnel):
+            thread = threading.Thread(target=run_manager, daemon=True)
+            thread.start()
+            self.assertTrue(entered.wait(2))
+            path, _, _ = cli.session_paths(name)
+            conn = None
+            try:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    try:
+                        conn, data = cli.connect_manager(path)
+                        break
+                    except (OSError, ConnectionError):
+                        time.sleep(.01)
+                self.assertIsNotNone(conn)
+                self.assertEqual(data["digest"], digest)
+                self.fetch.return_value = FEED.replace(b"one.example", b"new.example")
+                self.assertEqual(self.invoke("update", "provider")[0], 0)
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    cli.ensure_manager(name, "proxy", cli.profiles()[name][1])
+                self.assertEqual(self.invoke("remove", "provider")[0], 0)
+                self.assertFalse(exited.is_set())
+                self.assertTrue(any(x["profile"] == name for x in cli.shared_status()))
+                with self.assertRaisesRegex(ValueError, "Unknown"):
+                    cli.run([name, "--", "echo"])
+            finally:
+                if conn is not None:
+                    conn.close()
+                thread.join(3)
+            self.assertTrue(exited.is_set())
+            self.assertEqual(errors, [])
+
+    def test_manager_rejects_changed_snapshot_before_tunnel(self):
+        self.add()
+        name = "provider/one"
+        digest = cli.profile_digest(cli.profiles()[name][1])
+        self.fetch.return_value = FEED.replace(b"one.example", b"new.example")
+        self.assertEqual(self.invoke("update", "provider")[0], 0)
+        with mock.patch.object(cli, "tunnel_session") as tunnel, \
+             self.assertRaisesRegex(ValueError, "changed during"):
+            cli.manager_main(name, digest)
+        tunnel.assert_not_called()
 
     def test_profile_named_subscription_still_runs_explicitly(self):
         (self.profiles / "proxy" / "subscription.json").write_text("{}")
