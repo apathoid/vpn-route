@@ -1,0 +1,81 @@
+"""Rootless validation of the independent privileged proxy contract."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1] / "src"
+spec = importlib.util.spec_from_file_location("proxy_security_contract", ROOT / "proxy_composite_contract.py")
+contract = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(contract)
+
+
+class ProxySecurityTests(unittest.TestCase):
+    def config(self):
+        return contract.standalone_config({"type":"vless", "tag":"tunnel", "server":"192.0.2.1",
+                                           "server_port":443, "uuid":"11111111-1111-4111-8111-111111111111"})
+
+    def test_exact_configuration_and_endpoint(self):
+        self.assertEqual(contract.validate_standalone_config(self.config(), "192.0.2.1", 443), self.config())
+        for ip, port, network in [("192.0.2.2",443,"tcp"), ("192.0.2.1",80,"tcp"),
+                                  ("192.0.2.1",443,"udp"), ("192.0.2.1",443,"both")]:
+            with self.assertRaises(ValueError):
+                contract.validate_standalone_config(self.config(), ip, port, network)
+        for modify in (
+            lambda c: c["log"].update(output="/tmp/unsafe"),
+            lambda c: c["dns"]["servers"][0].update(server="192.0.2.2"),
+            lambda c: c["inbounds"][0].update(auto_redirect=False),
+            lambda c: c["route"].update(rules=[]),
+            lambda c: c["outbounds"][0].update(multiplex={"enabled":True,"plugin":"/bin/sh"}),
+            lambda c: c["outbounds"][0].update(udp_over_tcp={"enabled":True,"detour":"direct"}),
+            lambda c: c["outbounds"][0].update(tls={"enabled":True,"reality":{"enabled":True,"public_key":{"path":"/etc/passwd"}}}),
+            lambda c: c["outbounds"][0].update(transport={"type":"ws","headers":{"Host":{"path":"/etc/passwd"}}}),
+            lambda c: c["outbounds"][0].update(bind_interface="eth0"),
+        ):
+            cfg = self.config()
+            modify(cfg)
+            with self.assertRaises(ValueError):
+                contract.validate_standalone_config(cfg, "192.0.2.1", 443)
+
+    def test_capture_is_not_reopened_and_rejects_unsafe_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "sing-box.json"
+            expected = contract.canonical_json(self.config())
+            path.write_bytes(expected)
+            path.chmod(0o600)
+            captured = contract.capture_private_file(path, os.getuid())
+            path.unlink()
+            path.write_text("{}")
+            path.chmod(0o600)
+            result = contract.validate_standalone_config(contract.strict_json(captured), "192.0.2.1", 443)
+            self.assertEqual(contract.canonical_json(result), expected)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                contract.capture_private_file(path, os.getuid())
+            path.unlink()
+            path.symlink_to("/etc/passwd")
+            with self.assertRaises(OSError):
+                contract.capture_private_file(path, os.getuid())
+            path.unlink()
+            os.mkfifo(path, 0o600)
+            with self.assertRaises(ValueError):
+                contract.capture_private_file(path, os.getuid())
+
+    def test_strict_json_and_authority_preservation(self):
+        for raw in (b'{"a": 1, "a": 2}', b'{"a": NaN}'):
+            with self.assertRaises(ValueError):
+                contract.strict_json(raw)
+        outbound = {"type":"vless", "server":"authority.example", "server_port":443,
+                    "uuid":"11111111-1111-4111-8111-111111111111",
+                    "tls":{"enabled":True}, "transport":{"type":"ws","path":"/"}}
+        result, _, _, _ = contract.prepare_outbound(outbound, lambda _: "192.0.2.1")
+        self.assertEqual(result["tls"]["server_name"], "authority.example")
+        self.assertEqual(result["transport"]["headers"]["Host"], "authority.example")
+        self.assertEqual(outbound["server"], "authority.example")
+
+
+if __name__ == "__main__":
+    unittest.main()
