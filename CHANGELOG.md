@@ -26,3 +26,11 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Share strict proxy contract, preserve hostname-derived authority and bind privileged check/use to captured configuration; reject unsafe manual passthrough.
 - Add offline schema check and installed subscription smoke; correct Nix module assertion string context without changing sudo rules.
 - Native VPN acceptance remains unverified; see roadmap STATUS.
+
+## Unreleased — C02R review remediation
+
+- Backport upstream REALITY ClientHello fix for locked sing-box; select native fixed versions with alternative nixpkgs.
+- Prevent within-update identity reassignment; isolate corrupt subscription state, reject unknown URI schemes, preserve supported VLESS defaults and explicit empty packet encoding.
+- Restore safe manual native options including QUIC UDP pin; require live TUN before standalone readiness and drop privileges before all standalone readiness marker writes.
+- Preserve stage-specific safe diagnostics, add credential-name checks and process/lifecycle/composite regression fixtures.
+- Bound native schema batches after measured per-profile timeout; keep manual sync, single atomic JSON and existing session/runtime architecture. Native VPN acceptance remains UNVERIFIED.
