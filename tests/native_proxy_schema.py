@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, os.environ["VPN_ROUTE_SUBSCRIPTION_MODULES"])
 from subscription_converter import convert
+import subscriptions as sub
 from subscriptions import validate_profiles
 
 spec = importlib.util.spec_from_file_location("proxy_contract", os.environ["VPN_ROUTE_PROXY_CONTRACT"])
@@ -59,3 +60,20 @@ more_manual = [("manual-quic", {"type":"vmess","server":"example.invalid","serve
      "multiplex":{"enabled":True,"protocol":"smux","max_connections":1,"padding":True}})]
 validate_profiles(more_manual, contract)
 print("Manual QUIC UDP, native network list, Shadowsocks UDP-over-TCP and multiplex PASS")
+
+# Verify batch and individual native checks agree; the malformed outbound is
+# deliberately not route.final. box.New must still construct/reject it.
+from unittest.mock import patch
+valid = entries + manual + additional + more_manual
+for maximum in (1, 64):
+    with patch.object(sub, "MAX_SCHEMA_BATCH_PROFILES", maximum):
+        validate_profiles(valid, contract)
+        invalid = valid + [("invalid", {"type":"shadowsocks","server":"example.invalid",
+                    "server_port":8388,"method":"invalid-synthetic-method","password":"synthetic-password"})]
+        try:
+            validate_profiles(invalid, contract)
+        except sub.StateError as exc:
+            assert "schema check" in str(exc) and "synthetic-password" not in str(exc)
+        else:
+            raise AssertionError("Native schema check skipped a non-final invalid outbound")
+print("Native batch/individual schema equivalence and non-final invalid outbound rejection PASS")
