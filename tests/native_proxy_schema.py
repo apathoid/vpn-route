@@ -32,3 +32,19 @@ entries, skipped = convert(feed)
 assert len(entries) == 4 and skipped == 0
 validate_profiles(entries, contract)
 print("Pinned native sing-box schema: VLESS REALITY/Vision, VMess WS/TLS, Trojan gRPC/TLS, Shadowsocks PASS")
+
+# Verify native compatibility of previously valid manual options separately.
+manual = [("manual-vmess", {"type":"vmess", "server":"example.invalid", "server_port":443,
+    "uuid":uuid,"security":"auto","packet_encoding":"xudp",
+    "tls":{"enabled":True,"min_version":"1.2","max_version":"1.3","alpn":"h2",
+           "curve_preferences":["X25519"],"handshake_timeout":"5s"},
+    "transport":{"type":"grpc","service_name":"example","permit_without_stream":True}}),
+    ("manual-vless", {"type":"vless","server":"example.invalid","server_port":443,
+     "uuid":uuid,"flow":"","packet_encoding":"","tls":{"enabled":True},
+     "transport":{"type":"ws","path":"/","headers":{"X-Example":["a","b"]}}})]
+validate_profiles(manual, contract)
+# VLESS share-link TLS default and REALITY with implicit SNI/empty short ID.
+additional, _ = convert((f"vless://{uuid}@example.invalid:443?security=tls&packetEncoding=#TLS\n"
+    f"vless://{uuid}@example.invalid:443?security=reality&fp=chrome&pbk={key}&sid=&spx=&pqv=#REALITY").encode())
+validate_profiles(additional, contract)
+print("Manual VMess/VLESS packet encoding, TLS/transport and URI defaults PASS")
