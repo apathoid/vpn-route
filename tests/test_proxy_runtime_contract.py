@@ -99,6 +99,13 @@ class ProxySecurityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 contract.prepare_outbound(dict(source,transport=transport),lambda _:"192.0.2.1")
 
+    def test_proxy_resolver_error_is_sanitized(self):
+        source = self.config()["outbounds"][0]
+        def resolver(_):
+            raise OSError("secret-sentinel")
+        with self.assertRaisesRegex(ValueError, "^proxy endpoint resolution failed$"):
+            contract.prepare_outbound(source, resolver)
+
     def test_strict_json_and_authority_preservation(self):
         for raw in (b'{"a": 1, "a": 2}', b'{"a": NaN}', b'{"a": 1e999}'):
             with self.assertRaises(ValueError):
