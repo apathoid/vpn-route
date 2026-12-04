@@ -337,47 +337,18 @@ def compile_composite_proxy(src, target, resolver):
 
 
 def read_proxy(src, directory):
-    obj = json.loads(src.read_text(encoding="utf-8"))
-    if not isinstance(obj, dict) or obj.get("type") not in KINDS:
-        fail("Proxy JSON must contain a sing-box vmess/vless/trojan/shadowsocks outbound")
-    host = obj.get("server")
-    if not isinstance(host, str) or not host:
-        fail("Proxy outbound requires server (hostname)")
-    port = valid_port(obj.get("server_port"))
-    protocol = obj["type"]
-    if protocol in ("vmess", "vless") and not isinstance(obj.get("uuid"), str):
-        fail(f"{protocol}: UUID missing")
-    if protocol == "trojan" and not isinstance(obj.get("password"), str):
-        fail("trojan: password missing")
-    if protocol == "shadowsocks" and (not isinstance(obj.get("password"), str) or not isinstance(obj.get("method"), str)):
-        fail("shadowsocks: method/password missing")
-    # Metadata is stripped before sing-box reads the config.
-    metadata = obj.pop("_vpn_route", {})
-    if not isinstance(metadata, dict) or set(metadata) - {"endpoint_network"}:
-        fail("_vpn_route supports only endpoint_network")
-    network = metadata.get("endpoint_network", "both" if protocol == "shadowsocks" else "tcp")
-    if network not in ("tcp", "udp", "both"):
-        fail("endpoint_network must be tcp, udp, or both")
-    # Explicit override is useful for non-TCP transports, e.g. UDP-only protocols.
-    ip = resolve_ipv4(host)
-    obj["server"] = ip
-    obj["tag"] = "tunnel"
-    config = {
-        "log": {"level": os.environ.get("VPN_ROUTE_LOG_LEVEL", "warn"), "timestamp": True},
-        "dns": {
-            "servers": [{"tag": "remote-dns", "type": "https", "server": "1.1.1.1", "server_port": 443,
-                         "tls": {"enabled": True, "server_name": "cloudflare-dns.com"}, "detour": "tunnel"}],
-            "final": "remote-dns", "strategy": "ipv4_only"
-        },
-        "inbounds": [{"type": "tun", "tag": "tun-in", "interface_name": "tun0", "address": ["172.19.0.1/30"],
-                       "auto_route": True, "auto_redirect": True, "strict_route": True, "stack": "system"}],
-        "outbounds": [obj],
-        "route": {"auto_detect_interface": True, "rules": [{"protocol": "dns", "action": "hijack-dns"}], "final": "tunnel"}
-    }
-    file = directory / "sing-box.json"
-    file.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    file.chmod(0o600)
-    subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"], "check", "-c", str(file)], check=True)
+    contract = proxy_contract_module()
+    try:
+        obj = contract.strict_json(src.read_bytes())
+        outbound, ip, port, network = contract.prepare_outbound(obj, resolve_ipv4)
+        config = contract.standalone_config(outbound, os.environ.get("VPN_ROUTE_LOG_LEVEL", "warn"))
+        file = directory / "sing-box.json"
+        file.write_bytes(contract.canonical_json(config))
+        file.chmod(0o600)
+        subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"], "check", "-c", str(file)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError, RecursionError):
+        fail("Invalid or unsupported proxy profile")
     return file, ip, port, network, "172.19.0.2"
 
 
@@ -544,20 +515,64 @@ def shared_status():
             continue
     return active
 
+class ProfileBytes:
+    """Immutable content used by both digest and the existing profile compilers."""
+    def __init__(self, data, dependencies=None):
+        self.data = bytes(data)
+        self.dependencies = dependencies if dependencies is not None else {}
+
+    def read_bytes(self):
+        return self.data
+
+    def read_text(self, encoding="utf-8"):
+        return self.data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+
+    def stat(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(st_size=len(self.data))
+
+
+def capture_bytes(source):
+    if isinstance(source, ProfileBytes):
+        return source
+    with source.open("rb") as stream:
+        data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        fail("Profile exceeds 1 MiB")
+    return ProfileBytes(data)
+
+
+def capture_profile(kind, source, entries=None):
+    if isinstance(source, ProfileBytes) and (kind != "composite" or source.dependencies):
+        return source
+    captured = capture_bytes(source)
+    if kind != "composite":
+        return captured
+    document = json.loads(captured.read_text())
+    refs = document.get("connections") if isinstance(document, dict) else None
+    if not isinstance(refs, dict) or len(refs) != 2 or not all(isinstance(v, str) for v in refs.values()):
+        fail("Invalid composite dependencies")
+    known = profiles() if entries is None else entries
+    dependencies = {}
+    for reference in refs.values():
+        if reference not in known or known[reference][0] == "composite":
+            fail("Missing or unsupported composite dependency: " + reference)
+        dep_kind, dep_source = known[reference]
+        dependencies[reference] = (dep_kind, capture_bytes(dep_source))
+    return ProfileBytes(captured.data, dependencies)
+
+
 def profile_digest(path):
+    if not isinstance(path, ProfileBytes):
+        kind = "composite" if path.is_relative_to(profile_dir() / "routes") else "ordinary"
+        path = capture_profile(kind, path)
     digest = hashlib.sha256(path.read_bytes())
-    # Shared composite sessions must notice changes to either referenced VPN.
-    if path.parent == profile_dir() / "routes" or "routes" in path.relative_to(profile_dir()).parts[:1]:
-        document = json.loads(path.read_text(encoding="utf-8"))
-        if document.get("version") == 1 and isinstance(document.get("connections"), dict):
-            known = profiles()
-            for reference in sorted(document["connections"].values()):
-                if not isinstance(reference, str) or reference not in known:
-                    fail("Missing composite dependency: " + str(reference))
-                # Hash contents, name and type: replacing an endpoint profile
-                # is not allowed to silently reuse an old shared namespace.
-                kind, src = known[reference]
-                digest.update(reference.encode()); digest.update(kind.encode()); digest.update(src.read_bytes())
+    # Preserve the existing digest format for unchanged manual profiles.
+    if path.dependencies:
+        document = json.loads(path.read_text())
+        for reference in sorted(document["connections"].values()):
+            kind, src = path.dependencies[reference]
+            digest.update(reference.encode()); digest.update(kind.encode()); digest.update(src.read_bytes())
     return digest.hexdigest()
 
 
@@ -619,6 +634,7 @@ def run_user_application(namespace, app):
 def tunnel_session(name, kind, src, owner_pid):
     os.umask(0o077)
     started_at = time.monotonic()
+    src = capture_profile(kind, src)
     with tempfile.TemporaryDirectory(prefix="vpn-route-tunnel-", dir=runtime_dir()) as tmp:
         work = Path(tmp)
         if kind == "composite":
@@ -631,7 +647,7 @@ def tunnel_session(name, kind, src, owner_pid):
                     config_name=target.name, metadata_name=target.stem + ".meta.json",
                     details=True)
             conf, plan = module.compile_policy(
-                src, profiles(), work, resolve_ipv4,
+                src, src.dependencies, work, resolve_ipv4,
                 adapters={"amneziawg": awg_adapter, "proxy": compile_composite_proxy})
             ip, port, network, dns = "none", 1, "both", "127.0.0.1"
         elif kind == "wireguard":
@@ -689,6 +705,8 @@ def tunnel_session(name, kind, src, owner_pid):
                             raise
                 time.sleep(0.1)
             if stop_fd is None:
+                if kind in ("proxy", "composite"):
+                    fail("Namespace guardian did not become ready")
                 diagnostics = []
                 for path in (work / "privileged.log", vopono_log):
                     if path.is_file():
@@ -786,11 +804,15 @@ def ensure_manager(name, kind, src):
                 break
             if socket_path.exists():
                 try:
-                    return connect_manager(socket_path)
+                    conn, data = connect_manager(socket_path)
+                    if data.get("digest") != digest:
+                        conn.close()
+                        fail("Profile changed during tunnel startup")
+                    return conn, data
                 except (ConnectionError, OSError):
                     pass
             time.sleep(0.1)
-        diagnostics = log_path.read_text(errors="replace")[-6000:] if log_path.exists() else ""
+        diagnostics = log_path.read_text(errors="replace")[-6000:] if kind not in ("proxy", "composite") and log_path.exists() else ""
         fail(f"Shared tunnel {name} failed to start:\n{diagnostics}")
 
 
@@ -799,6 +821,7 @@ def manager_main(name, expected_digest):
     if name not in entries:
         fail(f"Unknown profile {name!r}")
     kind, src = entries[name]
+    src = capture_profile(kind, src, entries)
     if profile_digest(src) != expected_digest:
         fail("Profile changed during tunnel startup")
     socket_path, _, _ = session_paths(name)
@@ -977,6 +1000,7 @@ def run(argv):
     if not app:
         fail("Missing application command")
     kind, src = entries[name]
+    src = capture_profile(kind, src, entries)
     app = app_command(app, nss_default(kind, nss_isolate), composite=(kind == "composite"))
     if shared:
         conn, session = ensure_manager(name, kind, src)
