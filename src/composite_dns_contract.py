@@ -57,14 +57,16 @@ def normalize_upstream(entry):
     return {'transport': 'doh', 'url': entry['url'], 'bootstrap_ip': address}
 
 
-def tcp_only_plugin_roles(proxy_configs):
-    """Derive from compiled/validated outbounds, never endpoint transport metadata."""
-    return {role for role, config in proxy_configs.items()
-            if config['outbounds'][0].get('type') == 'shadowsocks'
-            and config['outbounds'][0].get('plugin') == 'v2ray-plugin'}
+def proxy_payload_networks(outbound):
+    """Match native NetworkList.Build on a structurally validated outbound."""
+    network = outbound.get('network')
+    if not network:
+        return {'tcp', 'udp'}
+    return {network} if isinstance(network, str) else set(network)
 
 
-PLUGIN_DNS_ERROR = 'Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role'
+TCP_ONLY_DNS_ERROR = 'Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role'
+UDP_ONLY_DNS_ERROR = 'Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream'
 
 
 def normalize_policy(dns, connections, default, split, split_routes, *, proxy_configs=None):
@@ -82,12 +84,19 @@ def normalize_policy(dns, connections, default, split, split_routes, *, proxy_co
     if default not in roles or split not in roles or default == split:
         raise ValueError('invalid DNS routing roles')
     paths = {}
-    tcp_only_roles = tcp_only_plugin_roles(proxy_configs or {})
+    # These are compiled/captured validated outbounds, not manifest endpoint
+    # transport metadata. WG/AWG retain their existing DNS contract.
+    payload_networks = {role: proxy_payload_networks(config['outbounds'][0])
+                        for role, config in (proxy_configs or {}).items()}
 
     def add_servers(entries, role):
         converted = [normalize_upstream(entry) for entry in entries]
-        if role in tcp_only_roles and any(isinstance(entry, str) for entry in converted):
-            raise ValueError(PLUGIN_DNS_ERROR)
+        networks = payload_networks.get(role, {'tcp', 'udp'})
+        for entry in converted:
+            if isinstance(entry, str) and 'udp' not in networks:
+                raise ValueError(TCP_ONLY_DNS_ERROR)
+            if not isinstance(entry, str) and 'tcp' not in networks:
+                raise ValueError(UDP_ONLY_DNS_ERROR)
         # A DoH outage must never cause an automatic fallback to plaintext
         # for the same DNS domain group. The user chooses one transport.
         if len({isinstance(e, str) for e in converted}) > 1:

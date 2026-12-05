@@ -350,6 +350,91 @@ class SharedTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertEqual(errors, [])
 
+    def test_stop_and_attach_in_same_selector_batch(self):
+        # Drive the actual manager loop with a deterministic selector. Exercise
+        # both an already-pending attach and an immediate recv on accept.
+        import struct
+        from types import SimpleNamespace
+        def event(conn):
+            return (SimpleNamespace(fileobj=conn), 1)
+        def client(data):
+            conn=mock.Mock()
+            conn.getsockopt.return_value=struct.pack("3i",1,os.getuid(),0)
+            conn.recv.side_effect=data
+            return conn
+        for pending_attach in (False,True):
+            for stop_first in (True,False):
+                with self.subTest(pending_attach=pending_attach,stop_first=stop_first):
+                    control=client([b"control\n",b"stop\n"])
+                    attach=client(([BlockingIOError(),b"attach\n"] if pending_attach else [b"attach\n"])+[b""])
+                    final_control=client([b"control\n",b"stop\n"])
+                    server=mock.Mock()
+                    server.accept.side_effect=[(control,None),(attach,None),(final_control,None)]
+                    selector=mock.Mock()
+                    batches=[[event(server)]]
+                    if pending_attach:
+                        batches.append([event(server)])
+                    attachment_event=event(attach if pending_attach else server)
+                    stop_event=event(control)
+                    batches.append([stop_event,attachment_event] if stop_first else [attachment_event,stop_event])
+                    if not stop_first:
+                        batches.extend([[event(attach)],[event(server)],[event(final_control)]])
+                    selector.select.side_effect=batches
+                    exited=[]
+                    @contextlib.contextmanager
+                    def fake_tunnel(*args):
+                        try:
+                            yield {"namespace":"fixture","profile":"wrk","kind":"wireguard"}
+                        finally:
+                            exited.append(True)
+                    digest=m.profile_digest(self.root/"profiles"/"wireguard"/"wrk.conf")
+                    with mock.patch.object(m,"tunnel_session",fake_tunnel), \
+                         mock.patch.object(m.socket,"socket",return_value=server), \
+                         mock.patch.object(m.selectors,"DefaultSelector",return_value=selector), \
+                         mock.patch.object(m.os,"chmod"), \
+                         mock.patch.object(m,"socket_identity",return_value=None):
+                        self.assertEqual(m.manager_main("wrk",digest),0)
+                    self.assertEqual(exited,[True])
+                    if stop_first:
+                        self.assertEqual(control.sendall.call_args.args[0],b'{"ok": true}\n')
+                        attach.sendall.assert_not_called()
+                        if pending_attach:
+                            attach.close.assert_called_once()
+                        else:
+                            self.assertEqual(server.accept.call_count,1)
+                    else:
+                        self.assertIn(b"Other applications are still attached",control.sendall.call_args.args[0])
+                        attach.sendall.assert_called_once()
+                        self.assertIn(b'"ok": true',attach.sendall.call_args.args[0])
+                        self.assertEqual(final_control.sendall.call_args.args[0],b'{"ok": true}\n')
+                    server.close.assert_called_once()
+                    selector.close.assert_called_once()
+
+    def test_stop_acknowledgement_is_not_teardown_proof(self):
+        for response,reason in ((b'{"ok": true}\n',None),
+                                (b'{"ok": false, "error":"Other applications are still attached"}\n',"Other applications"),
+                                (b"","did not acknowledge"),(b"not-json\n","Expecting value")):
+            conn=mock.MagicMock()
+            conn.__enter__.return_value=conn
+            conn.recv.return_value=response
+            with mock.patch.object(m,"connect_manager",return_value=(conn,{})), \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                if reason:
+                    with self.assertRaisesRegex(ValueError,reason):
+                        m.stop_shared("wrk")
+                    self.assertNotIn("stop requested",err.getvalue())
+                else:
+                    self.assertEqual(m.stop_shared("wrk"),0)
+                    self.assertEqual(err.getvalue(),"vpn-route: shared tunnel stop requested for wrk\n")
+            conn.sendall.assert_called_once_with(b"stop\n")
+
+    def test_udp_only_dns_startup_reason_is_safe(self):
+        log=self.root/"startup.log"
+        reason="Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream"
+        for prefix in ("vpn-route: Composite profile: ","vpn-route composite: unsafe DNS policy: "):
+            log.write_text("private-sentinel\n"+prefix+reason+"\n")
+            self.assertEqual(m.safe_startup_reason([log]),prefix.split(": ",1)[1]+reason)
+
     def test_stop_refuses_to_break_another_application(self):
         thread, exited, errors = self.start_manager()
         path, _, _ = m.session_paths('wrk')

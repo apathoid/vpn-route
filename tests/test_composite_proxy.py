@@ -262,6 +262,89 @@ Endpoint = work.example:51820
                 self.save()
                 self.compile()
 
+    def test_generalized_dns_payload_network_matrix(self):
+        # Test real compiler/contract and root validation for every supported
+        # protocol, independently of the endpoint transport metadata.
+        uuid="00000000-0000-4000-8000-000000000001"
+        for kind,auth in (("vless",{"uuid":uuid}),("vmess",{"uuid":uuid,"security":"auto"}),
+                          ("trojan",{"password":"synthetic","tls":{"enabled":True}}),
+                          ("shadowsocks",{"method":"aes-256-gcm","password":"synthetic"})):
+            for network in (None,[], "tcp",["tcp"],"udp",["udp"],["tcp","udp"],["udp","tcp"]):
+                source={"type":kind,"server":"personal.example","server_port":443,**auth}
+                if network is not None:
+                    source["network"]=network
+                (self.root/"proxy"/"personal.json").write_text(json.dumps(source))
+                allowed={"tcp","udp"} if not network else {network} if isinstance(network,str) else set(network)
+                for role in ("personal","work"):
+                    self.policy["connections"]={"work":"work","personal":"personal"} if role=="personal" else {"work":"personal","personal":"work"}
+                    address="8.8.8.8" if role=="personal" else "10.20.0.53"
+                    doh={"transport":"doh","url":"https://dns.example/dns-query","bootstrap_ip":address}
+                    for entry,required in ((address,"udp"),(doh,"tcp")):
+                        with self.subTest(kind=kind,network=network,role=role,required=required):
+                            self.policy["dns"]={"default_servers":["8.8.8.8"],"rules":[{"via":"work","suffixes":["company.example"],"servers":["10.20.0.53"]}]}
+                            if role=="personal":
+                                self.policy["dns"]["default_servers"]=[entry]
+                            else:
+                                self.policy["dns"]["rules"][0]["servers"]=[entry]
+                            self.save()
+                            if required not in allowed:
+                                with self.assertRaisesRegex(ValueError,"Composite DNS policy requires "+required.upper()):
+                                    self.compile()
+                                continue
+                            _,plan=self.compile()
+                            peer=plan["connections"][role]
+                            captured=json.loads(Path(peer["config"]).read_text())
+                            priv.validate_proxy_runtime_config(captured,peer,captured["inbounds"][0]["interface_name"])
+                            dns=priv.dns_contract_module()
+                            dns.normalize_policy(plan["dns"],plan["connections"],plan["default"],plan["split"],plan["routes"],proxy_configs={role:captured})
+                            if len(allowed)==1:
+                                # Change only DNS; independently validate the
+                                # tampered manifest on the actual root entrypoint.
+                                invalid=json.loads(json.dumps(plan))
+                                incompatible=address if required=="tcp" else doh
+                                if role=="personal":
+                                    invalid["dns"]["default_servers"]=[incompatible]
+                                else:
+                                    invalid["dns"]["rules"][0]["servers"]=[incompatible]
+                                expected="UDP" if required=="tcp" else "TCP"
+                                with self.assertRaisesRegex(ValueError,"Composite DNS policy requires "+expected):
+                                    dns.normalize_policy(invalid["dns"],plan["connections"],plan["default"],plan["split"],plan["routes"],proxy_configs={role:captured})
+                                if kind=="vless" and isinstance(network,str) and os.getuid()!=0:
+                                    manifest=self.root/"composite.json"
+                                    manifest.write_text(json.dumps(invalid))
+                                    def read_only(*args,**kwargs):
+                                        if args[:2]==("readlink","/proc/self/ns/net"):
+                                            return "net:[fixture]"
+                                        if args[:2]==("readlink","/proc/1/ns/net"):
+                                            return "net:[host]"
+                                        if args[1:3]==("netns","identify"):
+                                            return "vo_vrabcdef-u"+str(os.getuid())
+                                        raise AssertionError("unexpected network operation")
+                                    env={key:"/fixture/"+key for key in ("VPN_ROUTE_IP","VPN_ROUTE_WG","VPN_ROUTE_NFT","VPN_ROUTE_NSENTER","VPN_ROUTE_DNSMASQ","VPN_ROUTE_AWG","VPN_ROUTE_AMNEZIAWG_GO","VPN_ROUTE_SINGBOX")}
+                                    env["SUDO_UID"]=str(os.getuid())
+                                    with mock.patch.dict(os.environ,env), \
+                                         mock.patch.object(priv.os,"geteuid",return_value=0), \
+                                         mock.patch.object(priv.sys,"argv",["fixture","composite",str(manifest),"none","1","both"]), \
+                                         mock.patch.object(priv,"cmd",side_effect=read_only), \
+                                         mock.patch.object(priv.subprocess,"run") as native, \
+                                         contextlib.redirect_stderr(io.StringIO()) as err:
+                                        self.assertEqual(priv.entrypoint(),1)
+                                        self.assertIn("unsafe DNS policy: Composite DNS policy requires "+expected,err.getvalue())
+                                        native.assert_not_called()
+                # A split proxy with no assigned DNS upstream is not restricted.
+                self.policy["dns"]["rules"]=[]
+                self.save()
+                self.compile()
+        # QUIC is UDP endpoint transport, but may carry TCP payload.
+        source={"type":"vmess","server":"personal.example","server_port":443,"uuid":uuid,
+                "security":"auto","network":"tcp","transport":{"type":"quic"}}
+        (self.root/"proxy"/"personal.json").write_text(json.dumps(source))
+        self.policy["connections"]={"work":"work","personal":"personal"}
+        self.policy["dns"]={"default_servers":[{"transport":"doh","url":"https://dns.example/dns-query","bootstrap_ip":"8.8.8.8"}],"rules":[]}
+        self.save()
+        _,plan=self.compile()
+        self.assertEqual(plan["connections"]["personal"]["network"],"udp")
+
     def test_proxy_death_fails_session(self):
         dead=mock.Mock(); dead.poll.return_value=1
         with self.assertRaisesRegex(RuntimeError,'sing-box process exited'):
@@ -520,6 +603,83 @@ while True: time.sleep(.02)
                                  ["forward-1","forward-3","child","interface","interface"])
                 self.assertEqual("namespace egress closure unconfirmed" in err.getvalue(),drop and wan)
                 self.assertNotIn("private-sentinel",err.getvalue())
+
+    def test_reader_partial_initialization_and_cleanup(self):
+        for mode in ("not-started","start-failed","finished","timeout","reader-error-interface-error"):
+            with self.subTest(mode=mode):
+                calls=[]
+                created=[]; processes=[]; readers=[]
+                proc=mock.Mock()
+                proc.poll.return_value=None
+                proc.stdout=io.BytesIO(b"private-sentinel")
+                proc.terminate.side_effect=lambda:calls.append("backend")
+                if mode=="start-failed":
+                    def fail_start(reader):
+                        # Native backend could have created TUN already.
+                        self.assertEqual(created,["vrpx0"])
+                        self.assertEqual(processes,[proc])
+                        self.assertEqual(readers,[reader])
+                        raise RuntimeError("private-sentinel")
+                    with mock.patch.object(priv.subprocess,"run",return_value=subprocess.CompletedProcess([],0)), \
+                         mock.patch.object(priv.subprocess,"Popen",return_value=proc), \
+                         mock.patch.object(priv.threading.Thread,"start",fail_start), \
+                         self.assertRaisesRegex(RuntimeError,"backend output reader startup failed") as caught:
+                        priv.start_proxy(self.peer,"vrpx0","veth0","ip","singbox",created,processes,
+                                         captured=json.loads(self.config.read_text()),readers=readers)
+                    self.assertNotIn("private-sentinel",str(caught.exception))
+                else:
+                    created.append("vrpx0"); processes.append(proc)
+                    if mode in ("not-started","reader-error-interface-error"):
+                        readers.append(threading.Thread(target=lambda:None))
+                    elif mode=="finished":
+                        reader=threading.Thread(target=lambda:None)
+                        reader.start(); reader.join()
+                        readers.append(reader)
+                    else:
+                        reader=mock.Mock()
+                        reader.is_alive.return_value=True
+                        readers.append(reader)
+                for reader in readers:
+                    original=reader.join
+                    def join(*args,original=original,**kwargs):
+                        calls.append("reader")
+                        return original(*args,**kwargs)
+                    reader.join=join
+                second=mock.Mock()
+                second.join.side_effect=lambda **kw:calls.append("reader2")
+                second.is_alive.return_value=False
+                readers.append(second)
+                def command(*args,**kwargs):
+                    if args[0]=="nft":
+                        calls.append("drop")
+                    elif args[1:3]==("link","show"):
+                        calls.append("interface-show")
+                    elif args[1:3]==("link","del"):
+                        calls.append("interface-delete")
+                        if mode=="reader-error-interface-error":
+                            raise OSError("private-sentinel")
+                    return subprocess.CompletedProcess([],0)
+                def host(*args,**kwargs):
+                    if "list" in args:
+                        return json.dumps({"nftables":[{"rule":{"comment":"vpn-route:fixture:out","handle":1}}]})
+                    calls.append("forward")
+                def revoke(*args,**kwargs):
+                    calls.append("revoke")
+                    return subprocess.CompletedProcess([],0)
+                with mock.patch.object(priv.subprocess,"run",side_effect=revoke), \
+                     mock.patch.object(priv,"cmd",side_effect=command), \
+                     contextlib.redirect_stderr(io.StringIO()) as err:
+                    args=(["setpriv"],self.root/"ready",True,"nft","ip","veth0",host,"vpn-route:fixture",created,processes,readers)
+                    if mode=="finished":
+                        priv.cleanup_runtime(*args)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,"runtime cleanup incomplete"):
+                            priv.cleanup_runtime(*args)
+                self.assertEqual(calls,["revoke","drop","forward","backend","reader","reader2","interface-show","interface-delete"])
+                self.assertEqual("backend output cleanup incomplete" in err.getvalue(),mode!="finished")
+                self.assertEqual("interface cleanup failed" in err.getvalue(),mode=="reader-error-interface-error")
+                self.assertNotIn("private-sentinel",err.getvalue())
+                proc.stdout.close()
 
     def test_invalid_upstream_never_runs_process(self):
         config=json.loads(self.config.read_text())

@@ -412,6 +412,10 @@ def read_proxy(src, directory):
 SAFE_STARTUP_REASONS = (
     "Composite profile: Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role",
     "unsafe DNS policy: Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role",
+    "Composite profile: Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream",
+    "unsafe DNS policy: Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream",
+    "backend output reader startup failed",
+    "backend output cleanup incomplete",
     "Profile changed during tunnel startup",
     "Profile disappeared during tunnel startup",
     "Invalid or unsupported proxy profile",
@@ -1225,7 +1229,9 @@ def manager_main(name, expected_digest):
                             except BlockingIOError:
                                 first = None
                             if first is not None:
-                                stop = serve(conn, first) or stop
+                                stop = serve(conn, first)
+                                if stop:
+                                    break
                         except OSError:
                             continue
                     else:
@@ -1236,7 +1242,9 @@ def manager_main(name, expected_digest):
                             continue
                         except OSError:
                             received = b""
-                        stop = serve(conn, received) or stop
+                        stop = serve(conn, received)
+                        if stop:
+                            break
                 if stop:
                     break
                 if expired and not applications:
@@ -1532,7 +1540,7 @@ def stop_shared(name):
         reply = json.loads(result)
         if not reply.get("ok"):
             fail(reply.get("error", "Unable to stop shared tunnel"))
-    print(f"vpn-route: stopped shared tunnel for {name}", file=sys.stderr)
+    print(f"vpn-route: shared tunnel stop requested for {name}", file=sys.stderr)
     return 0
 
 

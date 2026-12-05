@@ -160,15 +160,20 @@ def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes, *
         proc = subprocess.Popen([singbox, '--disable-color', 'run', '-c', fdpath], pass_fds=(fd,),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         proxy_processes.append(proc)
+        # The validated interface name belongs to this backend in the owned
+        # namespace. Register it before constructing/starting its reader:
+        # the native process may already have created the TUN.
+        created.append(iface)
     finally:
         os.close(fd)
-    started = threading.Event()
-    reader = threading.Thread(target=scan_proxy_start, args=(proc.stdout, started), daemon=True)
-    readers.append(reader)
-    reader.start()
-    # Record the expected interface even on partial startup, so teardown
-    # can remove it if the native process has created it.
-    created.append(iface)
+    try:
+        started = threading.Event()
+        reader = threading.Thread(target=scan_proxy_start, args=(proc.stdout, started), daemon=True)
+        # Register before start so interruption cannot lose a started reader.
+        readers.append(reader)
+        reader.start()
+    except RuntimeError:
+        die('backend output reader startup failed')
     for _ in range(100):
         if proc.poll() is not None:
             die('sing-box exited before TUN initialization')
@@ -466,8 +471,14 @@ def cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_if
         if proc is not None:
             attempt(lambda: stop(proc), 'backend cleanup failed')
     for reader in readers:
-        reader.join(timeout=3)
-        if reader.is_alive():
+        try:
+            reader.join(timeout=3)
+            incomplete = reader.is_alive()
+        except RuntimeError:
+            # Thread.start may have failed before the thread was launched.
+            # Do not let join failure skip other readers or interface cleanup.
+            incomplete = True
+        if incomplete:
             failed = True
             print('vpn-route composite: backend output cleanup incomplete', file=sys.stderr)
     for iface in reversed(created):
