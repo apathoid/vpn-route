@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from subscription_converter import convert, ConversionError
+from subscription_converter import convert, ConversionError, node_identity
 
 UUID = "00000000-0000-4000-8000-000000000001"
 KEY = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
@@ -15,6 +15,17 @@ VLESS = ("vless://" + UUID + "@node.example:443?security=reality&type=tcp"
 
 
 class ConverterTests(unittest.TestCase):
+    def test_endpoint_aware_identity_all_protocols(self):
+        for kind in ("vless","vmess","trojan","shadowsocks"):
+            source={"type":kind,"server":"a.example","server_port":443}
+            self.assertEqual(node_identity("Node",source),("Node",kind,"a.example","443"))
+            self.assertEqual(node_identity("",source),(kind,"a.example","443"))
+            for changes in ({"uuid":"rotated"},{"password":"rotated"},{"tls":{"enabled":True}},{"transport":{"type":"ws","path":"/other"}}):
+                self.assertEqual(node_identity("Node",dict(source,**changes)),node_identity("Node",source))
+            for changes in ({"server":"b.example"},{"server_port":444},{"type":"other"}):
+                self.assertNotEqual(node_identity("Node",dict(source,**changes)),node_identity("Node",source))
+            self.assertNotEqual(node_identity("Other",source),node_identity("Node",source))
+
     def test_reality_vision_fields(self):
         entries, skipped = convert(VLESS.encode())
         self.assertEqual(skipped, 0)

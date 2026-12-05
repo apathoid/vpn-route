@@ -13,7 +13,8 @@ import time
 import warnings
 
 from subscription_state import (SubscriptionStore, StateError, DurabilityError, component,
-                                slugify, secret_patterns, assert_public, validate_public_names)
+                                slugify, secret_patterns, assert_public, validate_public_names,
+                                STATE_VERSION, identity_label, effective_identity)
 from subscription_converter import convert, ConversionError, node_identity, skipped_summary
 from subscription_http import fetch, validate_url, validate_user_agent, FetchError, MAX_URL
 
@@ -27,26 +28,31 @@ def encode(outbound):
                       separators=(",", ":"), allow_nan=False).encode("ascii")
 
 
-def names_for(entries, previous, url=None, *, extra_outbounds=()):
-    """Preserve retained label/protocol identity; reject duplicate identities."""
+def names_for(entries, previous, url=None, *, extra_outbounds=(), indices=None):
+    """Preserve retained endpoint-aware identities; reject duplicates."""
     patterns = secret_patterns([outbound for _, outbound in entries] + list(extra_outbounds), url)
     by_identity = {}
-    for label, outbound in entries:
+    positions = {}
+    for position, (label, outbound) in enumerate(entries):
         kind = outbound["type"]
         # Check every label against all known values, not just its own password.
         assert_public(label or outbound["server"], patterns)
         identity = node_identity(label, outbound)
+        index = indices[position] if indices is not None else position + 1
         if identity in by_identity:
-            raise StateError("Ambiguous duplicate node identity; use distinct provider labels")
+            reason = ("Duplicate proxy entry" if outbound == by_identity[identity]
+                      else "Ambiguous duplicate node identity")
+            raise StateError(f"entries {positions[identity]} and {index} ({kind}): {reason} (same identity)")
         by_identity[identity] = outbound
-    old = {tuple(entry["identity"]): slug for slug, entry in previous.items()}
+        positions[identity] = index
+    old = {effective_identity(entry): slug for slug, entry in previous.items()}
     allocated = set(previous)
     result = {}
     for identity, outbound in sorted(by_identity.items()):
         if identity in old:
             slug = old[identity]
         else:
-            label = identity[0] if len(identity) == 2 else "-".join(identity)
+            label = identity_label(identity) or "-".join(identity)
             slug = slugify(label)[:64] or outbound["type"]
             if slug in allocated:
                 base = slug[:47]
@@ -135,8 +141,8 @@ def validate_profiles(entries, contract, *, indices=None):
 
 
 def counts(before, after, unsupported):
-    old = {tuple(entry["identity"]): entry["outbound"] for entry in before.values()}
-    new = {tuple(entry["identity"]): entry["outbound"] for entry in after.values()}
+    old = {effective_identity(entry): entry["outbound"] for entry in before.values()}
+    new = {effective_identity(entry): entry["outbound"] for entry in after.values()}
     common = old.keys() & new.keys()
     unchanged = sum(old[k] == new[k] for k in common)
     return (f"added={len(new.keys() - old.keys())} updated={len(common) - unchanged} "
@@ -162,9 +168,10 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
             body = fetch(url, user_agent, ca_file=os.environ.get("VPN_ROUTE_SUBSCRIPTION_CA_FILE"))
             skipped, indices = [], []
             entries, unsupported = convert(body, skipped=skipped, indices=indices)
-            old_ids = {tuple(item["identity"]) for item in before.values()}
-            supported_ids = {node_identity(label, outbound) for label, outbound in entries}
-            skipped_ids = set()
+            old_ids = {effective_identity(item) for item in before.values()}
+            supported_ids = {node_identity(label, outbound): index
+                             for (label, outbound), index in zip(entries, indices)}
+            skipped_ids = {}
             skipped_outbounds = []
             for protocol, reason, identity, outbound, index, credentials in skipped:
                 if identity is None:
@@ -172,18 +179,20 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
                     # protocols. No fuzzy cross-protocol matching.
                     continue
                 if identity in supported_ids or identity in skipped_ids:
-                    raise StateError(f"entry {index} ({protocol}): Ambiguous duplicate node identity ({reason})")
+                    other = supported_ids.get(identity, skipped_ids.get(identity))
+                    first, second = sorted((other, index))
+                    raise StateError(f"entries {first} and {second} ({protocol}): Ambiguous duplicate node identity ({reason})")
                 if identity in old_ids:
                     raise StateError(f"entry {index} ({protocol}): Previously supported profile became unsupported ({reason})")
-                skipped_ids.add(identity)
+                skipped_ids[identity] = index
                 skipped_outbounds.append(outbound)
                 skipped_outbounds.extend({"password": value} for value in credentials)
-            after = names_for(entries, before, url, extra_outbounds=skipped_outbounds)
+            after = names_for(entries, before, url, extra_outbounds=skipped_outbounds, indices=indices)
             manual = manual_names()
             if any(name + "/" + slug in manual for slug in after):
                 raise StateError("Managed profile name collides with a manual profile")
             validate_profiles(entries, contract, indices=indices)
-            document = {"version": 1, "url": url, "user_agent": user_agent,
+            document = {"version": STATE_VERSION, "url": url, "user_agent": user_agent,
                         "last_attempt_at": attempt, "last_success_at": now(),
                         "last_result": "success", "profiles": after}
             validate_public_names(document)

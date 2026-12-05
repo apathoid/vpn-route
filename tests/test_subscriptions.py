@@ -329,20 +329,27 @@ class SubscriptionIntegrationTests(unittest.TestCase):
     def test_identity_change_and_new_slug_collision(self):
         self.add()
         before = self.store.load("provider")["profiles"]
-        self.fetch.return_value = FEED.replace(b"one.example", b"new.example").replace(
-            UUID.encode(), b"22222222-2222-4222-8222-222222222222") + \
+        digest = cli.profile_digest(cli.profiles()["provider/one"][1])
+        self.fetch.return_value = FEED.replace(UUID.encode(), b"22222222-2222-4222-8222-222222222222")
+        self.assertIn("updated=1 unchanged=1", self.invoke("update", "provider")[1])
+        rotated = self.store.load("provider")["profiles"]
+        self.assertEqual(rotated["one"]["identity"], before["one"]["identity"])
+        self.assertNotEqual(cli.profile_digest(cli.profiles()["provider/one"][1]), digest)
+        self.fetch.return_value = self.fetch.return_value.replace(b"one.example", b"new.example") + \
             b"trojan://different@three.example:443?security=tls#one\n"
-        self.assertEqual(self.invoke("update", "provider")[0], 0)
+        self.assertIn("added=2 updated=0 unchanged=1 removed=1", self.invoke("update", "provider")[1])
         after = self.store.load("provider")["profiles"]
-        self.assertEqual(after["one"]["identity"], before["one"]["identity"])
-        self.assertEqual(after["one"]["outbound"]["server"], "new.example")
+        self.assertNotIn("one", after)
         self.assertEqual(len(after), 3)
+        self.assertIn(["One","vless","new.example","443"], [e["identity"] for e in after.values()])
         self.fetch.return_value += self.fetch.return_value.splitlines()[0] + b"\n"
         self.assertEqual(self.invoke("update", "provider")[0], 1)
         self.assertEqual(self.store.load("provider")["profiles"], after)
 
     def test_replacement_does_not_inherit_removed_slug(self):
         for changed in (
+                f"vless://{UUID}@new.example:443?security=tls#Germany%20REALITY",
+                f"vless://{UUID}@old.example:444?security=tls#Germany%20REALITY",
                 f"vless://{UUID}@new.example:443?security=tls#Germany-REALITY",
                 "trojan://synthetic-password@new.example:443#Germany%20REALITY"):
             with self.subTest(replacement=changed.split("://")[0]):
@@ -438,11 +445,29 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         route = self.profiles/"routes"/"combo.json"
         route.write_text(json.dumps(policy))
         composite_digest = cli.profile_digest(route)
+        self.assertEqual(path.read_bytes(),fixture)
+        self.assertEqual(self.store.load("provider")["version"],1)
+        self.check.side_effect=OSError("native secret")
+        self.assertEqual(self.invoke("update","provider")[0],1)
+        failed=self.store.load("provider")
+        self.assertEqual(failed["version"],1)
+        self.assertEqual(failed["profiles"],json.loads(fixture)["profiles"])
+        self.check.side_effect=None
         code, out, err = self.invoke("update","provider")
         self.assertEqual(code,0,(out,err))
-        self.assertIn("unchanged=2",out)
+        self.assertIn("added=0 updated=0 unchanged=2 removed=0",out)
+        upgraded=self.store.load("provider")
+        self.assertEqual(upgraded["version"],2)
+        self.assertEqual(upgraded["profiles"]["sweden"]["identity"],["Sweden","trojan","one.example","443"])
         self.assertEqual(cli.profile_digest(cli.profiles()["provider/sweden"][1]),dig)
         self.assertEqual(cli.profile_digest(route),composite_digest)
+        runtime=self.root/"runtime"
+        runtime.mkdir(mode=0o700)
+        with mock.patch.dict(os.environ,XDG_RUNTIME_DIR=str(runtime)), \
+             mock.patch.object(cli,"tunnel_session",side_effect=RuntimeError("admission fixture")) as tunnel:
+            with self.assertRaisesRegex(RuntimeError,"admission fixture"):
+                cli.manager_main("provider/sweden",dig)
+            tunnel.assert_called_once()
 
         # A previous document can actually contain URL material in its slug.
         # Withhold the entire catalog, not the structural document/URL needed
@@ -460,6 +485,80 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertEqual(self.invoke("update","provider")[0],0)
         self.assertIn("provider/sweden",cli.profiles())
         self.assertNotIn("provider/fixture-token",cli.profiles())
+
+    def test_repeated_labels_stable_names_and_endpoint_replacement(self):
+        def node(host, port=443, label="Germany"):
+            return f"vless://{UUID}@{host}:{port}?security=tls#{label}\n".encode()
+        a=node("z.example"); b=node("a.example"); c=node("a.example",444)
+        self.fetch.return_value=a
+        self.add()
+        old=self.store.load("provider")["profiles"]
+        self.assertEqual(list(old),["germany"])
+        digest=cli.profile_digest(cli.profiles()["provider/germany"][1])
+        self.fetch.return_value=b+c+a
+        self.assertIn("added=2 updated=0 unchanged=1 removed=0",self.invoke("update","provider")[1])
+        group=self.store.load("provider")["profiles"]
+        self.assertEqual(group["germany"],old["germany"])
+        self.assertEqual(len(group),3)
+        self.assertTrue(all(n=="germany" or n.startswith("germany-") for n in group))
+        self.assertEqual(cli.profile_digest(cli.profiles()["provider/germany"][1]),digest)
+        self.fetch.return_value=a+c+b
+        self.assertIn("unchanged=3",self.invoke("update","provider")[1])
+        self.assertEqual(self.store.load("provider")["profiles"],group)
+        self.fetch.return_value=c
+        self.assertIn("unchanged=1 removed=2",self.invoke("update","provider")[1])
+        remaining=self.store.load("provider")["profiles"]
+        self.assertEqual(remaining,{n:e for n,e in group.items() if e["outbound"]["server_port"]==444})
+        self.fetch.return_value=node("replacement.example",444)
+        self.assertIn("added=1 updated=0 unchanged=0 removed=1",self.invoke("update","provider")[1])
+        self.assertFalse(set(remaining)&set(self.store.load("provider")["profiles"]))
+
+    def test_endpoint_aware_duplicate_diagnostics(self):
+        a=FEED.splitlines()[0]+b"\n"
+        self.fetch.return_value=a
+        self.add()
+        old=self.store.load("provider")["profiles"]
+        for duplicate,reason in ((a,"Duplicate proxy entry"),
+                                 (a.replace(UUID.encode(),b"22222222-2222-4222-8222-222222222222"),"Ambiguous duplicate node identity"),
+                                 (a.replace(b"type=tcp",b"type=ws&path=%2Fws"),"Ambiguous duplicate node identity")):
+            self.fetch.return_value=a+b"hysteria2://synthetic@example.invalid:443#skip\n"+duplicate
+            code,out,err=self.invoke("update","provider")
+            self.assertEqual(code,1,(out,err))
+            self.assertIn("entries 1 and 3 (vless)",err)
+            self.assertIn(reason,err)
+            for private in (UUID,"one.example","443","One"):
+                self.assertNotIn(private,err)
+            self.assertEqual(self.store.load("provider")["profiles"],old)
+
+    def test_endpoint_aware_unsupported_transitions_including_legacy(self):
+        from urllib.parse import quote
+        def node(host,unsupported=False):
+            opts=quote("v2ray-plugin;mux=2" if unsupported else "v2ray-plugin",safe="")
+            return f"ss://aes-256-gcm:synthetic@{host}:443/?plugin={opts}#Germany\n".encode()
+        a=node("a.example"); b=node("b.example")
+        self.fetch.return_value=FEED+a+node("b.example",True)+node("c.example",True)
+        self.assertIn("added=3",self.add()[1])
+        old=self.store.load("provider")
+        # A valid legacy document can have one SS profile per label/protocol.
+        legacy=json.loads(json.dumps(old))
+        legacy["version"]=1
+        for e in legacy["profiles"].values():
+            e["identity"]=e["identity"][:2]
+        with self.store.writer("provider") as writer:
+            writer.publish(legacy)
+        for payload in (FEED+node("a.example",True)+b, FEED+a+node("a.example",True),
+                        FEED+a+node("c.example",True)*2):
+            self.fetch.return_value=payload
+            code,out,err=self.invoke("update","provider")
+            self.assertEqual(code,1,(out,err))
+            current=self.store.load("provider")
+            self.assertEqual(current["version"],1)
+            self.assertEqual(current["profiles"],legacy["profiles"])
+        self.fetch.return_value=FEED+a+b
+        self.assertIn("added=1 updated=0 unchanged=3",self.invoke("update","provider")[1])
+        self.assertEqual(self.store.load("provider")["version"],2)
+        self.fetch.return_value=FEED+b+node("d.example",True)
+        self.assertIn("added=0 updated=0 unchanged=3 removed=1 unsupported=1",self.invoke("update","provider")[1])
 
     def test_read_proxy_preserves_safe_resolution_reason(self):
         self.add()

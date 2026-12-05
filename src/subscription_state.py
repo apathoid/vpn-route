@@ -19,9 +19,11 @@ from urllib.parse import urlsplit, unquote, parse_qsl
 
 from proxy_composite_contract import prepare_outbound, canonical_json
 from subscription_http import validate_url, validate_user_agent
+from subscription_converter import node_identity
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 MAX_STATE = 16 * 1024 * 1024
+STATE_VERSION = 2
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 PROTOCOLS = {"vless", "vmess", "trojan", "shadowsocks"}
@@ -85,12 +87,22 @@ def assert_public(value, patterns):
         raise StateError("Node name contains known authentication or URL material")
 
 
+def identity_label(identity):
+    """Extract the label from a validated legacy or current identity."""
+    return identity[0] if len(identity) in (2, 4) else ""
+
+
+def effective_identity(entry):
+    """Use only after structural validation of the stored document."""
+    return node_identity(identity_label(entry["identity"]), entry["outbound"])
+
+
 def validate_public_names(document):
     """Public catalog policy is separate from structural state validation."""
     patterns = secret_patterns((entry["outbound"] for entry in document["profiles"].values()), document["url"])
     for name, entry in document["profiles"].items():
         identity = entry["identity"]
-        assert_public(identity[0] if len(identity) == 2 else identity[1], patterns)
+        assert_public(identity_label(identity) or entry["outbound"]["server"], patterns)
         assert_public(name, patterns)
 
 
@@ -125,7 +137,7 @@ def _validate(document):
     if (not isinstance(document, dict)
             or set(document) != {"version", "url", "user_agent", "last_attempt_at",
                                  "last_success_at", "last_result", "profiles"}
-            or type(document["version"]) is not int or document["version"] != 1
+            or type(document["version"]) is not int or document["version"] not in (1, STATE_VERSION)
             or not isinstance(document["url"], str) or not document["url"]
             or not isinstance(document["last_result"], str)
             or not isinstance(document["profiles"], dict)
@@ -143,9 +155,6 @@ def _validate(document):
     for name, entry in document["profiles"].items():
         component(name)
         if (not isinstance(entry, dict) or set(entry) != {"identity", "outbound"}
-                or not isinstance(entry["identity"], list)
-                or not 1 <= len(entry["identity"]) <= 4
-                or any(not isinstance(x, str) or not x for x in entry["identity"])
                 or not isinstance(entry["outbound"], dict)
                 or not isinstance(entry["outbound"].get("type"), str)
                 or entry["outbound"]["type"] not in PROTOCOLS):
@@ -161,16 +170,20 @@ def _validate(document):
             canonical_json(outbound)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             raise StateError("Invalid stored proxy entry") from None
-        identity = tuple(entry["identity"])
+        raw = entry["identity"]
+        labeled_length = 2 if document["version"] == 1 else 4
+        if (not isinstance(raw, list) or len(raw) not in (3, labeled_length)
+                or any(not isinstance(x, str) or not x for x in raw)):
+            raise StateError("Invalid stored proxy identity")
+        identity = tuple(raw)
+        expected = node_identity(identity_label(identity), outbound)
+        if document["version"] == 1 and len(identity) == 2:
+            expected = expected[:2]
+        if identity != expected:
+            raise StateError("Invalid stored proxy identity")
         if identity in identities:
             raise StateError("Duplicate stored proxy identity")
         identities.add(identity)
-    for entry in document["profiles"].values():
-        identity = entry["identity"]
-        kind = entry["outbound"]["type"]
-        if not (len(identity) == 2 and identity[1] == kind
-                or identity == [kind, entry["outbound"]["server"], str(entry["outbound"]["server_port"])]):
-            raise StateError("Invalid stored proxy identity")
 
 
 def _decode(raw):

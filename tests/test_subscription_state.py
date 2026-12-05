@@ -68,6 +68,36 @@ class TestSubscriptionState(unittest.TestCase):
         self.assertEqual(SubscriptionStore(alias).load("provider"), document())
         self.assertEqual(SubscriptionStore(self.root / "other").names(), [])
 
+    def test_versioned_identity_validation(self):
+        from subscription_state import _encode, _decode
+        for version in (1,2):
+            good=document()
+            good["version"]=version
+            entry=good["profiles"]["node"]
+            if version==2:
+                entry["identity"] += ["example.invalid","443"]
+            self.assertEqual(_decode(_encode(good)),good)
+            unlabeled=json.loads(json.dumps(good))
+            unlabeled["profiles"]["node"]["identity"]=["trojan","example.invalid","443"]
+            self.assertEqual(_decode(_encode(unlabeled)),unlabeled)
+            for invalid in (["node"],["node","vless"],["node","trojan","other.invalid","443"],
+                            ["node","trojan","example.invalid","0443"],["","trojan","example.invalid","443"],
+                            ["trojan","other.invalid","443"],["trojan","example.invalid",443],
+                            ["node","trojan"] if version==2 else ["node","trojan","example.invalid","443"]):
+                bad=json.loads(json.dumps(good))
+                bad["profiles"]["node"]["identity"]=invalid
+                with self.subTest(version=version,identity=invalid),self.assertRaisesRegex(StateError,"Invalid stored proxy identity"):
+                    _encode(bad)
+            duplicate=json.loads(json.dumps(good))
+            duplicate["profiles"]["other"]=duplicate["profiles"]["node"]
+            with self.assertRaisesRegex(StateError,"Duplicate stored proxy identity"):
+                _encode(duplicate)
+            self.publish(good)
+            self.assertEqual(self.store.load("provider"),good)
+        for version in (0,3,True,"2"):
+            with self.assertRaises(StateError):
+                _encode(dict(document(),version=version))
+
     def test_remove_preserves_lock_inode_and_open_reader(self):
         self.publish()
         lock = self.state_path.parent / "locks" / "provider.lock"

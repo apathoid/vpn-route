@@ -35,8 +35,8 @@ class UnsupportedEntry(ValueError):
 
 
 def node_identity(label, outbound):
-    kind = outbound["type"]
-    return (label, kind) if label else (kind, outbound["server"], str(outbound["server_port"]))
+    endpoint = (outbound["type"], outbound["server"], str(outbound["server_port"]))
+    return (label, *endpoint) if label else endpoint
 
 
 def _error(reason):

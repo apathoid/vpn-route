@@ -248,25 +248,49 @@ print("Composite native Box.Start completion event recognized (rootless direct c
 import time
 from subscription_state import _Writer
 
+# Reproduce the observed old identity collision distribution with unique
+# synthetic endpoints. 85 groups: 8 of size 5 and 77 of size 4 = 348.
+from collections import Counter
+from subscription_converter import node_identity
+import subscription_state as state
+
 large=[]
-for i in range(133):
-    large.append(f"trojan://synthetic-password@example.invalid:443?security=tls#t-{i}")
-for i in range(59):
-    large.append(f"ss://{ss}@example.invalid:8388#s-{i}")
-    opts=quote("v2ray-plugin;tls;host=ws.example;path=/ws;mux=0",safe="")
-    large.append(f"ss://{ss}@example.invalid:443/?plugin={opts}#p-{i}")
-for i in range(74):
-    large.append(f"vless://{uuid}@example.invalid:443/ws?security=tls&type=ws&path=%2Fws#ws-{i}")
-for i in range(20):
-    large.append(f"vless://{uuid}@example.invalid:443?security=reality&sni=example.invalid&fp=chrome&pbk={key}&sid=abcdef12&spx=%2F&flow=xtls-rprx-vision#v-{i}")
-for i in range(74):
-    obj=json.loads(base64.b64decode(vmess))
-    obj["ps"]=f"m-{i}"
-    large.append("vmess://"+base64.b64encode(json.dumps(obj).encode()).decode())
+for kind, total, groups, larger in (("trojan",134,27,3),("shadowsocks",118,24,2),
+                                   ("vless",95,19,2),("vmess",74,15,1)):
+    labels=[f"{kind}-group-{g}" for g in range(groups) for _ in range(5 if g<larger else 4)]
+    labels.extend(f"{kind}-single-{i}" for i in range(total-len(labels)))
+    assert len(labels)==total
+    for i,label in enumerate(labels):
+        host=f"{kind}-{i}.example.invalid"
+        if kind=="trojan":
+            large.append(f"trojan://synthetic-password@{host}:443?security=tls#{label}")
+        elif kind=="shadowsocks":
+            opts=quote("v2ray-plugin;tls;host=ws.example;path=/ws;mux=0",safe="")
+            query=f"/?plugin={opts}" if i%2 else ""
+            large.append(f"ss://{ss}@{host}:443{query}#{label}")
+        elif kind=="vless":
+            if i<74:
+                large.append(f"vless://{uuid}@{host}:443/ws?security=tls&type=ws&path=%2Fws#{label}")
+            else:
+                large.append(f"vless://{uuid}@{host}:443?security=reality&sni=example.invalid&fp=chrome&pbk={key}&sid=abcdef12&spx=%2F&flow=xtls-rprx-vision#{label}")
+        else:
+            obj=json.loads(base64.b64decode(vmess))
+            obj.update(ps=label,add=host)
+            large.append("vmess://"+base64.b64encode(json.dumps(obj).encode()).decode())
 for i in range(33):
     large.append(f"hysteria2://synthetic@example.invalid:443#h-{i}")
 payload=("\n".join(large)+"\n").encode()
-assert len(large)==452
+assert len(large)==454
+converted, skipped_count=convert(payload)
+old_groups=Counter((label,outbound["type"]) for label,outbound in converted)
+collisions={k:v for k,v in old_groups.items() if v>1}
+assert len(converted)==421 and skipped_count==33
+assert len(old_groups)==158 and len(collisions)==85 and sum(collisions.values())==348
+assert Counter(k[1] for k in collisions)=={"trojan":27,"shadowsocks":24,"vless":19,"vmess":15}
+identity_start=time.perf_counter()
+identities={node_identity(label,outbound) for label,outbound in converted}
+identity_time=time.perf_counter()-identity_start
+assert len(identities)==421
 metrics={}
 native_run=sub.subprocess.run
 native_calls=0
@@ -289,6 +313,8 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,XDG_STATE_HOME=
     store=sub.SubscriptionStore(tmp+"/profiles")
     with patch.object(sub,"fetch",return_value=payload), \
          patch.object(sub,"convert",timed("convert",sub.convert)), \
+         patch.object(sub,"names_for",timed("names",sub.names_for)), \
+         patch.object(state,"_validate",timed("state_validation",state._validate)), \
          patch.object(sub,"validate_profiles",timed("native_validation",sub.validate_profiles)), \
          patch.object(_Writer,"publish",timed("publish",_Writer.publish)), \
          patch.object(sub.subprocess,"run",side_effect=count_native):
@@ -296,19 +322,21 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,XDG_STATE_HOME=
         result=sub.synchronize(store,"fixture",lambda:set(),contract,add=True,
                                url="https://example.invalid/synthetic-token")
         total=time.perf_counter()-start
-    assert "added=419" in result and "unsupported=33" in result
-    assert len(store.load("fixture")["profiles"])==419
+    assert "added=421 updated=0 unchanged=0 removed=0 unsupported=33" in result
+    assert len(store.load("fixture")["profiles"])==421
+    assert store.load("fixture")["version"]==2
     assert native_calls==7, native_calls
     before=store.load("fixture")["profiles"]
-    with patch.object(sub,"fetch",return_value=payload.replace(b":443/ws?security=tls&type=ws",b":443?security=tls&type=ws")), \
+    with patch.object(sub,"fetch",return_value=b"\n".join(reversed(payload.replace(b":443/ws?security=tls&type=ws",b":443?security=tls&type=ws").splitlines()))), \
          patch.object(sub.subprocess,"run",side_effect=count_native):
         result=sub.synchronize(store,"fixture",lambda:set(),contract)
-    assert "added=0 updated=0 unchanged=419 removed=0 unsupported=33" in result, result
+    assert "added=0 updated=0 unchanged=421 removed=0 unsupported=33" in result, result
     assert store.load("fixture")["profiles"]==before
     assert native_calls==14, native_calls
-    print("R31-R38 equivalent 452 URI update: "+result.splitlines()[0])
+    print("R44-R49 equivalent 454 URI update: "+result.splitlines()[0])
     update_calls=native_calls-7
     native_calls-=update_calls  # report add measurement separately
-print("R31-R38 mixed 452 URI benchmark: "
+print("R44-R49 mixed 454 URI benchmark: "
       f"convert={metrics['convert']:.4f}s native_validation={metrics['native_validation']:.4f}s "
+      f"identities={identity_time:.4f}s names={metrics['names']:.4f}s state_validation={metrics['state_validation']:.4f}s "
       f"native_processes={native_calls} publish={metrics['publish']:.4f}s total={total:.4f}s")
