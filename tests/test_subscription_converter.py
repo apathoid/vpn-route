@@ -183,7 +183,7 @@ class ConverterTests(unittest.TestCase):
             skipped = []
             entries, count = convert((VLESS+"\n"+uri(value)).encode(), skipped=skipped)
             self.assertEqual((len(entries),count), (1,1))
-            self.assertEqual(skipped[0][2], ("plugin","shadowsocks"))
+            self.assertEqual(skipped[0][2], ("plugin","shadowsocks","node.example","443"))
         for value in ("v2ray-plugin;tls;tls", "v2ray-plugin;host=a\\;tls",
                       "v2ray-plugin;cert=/etc/passwd", "v2ray-plugin;insecure",
                       "v2ray-plugin;server", "v2ray-plugin;host=x;unknown=private-sentinel",

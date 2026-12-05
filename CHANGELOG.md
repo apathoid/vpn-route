@@ -71,3 +71,9 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Validate composite DNS assignments against all proxy payload networks: plain DNS requires UDP, DoH requires TCP; endpoint transport is independent.
 - Stop accepting attachments immediately after shared stop acknowledgement; CLI reports stop requested, not teardown completed.
 - Keep composite cleanup progressing after output reader initialization/join failures, including expected TUN interface cleanup and safe failure diagnostics.
+
+## Unreleased — C02R.7 endpoint-aware identity
+
+- Import profiles sharing a provider label/protocol when their source endpoints differ. Endpoint changes now create a new identity; retained profiles preserve names through order, credential and transport changes.
+- State v2 records endpoint-aware identity; reads v1 without rewriting, upgrades atomically on successful update. Old builds cannot read v2; no automatic downgrade.
+- Report remaining duplicate identities using original entry indices and fixed safe reasons, without raw labels/endpoints/credentials.

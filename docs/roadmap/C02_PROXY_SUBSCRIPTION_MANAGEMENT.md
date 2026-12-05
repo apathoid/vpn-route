@@ -92,6 +92,8 @@ Fetch unprivileged from ordinary caller network; no auto VPN, global route chang
 
 ## 5. C02.2 — Profile conversion and stable identity
 
+Historical C02 baseline design below; C02R.7 supersedes label-only identity and endpoint-retention semantics (D44–D46, docs/SUBSCRIPTIONS.md). State v2 uses endpoint-aware labeled identity and reads v1 without rewriting until successful sync.
+
 A profile is exactly one supported sing-box outbound with runtime-owned fields excluded; source hostname retained. Do not import routing, inbounds, DNS, selector/urltest, rulesets, shell hooks, executable/plugins, path references, dial overrides such as detour/netns/bind_interface/routing_mark, or remote templates. Ignore top-level full-config sections only if optional full-config format is explicitly supported and safely extracts independent outbounds without changing semantics; otherwise reject format. No user-provided runtime metadata beyond explicitly allowed safe contract; reject unsafe nested keys/types and ambiguous JSON keys. Keep source labels/IDs separate from outbound and tags; strip/normalize only proven display metadata. No endpoint rewrite at sync.
 
 Reuse/refine proxy_composite_contract validation (C02.5), split source structural checks from pinned-IP/runtime checks. Validate shape, allowed nested fields, type/value constraints and protocol requirements offline. Use the pinned sing-box native check for schema semantics where local and safe; reuse runtime config builders and a synthetic pinned endpoint if necessary, never resolve real host or connect. Native check is not handshake. No per-server network tests.

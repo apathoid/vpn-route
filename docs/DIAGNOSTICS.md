@@ -157,3 +157,7 @@ Fatal conversion: `entry N (protocol): invalid: fixed reason`, N — поряд�
 ## C02R.6: DNS payload и stop/reader diagnostics
 
 Plain DNS через TCP-only outbound: `Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role`. DoH через UDP-only outbound: `Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream`. Обе fixed reasons разрешены для shared startup diagnostics с compiler/root префиксами. Успешный stop выводит `vpn-route: shared tunnel stop requested for PROFILE`, подтверждая только принятие запроса, exit code прежний. Ошибки reader start/join: `backend output reader startup failed` / `backend output cleanup incomplete`; cleanup продолжает обработку остальных ресурсов, итоговая failure `runtime cleanup incomplete`. Raw thread exception/backend output не выводятся.
+
+## C02R.7: identity collisions
+
+`entries 17 and 42 (vless): Duplicate proxy entry (same identity)` — same identity and outbound. `Ambiguous duplicate node identity (same identity)` — differing outbound at same identity. Parsed supported/skipped or skipped/skipped conflict reports both original entry indices, protocol and fixed skip reason. Previously supported → unsupported retains single current entry index. Stored metadata mismatch: Invalid stored proxy identity; duplicates: Duplicate stored proxy identity. No raw identity tuples, host/port, labels or credentials. Multiple distinct endpoints sharing a label are no longer an error.
