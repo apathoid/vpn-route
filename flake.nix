@@ -68,7 +68,7 @@
           assert cfg.systemd.services.vopono-daemon.serviceConfig.ExecStart == "${testSystem.pkgs.vopono}/bin/vopono daemon";
           pkgs.runCommand "vpn-route-module-evaluation" {} ''touch "$out"'';
         proxySchema = let singBox = (import ./nix/package.nix { inherit pkgs; }).singBox; in pkgs.runCommand "vpn-route-proxy-native-schema" {
-          nativeBuildInputs = [ pkgs.python3 singBox ];
+          nativeBuildInputs = [ pkgs.python3 pkgs.openssl pkgs.bash singBox ];
           VPN_ROUTE_SINGBOX_BIN = "${singBox}/bin/sing-box";
           VPN_ROUTE_PROXY_CONTRACT = "${./src/proxy_composite_contract.py}";
           VPN_ROUTE_SUBSCRIPTION_MODULES = "${./src}";
