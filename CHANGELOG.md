@@ -52,3 +52,9 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 ## Unreleased — R24 REALITY subscription compatibility
 
 - Accept REALITY share links containing Xray SpiderX (`spx`) without changing normalized profiles or digest. SpiderX behavior is not reproduced by sing-box. Reject nonempty `pqv` with a specific safe diagnostic, preserving last known good on failed update.
+
+## Unreleased — C02R.4 mixed subscription compatibility
+
+- Import SIP002 Shadowsocks with the built-in sing-box v2ray-plugin WebSocket subset, including explicit TLS authority; TCP-only endpoint policy, no external plugins.
+- Skip explicitly recognized unsupported capabilities with aggregated reasons, fail atomically on invalid input or previously supported identities becoming unsupported; preserve state v1 and last known good.
+- Report safe entry indices, known protocol and specific conversion reasons, without raw URI/options/credentials.
