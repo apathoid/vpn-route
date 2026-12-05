@@ -1,4 +1,20 @@
-# STATUS — C02R.3 runtime lifecycle / historical evidence
+# STATUS — R24 REALITY extension compatibility / historical evidence
+
+## R24 — REALITY Subscription Compatibility Fix (2026-12-05)
+
+Baseline: `9714d17e891cf9afed5de1b212270d1796a08a62`, branch `feature/proxy-subscriptions`. User observed real Xeovo import failure `Unsupported REALITY extension (spx/pqv)`; feed contains spx but not pqv. No real URI, credentials or subscription URL were collected.
+
+R24 supersedes R04's rejection of nonempty spx only. The local converter consumes spx in the REALITY branch without emitting native fields; nonempty pqv fails with fixed safe diagnostic `REALITY post-quantum verification (pqv) is not supported`. Existing strict duplicate/unknown parameter and malformed input policy remains. Xray-core reality.go uses SpiderX in the fallback crawler branch after unsuccessful REALITY verification, whereas Mldsa65Verify participates directly in VerifyPeerCertificate. No SpiderX emulation or verification downgrade requested by pqv. Native sing-box version, backport, privileged contract, storage, identity, synchronization, snapshot and runtime unchanged.
+
+### Evidence
+
+- Implementation checkpoint `2bcb8daceb2889320c55ab62cbaec63734bb6b1a`, [CI 47515123682](https://github.com/apathoid/vpn-route/actions/runs/47515123682): regression SUCCESS, 230/230 tests (20.002s), +3 tests with parameterized cases over C02R.3. All old tests retained, except the expected rejection of nonempty spx is replaced with acceptance/equivalence.
+- Converter checks: absent/empty/nonempty spx, raw and percent-encoded paths, empty pqv, nonempty pqv alone/with spx, unknown and duplicate keys, malformed escapes, control characters, other security modes. Equivalent normalized outbounds.
+- Subscription CLI fixture: plain/Base64, REALITY-only/mixed TLS, inspection of actual generated schema input at mocked native process boundary, list/run/check/completion discovery; update only spx or remove spx gives unchanged counts, names and digest; nonempty pqv refuses publication and preserves last successful profiles/timestamp. Synthetic credentials only.
+- Native schema fixture now converts equivalent REALITY URI with nonempty spx and calls the existing packaged sing-box validator. Nix job in progress when recorded; do not infer native schema PASS until CI completes. Local Nix unavailable.
+- Baseline C02R.3 final HEAD CI [47510225263](https://github.com/apathoid/vpn-route/actions/runs/47510225263) both jobs SUCCESS.
+
+A17 PASS converter/import fixtures; A18 rootless equivalence PASS, R24 native schema pending at recording; A29 regression PASS, Nix pending at recording. A30 remains UNVERIFIED until real successful REALITY connection; all outstanding native network/security obligations from C02R.3 remain. No privileged operations or remote probes performed.
 
 ## C02R.3 — Runtime Lifecycle & Final Acceptance Remediation (2026-12-05)
 
