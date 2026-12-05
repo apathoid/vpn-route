@@ -1,4 +1,31 @@
-# STATUS — C02R.2 final review remediation / historical evidence
+# STATUS — C02R.3 runtime lifecycle / historical evidence
+
+## C02R.3 — Runtime Lifecycle & Final Acceptance Remediation (2026-12-05)
+
+Baseline: `b47ca12f45e7764c56f02e497b8f0ef7a35fb321`, branch `feature/proxy-subscriptions`. Scope R18–R23. No subscription algorithm, dependency, flake.lock, sudo policy or CI structure changes.
+
+| Scope | Implementation / evidence |
+|---|---|
+| R18 | FIXED source/rootless: privilege-dropped helper-ready revocation before child waits, direct checks in manager/isolated status, guardian waits for cleanup, root entry checks terminal guard comment and drop policy. Full real unprivileged manager/guardian/helper fixture with delayed teardown. Native entry/traffic UNVERIFIED. |
+| R19 | FIXED source/rootless: explicit DROP/WAN-down failure status, preserve guard, scoped forwarding cleanup before waits; continue individual cleanup actions, safe diagnosis, nonzero helper/guardian/manager cleanup status, app exit independent. Negative shell/Python fixtures. Native fail-closed UNVERIFIED. |
+| R20 | FIXED source/rootless/native event: each composite proxy requires Box.Start INFO event, expected TUN and live process; exact sealed final check/run bytes, bounded private reader drains output after readiness. Two actual synthetic processes and failure fixtures. Actual TUN/remote handshake UNVERIFIED. |
+| R21 | FIXED source/rootless: parent owns Popen until peer-PID/digest verified greeting, cancels and waits under per-profile lock on deadline/interruption; early FIFO stop, wait for observed guardian/helper, stale/replaced socket identity protection. Actual deadline before and during guardian, Ctrl+C, restart and existing manager reuse fixtures. Native cleanup may delay return beyond deadline; hard kill not covered. |
+| R22 | FIXED rootless: inspect original attachment after foreground command, generic safe disconnect, preserve app exit and direct TTY execution. No immediate notification or raw log replay. |
+| R23 | VERIFIED rootless and native event/schema: 227 tests (11 new over 216), negative cleanup paths, real process/socket fixtures; no privileged network tests. |
+
+### Observed evidence
+
+- [47509661426](https://github.com/apathoid/vpn-route/actions/runs/47509661426), commit `e71e1cfc5d486f252440d5fe92869a6e9b8561ec`: both jobs SUCCESS, 227/227 rootless and Nix, native standalone/composite Box.Start event recognized (direct rootless config, no TUN). Full manager/guardian/helper fixture, socket replacement, two proxy stream tests PASS.
+- Final runtime checkpoint `91633859e53e5a60a349f52aa2af3f3751b7ca0d`, [47509872530](https://github.com/apathoid/vpn-route/actions/runs/47509872530): both jobs SUCCESS, 227/227 (20.920s runner; 32.792s Nix), native event/schema, flake check, package build, installed smoke and lock diff PASS. Includes late guardian FIFO handling, safe egress reason and nonzero manager cleanup status.
+- Test/documentation checkpoint `430830ed88a261a750e1eaa5772d60db4d6c1170`, [47510048876](https://github.com/apathoid/vpn-route/actions/runs/47510048876): regression SUCCESS, 227/227 (20.797s), adds actual Ctrl+C during startup to existing test. Nix job in progress when recorded. No production runtime changes after final runtime checkpoint.
+- Upstream vopono 1.0.1 src/daemon.rs waits for guardian child exit and reports exit status; client main forwards signals. Closing vopono stdin while observed guardian cleanup is active is avoided. This is source evidence, not native execution.
+- Local environment has no Nix/direct git connectivity. GitHub CI provides execution evidence. No approved NixOS test VM or real credentials supplied; no privileged network operations attempted.
+
+### Acceptance
+
+A01–A08 PASS rootless/Nix at runtime checkpoint; A09–A12 UNVERIFIED native; A13 PARTIAL; A14 UNVERIFIED; A15–A17 PASS fixtures; A18 PASS native schema; A19–A24 PASS prior and retained rootless regression; A25–A26 PASS for tested rootless lifecycle/snapshot/role scenarios, native pending; A27 PARTIAL (native security/egress pending); A28–A29 PASS at runtime checkpoint; A30 UNVERIFIED.
+
+Limits: no atomic guarantee between admission check and app launch; marker removal failure can leave stale unprivileged readiness until helper exit (successful terminal DROP independently denies root entry); both egress operations failing yields unconfirmed state, not a safety guarantee. Observed guardian cleanup is awaited even beyond startup deadline, so stuck native operation can delay return; unobserved pre-guardian fallback retains bounded stop/terminate path. Hard SIGKILL and vopono native teardown/egress require VM. Shared disconnect notification occurs only after app returns. No forced app kill/reconnect. Native acceptance checklist remains unexecuted.
 
 ## C02R.2 — final review remediation (2026-12-05)
 
