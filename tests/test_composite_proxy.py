@@ -165,6 +165,38 @@ Endpoint = work.example:51820
         self.assertIn('tcp',str(rules)); self.assertIn('udp',str(rules))
         self.assertNotIn('192.0.2.1 tcp',str(rules))
 
+    def test_plugin_in_both_roles_and_two_proxy_guard(self):
+        for name,host in (("personal","personal.example"),("alternate","alternate.example")):
+            (self.root/"proxy"/f"{name}.json").write_text(json.dumps({
+                "type":"shadowsocks","server":host,"server_port":443,
+                "method":"aes-256-gcm","password":"synthetic","plugin":"v2ray-plugin",
+                "plugin_opts":"tls;host=ws.example;path=/ws;mux=0"}))
+        for connections in ({"work":"work","personal":"personal"},
+                            {"work":"personal","personal":"work"},
+                            {"work":"alternate","personal":"personal"}):
+            self.policy["connections"]=connections
+            self.save()
+            _,plan=self.compile()
+            interfaces={}
+            for index,(role,peer) in enumerate(plan["connections"].items()):
+                interfaces[role]=f"vrpx{index}" if peer["kind"]=="proxy" else f"vrwg{index}"
+                if peer["kind"]=="proxy":
+                    data=json.loads(Path(peer["config"]).read_text())
+                    priv.validate_proxy_runtime_config(data,peer,interfaces[role])
+                    self.assertEqual(peer["network"],"tcp")
+                    with self.assertRaises(RuntimeError):
+                        priv.validate_proxy_runtime_config(data,dict(peer,network="both"),interfaces[role])
+            script=priv.guard_script(interfaces,plan["connections"],"veth0","work",["10.20.0.0/16"],{})
+            rules=priv.host_forward_rules(plan["connections"],"veth-host","vpn-route:fixture")
+            for peer in plan["connections"].values():
+                if peer["kind"]=="proxy":
+                    endpoint=peer["endpoint"]
+                    self.assertIn(f'{endpoint} tcp dport 443 accept',script)
+                    self.assertNotIn(f'{endpoint} udp dport 443',script)
+                    own=[r for r in rules if endpoint in r]
+                    self.assertEqual(len(own),2)
+                    self.assertTrue(all("tcp" in r and "udp" not in r for r in own))
+
     def test_proxy_death_fails_session(self):
         dead=mock.Mock(); dead.poll.return_value=1
         with self.assertRaisesRegex(RuntimeError,'sing-box process exited'):

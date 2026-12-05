@@ -86,7 +86,7 @@ class ConverterTests(unittest.TestCase):
             VLESS.replace("&encryption=none", "&sid=abcd"),
             VLESS.replace("Germany%20REALITY", "%ZZ"),
             "trojan://SECRET_SENTINEL@node.example:443?detour=other",
-            "ss://aes-256-gcm:secret@node.example:443/?plugin=obfs-local",
+            "ss://aes-256-gcm:secret@node.example:443/?plugin=obfs-local%3Bobfs%3Dinvalid",
             "vmess://" + base64.b64encode(b'{"v":"2","v":"2"}').decode(),
             "<html>error</html>",
         ]
@@ -167,8 +167,8 @@ class ConverterTests(unittest.TestCase):
                          "mode=websocket;tls;host=ws.example;path=/ws;mux=0")
         default = convert(uri("v2ray-plugin").encode())[0][0][1]
         self.assertEqual(default["plugin_opts"], "mode=websocket;host=cloudfront.com;path=/;mux=1")
-        for value in ("obfs-local;obfs=http", "v2ray-plugin;mode=quic",
-                      "v2ray-plugin;tls"):
+        for value in ("obfs-local", "obfs-local;obfs=http", "v2ray-plugin;mode=quic",
+                      "v2ray-plugin;tls", "v2ray-plugin;mux=2", "v2ray-plugin;fast-open"):
             skipped = []
             entries, count = convert((VLESS+"\n"+uri(value)).encode(), skipped=skipped)
             self.assertEqual((len(entries),count), (1,1))
@@ -190,11 +190,11 @@ class ConverterTests(unittest.TestCase):
                 convert((VLESS+"\n"+bad).encode())
 
     def test_known_transport_skip_and_malformed_rejection(self):
-        tls = f"vless://{UUID}@node.example:443?security=tls&type=xhttp#other"
+        tls = f"vless://{UUID}@node.example:443?security=tls&type=xhttp&path=%2Fws&mode=packet-up#other"
         self.assertEqual(convert((VLESS+"\n"+tls).encode())[1],1)
         for bad in (tls.replace(UUID,"bad"), tls.replace(":443",":0"),
                     tls.replace("#","&unknown=private-sentinel#"),
-                    tls.replace("#","&allowInsecure=1#")):
+                    tls.replace("#","&allowInsecure=1#"), tls.replace("#","&fp=private-sentinel#")):
             with self.assertRaises(ConversionError) as caught:
                 convert((VLESS+"\n"+bad).encode())
             self.assertIn("entry 2 (vless): invalid:",str(caught.exception))

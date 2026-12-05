@@ -37,6 +37,10 @@ TRANSPORT_FIELDS = {
 }
 
 
+class PluginOptionError(ValueError):
+    """Fixed safe validation reason, never an exception from native code."""
+
+
 class UnsupportedPlugin(ValueError):
     """Recognized capability outside the admitted native subset."""
 
@@ -50,43 +54,44 @@ def plugin_options(plugin, raw):
     across pinning, so it is intentionally unsupported.
     """
     if not isinstance(plugin, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', plugin):
-        raise ValueError('invalid plugin name')
+        raise PluginOptionError('invalid plugin name')
     if not isinstance(raw, str) or len(raw.encode('utf-8')) > 4096 or '\\' in raw or any(
             ord(c) < 32 or ord(c) == 127 for c in raw):
-        raise ValueError('invalid plugin options')
+        raise PluginOptionError('invalid plugin options')
     options = {}
     if raw:
         for part in raw.split(';'):
             key, eq, value = part.partition('=')
             if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', key)
                     or key in options or '=' in value or (eq and not value)):
-                raise ValueError('invalid plugin options')
+                raise PluginOptionError('invalid plugin options')
             options[key] = value if eq else None
             if len(options) > 16:
-                raise ValueError('invalid plugin options')
+                raise PluginOptionError('invalid plugin options')
     # Explicitly forbidden even for a recognized unsupported plugin.
     if any(k.lower() in {'server','cert','certraw','key','certpath','keypath',
                          'allowinsecure','insecure','skip-cert-verify','skip_cert_verify',
                          'bind','bind_interface','detour','remote','remotehost','remoteport',
-                         'local','localhost','localport','exec','command','script','config'}
+                         'local','localhost','localport','localaddr','remoteaddr','fwmark',
+                         'exec','command','script','config'}
            for k in options):
-        raise ValueError('forbidden plugin options')
+        raise PluginOptionError('forbidden plugin options')
     if plugin not in ('v2ray-plugin', 'obfs-local', 'simple-obfs'):
-        raise ValueError('unsupported proxy option: plugin')
+        raise PluginOptionError('unsupported proxy option: plugin')
     if plugin != 'v2ray-plugin':
         # Only recognize documented simple-obfs options, not arbitrary keys.
-        if set(options) - {'obfs', 'obfs-host'} or options.get('obfs') not in ('http','tls'):
-            raise ValueError('invalid plugin options')
+        if set(options) - {'obfs', 'obfs-host'} or options.get('obfs', 'http') not in ('http','tls'):
+            raise PluginOptionError('invalid plugin options')
         if 'obfs-host' in options and not isinstance(options['obfs-host'], str):
-            raise ValueError('invalid plugin options')
+            raise PluginOptionError('invalid plugin options')
         raise UnsupportedPlugin('unsupported plugin')
-    if set(options) - {'mode', 'tls', 'host', 'path', 'mux'}:
-        raise ValueError('unrecognized plugin options')
+    if set(options) - {'mode', 'tls', 'host', 'path', 'mux', 'fast-open'}:
+        raise PluginOptionError('unrecognized plugin options')
     if 'tls' in options and options['tls'] is not None:
-        raise ValueError('invalid plugin TLS flag')
+        raise PluginOptionError('invalid plugin TLS flag')
     mode = options.get('mode', 'websocket')
-    if mode not in ('websocket', 'quic', 'grpc'):
-        raise ValueError('invalid plugin mode')
+    if mode not in ('websocket', 'quic', 'hysteria2'):
+        raise PluginOptionError('invalid plugin mode')
     host = options.get('host', 'cloudfront.com')
     path = options.get('path', '/')
     mux = options.get('mux', '1')
@@ -95,12 +100,19 @@ def plugin_options(plugin, raw):
             or any(c.isspace() for c in path) or '#' in path
             or re.search(r'%(?![0-9a-fA-F]{2})', path)
             or not isinstance(mux, str) or not re.fullmatch(r'[0-9]{1,9}', mux)):
-        raise ValueError('invalid plugin options')
+        raise PluginOptionError('invalid plugin options')
+    if 'fast-open' in options and options['fast-open'] not in (None, 'true', 'false'):
+        raise PluginOptionError('invalid plugin fast-open flag')
     if mode != 'websocket':
         raise UnsupportedPlugin('unsupported plugin transport')
+    if 'fast-open' in options:
+        raise UnsupportedPlugin('unsupported plugin options')
+    if int(mux) > 1:
+        raise UnsupportedPlugin('unsupported plugin mux count')
     if 'tls' in options and 'host' not in options:
         raise UnsupportedPlugin('plugin TLS requires explicit host')
-    # Native mux > 0 is a boolean wrapper, not a connection count.
+    # Native mux > 0 is only a wrapper. External mux counts >1 are not
+    # equivalent to the requested connection count, so do not import them.
     return ';'.join(['mode=websocket'] + (['tls'] if 'tls' in options else []) +
                     ['host='+host, 'path='+path, 'mux='+('1' if int(mux) else '0')])
 

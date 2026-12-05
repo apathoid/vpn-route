@@ -223,3 +223,63 @@ with tempfile.TemporaryDirectory() as tmp:
         reader.join(timeout=5)
         assert not reader.is_alive(), "Composite native output reader did not finish"
 print("Composite native Box.Start completion event recognized (rootless direct config, no TUN) PASS")
+
+
+# Exercise the existing whole synchronization path at the reported feed size.
+# No networking: only fetch is substituted; validation and atomic store
+# publication use production code and the real packaged binary.
+import time
+from subscription_state import _Writer
+
+large=[]
+for i in range(133):
+    large.append(f"trojan://synthetic-password@example.invalid:443?security=tls#t-{i}")
+for i in range(59):
+    large.append(f"ss://{ss}@example.invalid:8388#s-{i}")
+    opts=quote("v2ray-plugin;tls;host=ws.example;path=/ws;mux=0",safe="")
+    large.append(f"ss://{ss}@example.invalid:443/?plugin={opts}#p-{i}")
+for i in range(94):
+    large.append(f"vless://{uuid}@example.invalid:443?security=reality&sni=example.invalid&fp=chrome&pbk={key}&sid=abcdef12&spx=%2F&flow=xtls-rprx-vision#v-{i}")
+for i in range(74):
+    obj=json.loads(base64.b64decode(vmess))
+    obj["ps"]=f"m-{i}"
+    large.append("vmess://"+base64.b64encode(json.dumps(obj).encode()).decode())
+for i in range(33):
+    large.append(f"hysteria2://synthetic@example.invalid:443#h-{i}")
+payload=("\n".join(large)+"\n").encode()
+assert len(large)==452
+metrics={}
+native_run=sub.subprocess.run
+native_calls=0
+
+def count_native(*args, **kwargs):
+    global native_calls
+    native_calls+=1
+    return native_run(*args, **kwargs)
+
+def timed(name, fn):
+    def wrapper(*args, **kwargs):
+        start=time.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            metrics[name]=metrics.get(name,0)+time.perf_counter()-start
+    return wrapper
+
+with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,XDG_STATE_HOME=tmp+"/state"):
+    store=sub.SubscriptionStore(tmp+"/profiles")
+    with patch.object(sub,"fetch",return_value=payload), \
+         patch.object(sub,"convert",timed("convert",sub.convert)), \
+         patch.object(sub,"validate_profiles",timed("native_validation",sub.validate_profiles)), \
+         patch.object(_Writer,"publish",timed("publish",_Writer.publish)), \
+         patch.object(sub.subprocess,"run",side_effect=count_native):
+        start=time.perf_counter()
+        result=sub.synchronize(store,"fixture",lambda:set(),contract,add=True,
+                               url="https://example.invalid/synthetic-token")
+        total=time.perf_counter()-start
+    assert "added=419" in result and "unsupported=33" in result
+    assert len(store.load("fixture")["profiles"])==419
+    assert native_calls==7, native_calls
+print("R25-R30 mixed 452 URI benchmark: "
+      f"convert={metrics['convert']:.4f}s native_validation={metrics['native_validation']:.4f}s "
+      f"native_processes={native_calls} publish={metrics['publish']:.4f}s total={total:.4f}s")

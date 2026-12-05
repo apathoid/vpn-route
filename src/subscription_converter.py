@@ -12,7 +12,7 @@ import re
 from urllib.parse import parse_qsl, unquote, urlsplit
 import uuid
 
-from proxy_composite_contract import plugin_options, UnsupportedPlugin
+from proxy_composite_contract import plugin_options, UnsupportedPlugin, PluginOptionError
 
 MAX_PAYLOAD = 8 * 1024 * 1024
 MAX_ENTRY = 64 * 1024
@@ -58,14 +58,17 @@ def _unquote(value):
 def _b64(value, limit=MAX_ENTRY):
     data = value.encode("ascii") if isinstance(value, str) else value
     if len(data) > limit * 2 or not re.fullmatch(rb"[A-Za-z0-9+/_-]+={0,2}", data):
-        _error()
+        _error("invalid Base64 encoding")
     if (b"+" in data or b"/" in data) and (b"-" in data or b"_" in data):
-        _error()
+        _error("invalid Base64 encoding")
     if b"=" in data and len(data) % 4:
-        _error()
-    decoded = base64.b64decode(data + b"=" * (-len(data) % 4), altchars=b"-_", validate=True)
+        _error("invalid Base64 encoding")
+    try:
+        decoded = base64.b64decode(data + b"=" * (-len(data) % 4), altchars=b"-_", validate=True)
+    except (ValueError, binascii.Error):
+        _error("invalid Base64 encoding")
     if len(decoded) > limit:
-        _error()
+        _error("invalid Base64 encoding")
     return decoded
 
 
@@ -157,6 +160,10 @@ def _tls(params, default, *, vless_share=False):
                         (security == "reality" and "fp" not in params)):
         _error("missing TLS fingerprint")
     fp = params.pop("fp", "chrome" if vless_share and security == "tls" else "")
+    if fp and fp not in {"chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle",
+                         "chrome_pq", "chrome_pq_psk", "chrome", "firefox", "edge",
+                         "safari", "360", "qq", "ios", "android", "random", "randomized"}:
+        _error("invalid TLS fingerprint")
     if fp:
         tls["utls"] = {"enabled": True, "fingerprint": fp}
     if security == "reality":
@@ -184,19 +191,25 @@ def _tls(params, default, *, vless_share=False):
 def _transport(params, network, label, outbound):
     header = params.pop("headerType", "none")
     if header not in ("", "none"):
-        _error()
+        _error("invalid transport options")
     if network in ("tcp", "raw"):
         return None
     if network not in ("ws", "http", "h2", "grpc", "httpupgrade"):
         # Recognize only a bounded subset of known unsupported transport
         # envelopes. Unknown options/security combinations remain fatal.
+        if network == "xhttp":
+            path, host, mode = params.pop("path", ""), params.pop("host", ""), params.pop("mode", "auto")
+            if (path and not path.startswith("/")) or mode not in ("auto","packet-up","stream-up","stream-one"):
+                _error("invalid transport options")
+            if host and not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", host):
+                _error("invalid transport options")
         if network in ("xhttp", "quic", "kcp") and not params and not outbound.get("flow"):
             raise UnsupportedEntry("unsupported transport", label, outbound)
         _error("unsupported or invalid transport options")
     transport = {"type": "http" if network == "h2" else network}
     if network == "grpc":
         if params.pop("mode", "gun") not in ("", "gun"):
-            _error()
+            _error("invalid transport options")
         service = params.pop("serviceName", "")
         if service:
             transport["service_name"] = service
@@ -204,7 +217,7 @@ def _transport(params, network, label, outbound):
         path = params.pop("path", "")
         if path:
             if not path.startswith("/"):
-                _error()
+                _error("invalid transport options")
             transport["path"] = path
         host = params.pop("host", "")
         if host:
@@ -215,7 +228,7 @@ def _transport(params, network, label, outbound):
             else:
                 transport["host"] = host.split(",")
                 if not all(transport["host"]):
-                    _error()
+                    _error("invalid transport options")
     return transport
 
 
@@ -307,7 +320,7 @@ def _vmess(line):
             params["serviceName" if key == "path" and network == "grpc" else key] = _text(obj[key])
     transport = _transport(params, network, label, outbound)
     if params:
-        _error()
+        _error("unrecognized parameters")
     if transport:
         outbound["transport"] = transport
     return label, outbound
@@ -347,6 +360,8 @@ def _shadowsocks(line):
     outbound = {"type": "shadowsocks", **_uri_endpoint(endpoint),
                 "method": method, "password": _text(password)}
     if method.startswith("2022-"):
+        if method == "2022-blake3-chacha20-poly1305" and ":" in password:
+            _error("invalid Shadowsocks key")
         size = 16 if method == "2022-blake3-aes-128-gcm" else 32
         try:
             if any(len(base64.b64decode(key, validate=True)) != size for key in password.split(":")):
@@ -361,8 +376,8 @@ def _shadowsocks(line):
             canonical = plugin_options(name, raw)
         except UnsupportedPlugin as exc:
             raise UnsupportedEntry(str(exc), label, outbound) from None
-        except ValueError as exc:
-            raise ConversionError(str(exc)) from None  # fixed contract reasons only
+        except PluginOptionError as exc:
+            raise ConversionError(str(exc)) from None
         outbound.update(plugin=name, plugin_opts=canonical, network="tcp")
     return label, outbound
 

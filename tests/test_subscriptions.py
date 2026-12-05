@@ -195,7 +195,18 @@ class SubscriptionIntegrationTests(unittest.TestCase):
             self.assertIn("unsupported=2",result[1])
             self.assertIn("shadowsocks: unsupported plugin (1)",result[1])
             before=self.store.load("provider")["profiles"]
-            digest=cli.profile_digest(cli.profiles()["provider/plugin"][1])
+            source=cli.profiles()["provider/plugin"][1]
+            digest=cli.profile_digest(source)
+            with mock.patch.object(cli,"resolve_ipv4",return_value="192.0.2.1"):
+                config,ip,port,network,_=cli.read_proxy(source,self.root)
+            self.assertEqual(network,"tcp")
+            self.assertEqual(contract.validate_standalone_config(json.loads(config.read_text()),ip,port,network)["outbounds"][0]["network"],"tcp")
+            for index in (0,1):
+                target=self.root/f"plugin-{index}.json"
+                peer=cli.compile_composite_proxy(source,target,lambda _:"192.0.2.1")
+                self.assertEqual(peer["network"],"tcp")
+                self.assertEqual(json.loads(target.read_text())["outbounds"][0]["plugin_opts"],
+                                 json.loads(config.read_text())["outbounds"][0]["plugin_opts"])
             self.fetch.return_value=encode(raw.replace(ss("plugin",good),ss("plugin",equivalent))+ss("newskip",unsupported))
             result=self.invoke("update","provider")
             self.assertEqual(result[0],0,result)
