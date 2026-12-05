@@ -44,3 +44,12 @@ See [C02](roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md), [SUBSCRIPTIONS](SUBSCRI
 | D21 | В рамках update резервировать все предыдущие slugs; атомарно валидировать документ перед discovery merge | Нет исторического registry; unknown schemes/invalid states не превращаются в silent deletion; genuine manual conflict остаётся ошибкой. |
 | D22 | Safe native options по общему контракту; TUN readiness до optional probe; fixed safe diagnostic reasons | Не возвращать произвольный passthrough или сырые логи; root-only snapshot остаётся с известным SIGKILL lifetime. |
 | D23 | Native schema validation bounded batches (64 / 512 KiB) после individual structural checks | При 1000 профилей измерен 60s timeout per-profile check. Upstream check вызывает box.New, который конструирует все outbounds; проверка invalid non-final outbound подтверждает отказ. Runtime по-прежнему проверяет точный single-outbound config; нет cache/worker pool, discovery не оптимизируется без измеренной необходимости. |
+
+## C02R.2 — final review remediation
+
+| ID | Решение | Основание / компромисс |
+|---|---|---|
+| D24 | Separate v1 structural validation from public-name policy; short auth values only whole-name match; known long values substring; bounded URL token candidates | Ordinary URL path/query values are not automatically secrets. No migration/version bump/rename; sensitive legacy document omitted from catalog but explicit update/remove possible. No universal detection claim. |
+| D25 | Existing process ownership propagates backend failure; terminal DROP before controlled teardown; no forced app termination | No new watchdog; manager uses guardian PID/start ticks and ready marker, checks before greeting; isolated status observes same identity. Upstream vopono 1.0.1 preserves namespace with unaccounted processes. Native crash/fail-closed proof still pending. |
+| D26 | Standalone waits native Box.Start INFO event plus TUN and liveness | Upstream box.go logs only after all startup stages; private scanner discards native output, no fixed extra delay/remote probe. Composite startup uses available outer deadline. |
+| D27 | Unified package minimum sing-box 1.14.4 with exact backport, >=1.14.5 native | Older schemas unverified; consciously apply to entire package rather than multiple dependency selections. Exact reverse dry-run handles an already-backported 1.14.4, no new options or lock updates. |
