@@ -47,22 +47,32 @@ def slugify(value):
 
 
 def secret_patterns(outbounds, url=None):
-    """Known auth values and conservative URL token candidates, not a secret detector."""
+    """Known auth values, not a classifier of arbitrary URL components.
+
+    Short auth values are matched only against the whole name. For URL values
+    consider explicit auth query keys and an opaque-looking terminal path
+    component; ordinary routing/format components are not credentials.
+    """
     values = {outbound[k] for outbound in outbounds for k in ("uuid", "password")
               if isinstance(outbound.get(k), str) and outbound[k]}
     if url:
         parts = urlsplit(url)
-        values.update(unquote(segment) for segment in parts.path.split("/") if segment)
-        values.update(value for _, value in parse_qsl(parts.query, keep_blank_values=False))
-    raw = {value.casefold() for value in values if value}
-    normalized = {slugify(value) for value in values if slugify(value)}
-    # Length ordering avoids constructing a potentially huge regex from remote
-    # credentials and lets short names skip longer candidates immediately.
-    return sorted(raw, key=len), sorted(normalized, key=len)
+        values.update(value for key, value in parse_qsl(parts.query, keep_blank_values=False)
+                      if key.casefold() in {"token", "access_token", "auth", "key", "api_key", "password"})
+        tail = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1])
+        if len(tail) >= 12 and re.search(r"[^a-zA-Z]", tail):
+            values.add(tail)
+        values.add(url)
+    def rules(items):
+        return ({x for x in items if x}, sorted({x for x in items if len(x) >= 8}, key=len))
+    return rules({value.casefold() for value in values}), rules({slugify(value) for value in values})
 
 
 def assert_public(value, patterns):
-    def contains(text, candidates):
+    def contains(text, rules):
+        exact, candidates = rules
+        if text in exact:
+            return True
         for candidate in candidates:
             if len(candidate) > len(text):
                 return False
@@ -73,6 +83,15 @@ def assert_public(value, patterns):
     raw, normalized = patterns
     if contains(value.casefold(), raw) or contains(slugify(value), normalized):
         raise StateError("Node name contains known authentication or URL material")
+
+
+def validate_public_names(document):
+    """Public catalog policy is separate from structural state validation."""
+    patterns = secret_patterns((entry["outbound"] for entry in document["profiles"].values()), document["url"])
+    for name, entry in document["profiles"].items():
+        identity = entry["identity"]
+        assert_public(identity[0] if len(identity) == 2 else identity[1], patterns)
+        assert_public(name, patterns)
 
 
 def _pairs(pairs):
@@ -146,17 +165,12 @@ def _validate(document):
         if identity in identities:
             raise StateError("Duplicate stored proxy identity")
         identities.add(identity)
-    patterns = secret_patterns((entry['outbound'] for entry in document['profiles'].values()), document['url'])
-    for name, entry in document['profiles'].items():
-        identity = entry['identity']
-        kind = entry['outbound']['type']
-        if len(identity) == 2 and identity[1] == kind:
-            assert_public(identity[0], patterns)
-        elif identity == [kind, entry['outbound']['server'], str(entry['outbound']['server_port'])]:
-            assert_public(identity[1], patterns)
-        else:
-            raise StateError('Invalid stored proxy identity')
-        assert_public(name, patterns)
+    for entry in document["profiles"].values():
+        identity = entry["identity"]
+        kind = entry["outbound"]["type"]
+        if not (len(identity) == 2 and identity[1] == kind
+                or identity == [kind, entry["outbound"]["server"], str(entry["outbound"]["server_port"])]):
+            raise StateError("Invalid stored proxy identity")
 
 
 def _decode(raw):
