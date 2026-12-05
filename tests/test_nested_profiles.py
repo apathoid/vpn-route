@@ -121,6 +121,7 @@ class NestedProfileTests(unittest.TestCase):
 
     def test_run_passes_full_profile_to_shared_manager(self):
         class FakeConn:
+            def recv(self, *args): raise BlockingIOError
             def close(self): pass
         with mock.patch.object(cli, "ensure_manager", return_value=(FakeConn(), {"namespace": "vo_test"})) as manager, \
              mock.patch.object(cli, "run_user_application", return_value=0) as application:
