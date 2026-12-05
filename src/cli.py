@@ -393,7 +393,9 @@ def read_proxy(src, directory):
             fail("Proxy runtime configuration too large")
         file.write_bytes(data)
         file.chmod(0o600)
-    except (ValueError, TypeError, KeyError, OSError, AttributeError, RecursionError):
+    except (ValueError, TypeError, KeyError, OSError, AttributeError, RecursionError) as exc:
+        if str(exc) == "proxy endpoint resolution failed":
+            fail("proxy endpoint resolution failed")
         fail("Invalid or unsupported proxy profile")
     try:
         subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"], "check", "-c", str(file)],
@@ -423,12 +425,22 @@ SAFE_STARTUP_REASONS = (
     "unsafe composite proxy endpoint mismatch",
     "tunnel validation failed; application was NOT launched.",
     "Namespace guardian did not become ready",
+    "Namespace guardian exited unexpectedly",
+    "privileged helper exited unexpectedly",
+    "AmneziaWG process exited unexpectedly",
+    "amneziawg-go exited unexpectedly",
+    "sing-box process exited unexpectedly",
+    "DNS forwarder exited unexpectedly",
+    "DoH forwarder exited unexpectedly",
+    "proxy endpoint resolution failed",
+    "unsafe composite proxy TUN configuration",
 )
 
 
 def safe_startup_reason(paths, *, offset=0):
     allowed = {"vpn-route: " + reason: reason for reason in SAFE_STARTUP_REASONS}
     allowed.update({reason: reason for reason in SAFE_STARTUP_REASONS})
+    allowed.update({"vpn-route composite: " + reason: reason for reason in SAFE_STARTUP_REASONS})
     allowed.update({"vpn-route: Namespace guardian did not become ready: " + reason: reason
                     for reason in SAFE_STARTUP_REASONS})
     for path in paths:
@@ -505,6 +517,18 @@ def process_identity(pid):
         return None
 
 
+def session_alive(metadata):
+    """Observe the existing guardian, never create a second supervisor."""
+    pid = metadata.get("guardian_pid")
+    if pid is None:
+        return True  # legacy isolated status records / rootless fixtures
+    return (type(pid) is int and pid > 0
+            and process_identity(pid) is not None
+            and process_identity(pid) == metadata.get("guardian_start_ticks")
+            and isinstance(metadata.get("guardian_ready"), str)
+            and Path(metadata["guardian_ready"]).is_file())
+
+
 def namespace_exists(namespace):
     """Confirm the named namespace is still present, without sudo."""
     return (isinstance(namespace, str)
@@ -572,6 +596,7 @@ def isolated_status():
                      and type(data.get("port")) is int
                      and isinstance(data.get("ip"), str)
                      and process_identity(pid) == data.get("start_ticks")
+                     and session_alive(data)
                      and namespace_exists(namespace))
             if valid:
                 active.append(data)
@@ -797,7 +822,7 @@ def tunnel_session(name, kind, src, owner_pid):
                         if exc.errno != errno.ENXIO:
                             raise
                 time.sleep(0.1)
-            if stop_fd is None:
+            if stop_fd is None or guardian.poll() is not None or not ready_file.is_file():
                 if kind in ("proxy", "composite"):
                     reason = safe_startup_reason([work / "privileged.log", vopono_log])
                     fail("Namespace guardian did not become ready" + (": " + reason if reason else ""))
@@ -811,7 +836,10 @@ def tunnel_session(name, kind, src, owner_pid):
                 print(f"vpn-route: namespace/firewall/startup {time.monotonic()-started_at:.3f}s", file=sys.stderr)
             yield {"namespace": actual_namespace, "profile": name, "kind": kind,
                    "protocol": protocol, "ip": ip, "port": port, "network": network,
-                   "endpoint_summary": endpoint_label}
+                   "endpoint_summary": endpoint_label,
+                   "guardian_pid": guardian.pid,
+                   "guardian_start_ticks": process_identity(guardian.pid),
+                   "guardian_ready": str(ready_file)}
         finally:
             if stop_fd is not None:
                 try:
@@ -924,7 +952,9 @@ def manager_main(name, expected_digest):
         fail("Profile changed during tunnel startup")
     socket_path, _, _ = session_paths(name)
     with tunnel_session(name, kind, src, os.getpid()) as metadata:
-        metadata = {"ok": True, **metadata, "digest": expected_digest}
+        # Guardian identity remains internal, not part of the greeting.
+        session = metadata
+        metadata = {"ok": True, **{k: v for k, v in session.items() if not k.startswith("guardian_")}, "digest": expected_digest}
         greeting = (json.dumps(metadata) + "\n").encode()
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.setblocking(False)
@@ -974,6 +1004,9 @@ def manager_main(name, expected_digest):
                     disconnect(conn)
                     return False
                 pending.pop(conn)
+                if not session_alive(session):
+                    disconnect(conn)
+                    fail("Namespace guardian exited unexpectedly")
                 try:
                     conn.sendall(greeting)
                 except OSError:
@@ -1015,6 +1048,8 @@ def manager_main(name, expected_digest):
             if not 0 <= idle_seconds <= 86400:
                 fail("VPN_ROUTE_SHARED_IDLE_SECONDS must be between 0 and 86400")
             while True:
+                if not session_alive(session):
+                    fail("Namespace guardian exited unexpectedly")
                 now = time.monotonic()
                 for conn, (_data, accepted_at) in list(pending.items()):
                     if now - accepted_at >= handshake_seconds:
@@ -1031,6 +1066,8 @@ def manager_main(name, expected_digest):
                 events = selector.select(timeout=timeout)
                 stop = False
                 for key, _mask in events:
+                    if not session_alive(session):
+                        fail("Namespace guardian exited unexpectedly")
                     if key.fileobj is server:
                         try:
                             conn, _ = server.accept()
@@ -1109,7 +1146,10 @@ def run(argv):
             conn.close()
     with tunnel_session(name, kind, src, os.getpid()) as session:
         with isolated_registration(session):
-            return run_user_application(session["namespace"], app)
+            result = run_user_application(session["namespace"], app)
+            if not session_alive(session):
+                print("vpn-route: Namespace guardian exited unexpectedly", file=sys.stderr)
+            return result
 
 
 # Distinguish remote endpoint reachability (host-side ICMP) from actual
