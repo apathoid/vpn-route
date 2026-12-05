@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -54,6 +56,36 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(m.run(['--isolated', 'xeovo', 'de', '--', 'zsh']), 42)
         self.assertEqual(len(seen), 1)
         self.assertFalse(list(m.isolated_registry_dir().glob('*.json')))
+
+    def test_isolated_guardian_failure_invalidates_status_without_killing_app(self):
+        marker = self.root/"session-ready"
+        marker.touch()
+        guardian = subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"])
+        metadata = dict(self.metadata,guardian_pid=guardian.pid,
+                        guardian_start_ticks=m.process_identity(guardian.pid),
+                        guardian_ready=str(marker))
+        @contextlib.contextmanager
+        def tunnel(*args):
+            yield metadata
+        def app(namespace,argv):
+            with mock.patch.object(m,"namespace_exists",return_value=True):
+                self.assertEqual(len(m.isolated_status()),1)
+                guardian.terminate()
+                guardian.wait(timeout=3)
+                self.assertEqual(m.isolated_status(),[])
+            # Preserve the application's normal exit semantics.
+            return 42
+        try:
+            with mock.patch.object(m,"tunnel_session",tunnel), \
+                 mock.patch.object(m,"run_user_application",side_effect=app), \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(m.run(["--isolated","xeovo/de","--","zsh"]),42)
+            self.assertIn("guardian exited unexpectedly",err.getvalue())
+            self.assertFalse(list(m.isolated_registry_dir().glob("*.json")))
+        finally:
+            if guardian.poll() is None:
+                guardian.kill()
+                guardian.wait()
 
     def test_status_shows_shared_and_multiple_isolated_sessions(self):
         additional = dict(self.metadata, namespace='vo_vr112233-u1000',
