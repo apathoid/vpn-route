@@ -108,7 +108,9 @@ def _json(raw):
     try:
         return json.loads(_decode_utf8(raw), object_pairs_hook=_pairs,
                           parse_constant=lambda _value: _error("invalid JSON constant"))
-    except (json.JSONDecodeError, RecursionError):
+    except ConversionError:
+        raise
+    except (ValueError, RecursionError):
         _error("invalid VMess JSON encoding")
 
 

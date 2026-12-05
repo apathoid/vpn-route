@@ -290,7 +290,10 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertEqual(digest,cli.profile_digest(after["provider/one"][1]))
         self.assertEqual(composite_digest,cli.profile_digest(cli.capture_profile("composite",route,after)))
         # Admission accepts the previous manager digest (no false snapshot rejection).
-        with mock.patch.object(cli,"tunnel_session",side_effect=RuntimeError("admission fixture")) as tunnel:
+        runtime=self.root/"runtime"
+        runtime.mkdir(mode=0o700)
+        with mock.patch.dict(os.environ,XDG_RUNTIME_DIR=str(runtime)), \
+             mock.patch.object(cli,"tunnel_session",side_effect=RuntimeError("admission fixture")) as tunnel:
             with self.assertRaisesRegex(RuntimeError,"admission fixture"):
                 cli.manager_main("provider/one",digest)
             tunnel.assert_called_once()
