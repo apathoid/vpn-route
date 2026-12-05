@@ -53,3 +53,12 @@ See [C02](roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md), [SUBSCRIPTIONS](SUBSCRI
 | D25 | Existing process ownership propagates backend failure; terminal DROP before controlled teardown; no forced app termination | No new watchdog; manager uses guardian PID/start ticks and ready marker, checks before greeting; isolated status observes same identity. Upstream vopono 1.0.1 preserves namespace with unaccounted processes. Native crash/fail-closed proof still pending. |
 | D26 | Standalone waits native Box.Start INFO event plus TUN and liveness | Upstream box.go logs only after all startup stages; private scanner discards native output, no fixed extra delay/remote probe. Composite startup uses available outer deadline. |
 | D27 | Unified package minimum sing-box 1.14.4 with exact backport, >=1.14.5 native | Older schemas unverified; consciously apply to entire package rather than multiple dependency selections. Exact reverse dry-run handles an already-backported 1.14.4, no new options or lock updates. |
+
+## C02R.3 — runtime lifecycle
+
+| ID | Решение | Основание / компромисс |
+|---|---|---|
+| D28 | Revoke existing helper-ready; check both markers; privileged terminal DROP comment | No new registry/event protocol, no atomic admission claim. Marker operation after privilege drop; root entry uses guard, not caller marker. |
+| D29 | Remove scoped forwarding before waits; explicit nonzero on DROP + WAN-down failure | Preserve original guard; best-effort cleanup continues after individual failures, no universal firewall recovery. Native proof pending. |
+| D30 | Composite Box.Start private bounded stream reader per native process | No generic supervisor/logging framework. Sealed check/run config, same readiness predicate, no network probe. |
+| D31 | Startup child ownership until valid greeting; cancel under existing lock; observed guardian teardown awaited | PID-checked handoff and owned socket identity. Slow native cleanup may delay return; avoid killing a helper during protective cleanup. No forced application restart/kill. Shared diagnostics inspect only original attachment after app exits. |
