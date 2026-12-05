@@ -1,4 +1,41 @@
-# STATUS — C02R review remediation / historical evidence
+# STATUS — C02R.2 final review remediation / historical evidence
+
+## C02R.2 — final review remediation (2026-12-05)
+
+Baseline: `b92367489f84e723243180143ba4ce45f342d3fe`, branch `feature/proxy-subscriptions`. No architecture expansion, lock change, new sudo authority or privileged network testing.
+
+| Scope | Implementation / evidence |
+|---|---|
+| R11 | FIXED: bounded name matching, short values exact-only, ordinary URL path/query values not blanket secrets; positive/negative fixtures. |
+| R12 | FIXED: separate structural v1 validation from publication/discovery policy. Original C02 converter/names/encoder fixture byte equality, retained names/digest/composite references, explicit update/remove recovery. No migration or silent rename. |
+| R13 | FIXED in reviewed source/rootless scenarios: helper nonzero on unexpected backend exit; guardian withdraws readiness; manager rejects greeting and releases socket; isolated status observes guardian identity. Foreground applications not forcibly terminated. Terminal DROP before controlled teardown, WAN-down fallback, guard retained. Native fail-closed and SIGKILL paths UNVERIFIED. |
+| R14 | FIXED in source/rootless/native event fixture: upstream Box.Start completion event + live TUN + live process; private anchored scanner discards native output. Composite local budget within existing CLI deadline, optional probe only after readiness. Real TUN initialization/redirect UNVERIFIED. |
+| R15 | FIXED: actual composite entrypoint/helper/guardian/CLI diagnostic fixture, exact allowed prefixes, no sentinel disclosure, endpoint resolution preserved. |
+| R16 | VERIFIED for locked package and alternate evaluation: unified sing-box minimum 1.14.4 with exact upstream patch, >=1.14.5 native. Reverse dry-run handles exact already-applied patch; actual alternative prepatched package build not performed. |
+| R17 | VERIFIED rootless and native schema: 216 tests, inline TLS certificate/pin/client cert/key scalar/list, path rejection, standalone/composite QUIC UDP guard/forwarding generation, actual native startup event on rootless direct config. Real QUIC/TLS connectivity UNVERIFIED. |
+
+### Evidence
+
+- [CI 47500783589](https://github.com/apathoid/vpn-route/actions/runs/47500783589), commit `f127ffa7abcafbab8037f7dae99c21f955e2b7f8`: regression and Nix jobs SUCCESS, 216/216 tests in both, original C02 fixture reproduced byte-for-byte, locked flake checks, package build, installed help/completion smoke, module evaluation, native schema and rootless native Box.Start event PASS. Both upstream TLS files patched; sing-box 1.14.4 with uTLS/QUIC. Alternate nixpkgs input evaluation selected 1.14.7 and module derivation PASS; no alternate build/switch. Lock diff PASS. One-off fixture provenance, benchmark and alternate input steps removed from regular CI after evidence capture.
+- Upstream readiness: sing-box v1.14.4 `box.go` Box.Start logs completion only after s.start succeeds (all stages); TUN initialization separately creates interface and auto-redirect. Upstream vopono 1.0.1 `ManagedNamespaceGuard::perform_teardown` retains namespace with unaccounted processes. These source facts do not replace native failure/egress testing.
+- Local environment lacked Nix/direct git connectivity. CI is the source of execution evidence. No real subscription, VM, credentials, privileged network changes or native activation.
+
+### R17 measurement
+
+Synthetic diverse UUIDs and longer labels, seconds, same CI run above; not controlled comparison to prior runners.
+
+| Profiles | Conversion | Identity | Native validation / processes | Publication | Discovery | Completion |
+|---:|---:|---:|---|---:|---:|---:|
+| 20 | 0.0008 | 0.0003 | 0.0330 / 1 | 0.0040 | 0.0019 | 0.0015 |
+| 100 | 0.0031 | 0.0021 | 0.1320 / 2 | 0.0065 | 0.0054 | 0.0054 |
+| 500 | 0.0136 | 0.0434 | 0.4393 / 8 | 0.0215 | 0.0590 | 0.0597 |
+| 1000 | 0.0241 | 0.1569 | 0.8173 / 16 | 0.0482 | 0.1906 | 0.1993 |
+
+Multi 5×200: discovery 0.0707s, completion 0.0709s. Identity/discovery cost increased versus earlier shorter-label fixtures; no new cache or performance threshold. All batches PASS.
+
+### Acceptance after C02R.2
+
+A01–A08 PASS rootless/Nix; A09–A12 UNVERIFIED native; A13 PARTIAL; A14 UNVERIFIED; A15–A17 PASS fixtures; A18 PASS native schema; A19–A24 PASS fixtures; A25–A26 PASS reviewed rootless lifecycle/snapshot/role scenarios, native pending; A27 PARTIAL (native security/failure paths pending); A28–A29 PASS at tested checkpoint; A30 UNVERIFIED. No production readiness assertion. Native acceptance requires agreed NixOS environment and private credentials. Remaining limits: credential matching heuristic (not universal), hard SIGKILL cannot run cleanup, potential retained namespace/root-only resources, real post-failure egress and TUN initialization unverified, old nixpkgs package minimum applies to whole application, alternate prepatched build untested.
 
 ## C02R — review remediation (2026-12-04)
 
