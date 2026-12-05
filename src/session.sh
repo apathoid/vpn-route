@@ -43,11 +43,13 @@ trap 'exit 143' TERM
 helper_pid=$!
 ready=false
 # First wait for the local backend and guard, independent of the optional probe.
-# Composite starts two backends sequentially (up to 10s each), then up to
-# two 5s DoH listeners per role. The CLI has a 105s outer deadline.
-local_attempts=30
-[[ "$kind" == composite ]] && local_attempts=75
-for ((attempt=0; attempt<local_attempts; attempt++)); do
+# Composite starts two backends and potentially multiple DoH listeners
+# sequentially. Budget local work within the existing 105s CLI deadline,
+# rather than imposing the standalone 18s cap on composite.
+startup_deadline=$((SECONDS + 95))
+local_deadline=$((SECONDS + 18))
+[[ "$kind" == composite ]] && local_deadline=$((SECONDS + 90))
+while (( SECONDS < local_deadline )); do
   if ! kill -0 "$helper_pid" 2>/dev/null; then break; fi
   if [[ -f "$runtime_dir/helper-ready" ]]; then
     ready=true
@@ -57,8 +59,9 @@ for ((attempt=0; attempt<local_attempts; attempt++)); do
 done
 if [[ "$ready" == true && -n "$probe" ]]; then
   ready=false
-  # Composite can use 45s locally; cap the optional probe phase at 50s.
+  # The probe uses at most 50s and never exceeds the remaining startup budget.
   probe_deadline=$((SECONDS + 50))
+  if (( probe_deadline > startup_deadline )); then probe_deadline=$startup_deadline; fi
   for ((attempt=0; attempt<10 && SECONDS+7<=probe_deadline; attempt++)); do
     if ! kill -0 "$helper_pid" 2>/dev/null; then break; fi
     if curl --noproxy '*' -4 --fail --silent \
