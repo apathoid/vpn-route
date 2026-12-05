@@ -41,3 +41,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Propagate backend/helper/guardian failure, reject new shared attachments to failed runtime and invalidate isolated status without killing user applications; retain guard and close egress before controlled teardown.
 - Require native Box.Start completion before standalone proxy readiness, align composite startup/probe budgets, preserve safe composite and endpoint diagnostic causes.
 - Define unified sing-box minimum and idempotent exact upstream backport; add targeted rootless and native schema fixtures, including inline TLS and QUIC UDP guard generation. Native VPN acceptance remains UNVERIFIED.
+
+## Unreleased — C02R.3 runtime lifecycle
+
+- Revoke helper readiness before waiting for backend teardown; shared/isolated status no longer treats a revoked runtime as ready, and privileged entry refuses terminal DROP.
+- Report unconfirmed egress closure if both guard insertion and WAN-down fail; continue scoped cleanup without removing original guard.
+- Require native Box.Start completion for each composite proxy, in addition to expected TUN and liveness.
+- Cancel only the manager created by an unsuccessful startup under the existing lock, wait for guardian cleanup, preserve application TTY and exit code; report shared disconnect after foreground exit.
