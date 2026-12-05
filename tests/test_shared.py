@@ -4,6 +4,7 @@ import importlib.util
 import os
 import io
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -176,6 +177,30 @@ class SharedTests(unittest.TestCase):
              self.assertRaisesRegex(ValueError,"failed to start"):
             m.ensure_manager("wrk","wireguard",source)
         self.assertTrue(began.exists())
+        self.assertTrue(cleaned.exists())
+        self.assertFalse(path.exists())
+
+        # Exercise actual Ctrl+C during startup, not just a synthetic exception.
+        began.unlink()
+        cleaned.unlink()
+        done = threading.Event()
+        def interrupt():
+            deadline = time.monotonic() + 3
+            while not done.is_set() and time.monotonic() < deadline:
+                if began.exists():
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return
+                done.wait(.02)
+        sender = threading.Thread(target=interrupt, daemon=True)
+        sender.start()
+        try:
+            with mock.patch.object(m,"__file__",str(driver)), \
+                 mock.patch.object(m,"SHARED_STARTUP_SECONDS",4), \
+                 self.assertRaisesRegex(ValueError,"startup cancelled"):
+                m.ensure_manager("wrk","wireguard",source)
+        finally:
+            done.set()
+            sender.join(3)
         self.assertTrue(cleaned.exists())
         self.assertFalse(path.exists())
         # A subsequent independently started manager can serve the same key.
