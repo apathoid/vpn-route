@@ -165,6 +165,72 @@ Endpoint = work.example:51820
         with self.assertRaisesRegex(RuntimeError,'sing-box process exited'):
             priv.assert_backends_alive([dead],[])
 
+    def test_quic_udp_guard_and_host_forwarding(self):
+        contract = load("quic_contract","proxy_composite_contract.py")
+        source = {"type":"vmess","server":"personal.example","server_port":443,
+                  "uuid":"11111111-1111-4111-8111-111111111111","security":"auto",
+                  "tls":{"enabled":True},"transport":{"type":"quic"}}
+        (self.root/"proxy"/"personal.json").write_text(json.dumps(source))
+        _, plan = self.compile()
+        peer = plan["connections"]["personal"]
+        self.assertEqual(peer["network"],"udp")
+        compiled = json.loads(Path(peer["config"]).read_text())
+        priv.validate_proxy_runtime_config(compiled,peer,"vrpx1")
+        with self.assertRaises(RuntimeError):
+            priv.validate_proxy_runtime_config(compiled,dict(peer,network="tcp"),"vrpx1")
+        script = priv.guard_script({"personal":"vrpx1","work":"vrwg0"},plan["connections"],
+                                   "veth0","work",["10.20.0.0/16"],{})
+        self.assertIn('oifname "veth0" ip daddr 198.51.100.1 udp dport 443 accept',script)
+        self.assertNotIn("198.51.100.1 tcp dport 443",script)
+        rules = priv.host_forward_rules(plan["connections"],"veth-host","vpn-route:fixture")
+        proxy_rules = [rule for rule in rules if "198.51.100.1" in rule]
+        self.assertEqual(len(proxy_rules),2)
+        self.assertTrue(all("udp" in rule and "tcp" not in rule for rule in proxy_rules))
+        self.assertTrue(all("vpn-route:fixture" in " ".join(rule) for rule in proxy_rules))
+
+    def test_real_composite_error_entrypoint_reaches_guardian_and_cli(self):
+        runtime = self.root/"runtime"
+        runtime.mkdir(mode=0o700)
+        helper = self.root/"fake-helper"
+        # Run the real composite adapter and error entrypoint, mock only the
+        # native schema process. No sudo/netns/firewall actions.
+        helper.write_text("#!"+sys.executable+"\n"+'''
+import importlib.util, json, sys, subprocess
+from pathlib import Path
+from unittest import mock
+spec = importlib.util.spec_from_file_location("priv", '''+repr(str(ROOT/"composite_privileged.py"))+''')
+priv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(priv)
+def main():
+    plan = json.loads(Path(sys.argv[2]).read_text())
+    peer = plan["connections"]["personal"]
+    captured = json.loads(Path(peer["config"]).read_text())
+    with mock.patch.object(priv.subprocess,"run",return_value=subprocess.CompletedProcess([],1,"","native-secret-sentinel")):
+        priv.start_proxy(peer,"vrpx1","veth0","/ip","/sing-box",[],[],captured=captured)
+priv.main = main
+sys.exit(priv.entrypoint())
+''')
+        helper.chmod(0o700)
+        sudo = self.root/"fake-sudo"
+        sudo.write_text("#!"+shutil.which("bash")+"\nshift\nexec \"$@\"\n")
+        sudo.chmod(0o700)
+        guardian = self.root/"guardian"
+        guardian.write_text("#!"+shutil.which("bash")+"\n"+
+                            (ROOT/"session.sh").read_text().replace("/run/wrappers/bin/sudo",str(sudo)))
+        guardian.chmod(0o700)
+        vopono = self.root/"fake-vopono"
+        vopono.write_text("#!"+sys.executable+"\nimport os,shlex,sys\nargs=shlex.split(sys.argv[-1])\nos.execv(args[0],args)\n")
+        vopono.chmod(0o700)
+        with mock.patch.dict(os.environ,{"XDG_RUNTIME_DIR":str(runtime),
+                "VPN_ROUTE_SESSION_BIN":str(guardian),"VPN_ROUTE_VOPONO_BIN":str(vopono),
+                "VPN_ROUTE_PRIVILEGED_BIN":str(helper),"VPN_ROUTE_PROBE_URL":""}), \
+             mock.patch.object(cli,"resolve_ipv4",side_effect=self.resolver):
+            with self.assertRaisesRegex(ValueError,"sing-box rejected composite TUN config") as caught:
+                with cli.tunnel_session("combo","composite",self.policy_file,os.getpid()):
+                    self.fail("failed backend must not publish readiness")
+            self.assertNotIn("native-secret-sentinel",str(caught.exception))
+
+
 class RuntimeProxyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
@@ -278,71 +344,6 @@ class RuntimeProxyTests(unittest.TestCase):
         self.assertIn('ip daddr 198.51.100.31 tcp dport 443 accept',script)
         self.assertNotIn('ip daddr 198.51.100.31 udp dport 443',script)
         self.assertIn('ip daddr 203.0.113.1 udp dport 51820 accept',script)
-
-    def test_quic_udp_guard_and_host_forwarding(self):
-        contract = load("quic_contract","proxy_composite_contract.py")
-        source = {"type":"vmess","server":"personal.example","server_port":443,
-                  "uuid":"11111111-1111-4111-8111-111111111111","security":"auto",
-                  "tls":{"enabled":True},"transport":{"type":"quic"}}
-        (self.root/"proxy"/"personal.json").write_text(json.dumps(source))
-        _, plan = self.compile()
-        peer = plan["connections"]["personal"]
-        self.assertEqual(peer["network"],"udp")
-        compiled = json.loads(Path(peer["config"]).read_text())
-        priv.validate_proxy_runtime_config(compiled,peer,"vrpx1")
-        with self.assertRaises(RuntimeError):
-            priv.validate_proxy_runtime_config(compiled,dict(peer,network="tcp"),"vrpx1")
-        script = priv.guard_script({"personal":"vrpx1","work":"vrwg0"},plan["connections"],
-                                   "veth0","work",["10.20.0.0/16"],{})
-        self.assertIn('oifname "veth0" ip daddr 198.51.100.1 udp dport 443 accept',script)
-        self.assertNotIn("198.51.100.1 tcp dport 443",script)
-        rules = priv.host_forward_rules(plan["connections"],"veth-host","vpn-route:fixture")
-        proxy_rules = [rule for rule in rules if "198.51.100.1" in rule]
-        self.assertEqual(len(proxy_rules),2)
-        self.assertTrue(all("udp" in rule and "tcp" not in rule for rule in proxy_rules))
-        self.assertTrue(all("vpn-route:fixture" in " ".join(rule) for rule in proxy_rules))
-
-    def test_real_composite_error_entrypoint_reaches_guardian_and_cli(self):
-        runtime = self.root/"runtime"
-        runtime.mkdir(mode=0o700)
-        helper = self.root/"fake-helper"
-        # Run the real composite adapter and error entrypoint, mock only the
-        # native schema process. No sudo/netns/firewall actions.
-        helper.write_text("#!"+sys.executable+"\n"+'''
-import importlib.util, json, sys, subprocess
-from pathlib import Path
-from unittest import mock
-spec = importlib.util.spec_from_file_location("priv", '''+repr(str(ROOT/"composite_privileged.py"))+''')
-priv = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(priv)
-def main():
-    plan = json.loads(Path(sys.argv[2]).read_text())
-    peer = plan["connections"]["personal"]
-    captured = json.loads(Path(peer["config"]).read_text())
-    with mock.patch.object(priv.subprocess,"run",return_value=subprocess.CompletedProcess([],1,"","native-secret-sentinel")):
-        priv.start_proxy(peer,"vrpx1","veth0","/ip","/sing-box",[],[],captured=captured)
-priv.main = main
-sys.exit(priv.entrypoint())
-''')
-        helper.chmod(0o700)
-        sudo = self.root/"fake-sudo"
-        sudo.write_text("#!"+shutil.which("bash")+"\nshift\nexec \"$@\"\n")
-        sudo.chmod(0o700)
-        guardian = self.root/"guardian"
-        guardian.write_text("#!"+shutil.which("bash")+"\n"+
-                            (ROOT/"session.sh").read_text().replace("/run/wrappers/bin/sudo",str(sudo)))
-        guardian.chmod(0o700)
-        vopono = self.root/"fake-vopono"
-        vopono.write_text("#!"+sys.executable+"\nimport os,shlex,sys\nargs=shlex.split(sys.argv[-1])\nos.execv(args[0],args)\n")
-        vopono.chmod(0o700)
-        with mock.patch.dict(os.environ,{"XDG_RUNTIME_DIR":str(runtime),
-                "VPN_ROUTE_SESSION_BIN":str(guardian),"VPN_ROUTE_VOPONO_BIN":str(vopono),
-                "VPN_ROUTE_PRIVILEGED_BIN":str(helper),"VPN_ROUTE_PROBE_URL":""}), \
-             mock.patch.object(cli,"resolve_ipv4",side_effect=self.resolver):
-            with self.assertRaisesRegex(ValueError,"sing-box rejected composite TUN config") as caught:
-                with cli.tunnel_session("combo","composite",self.policy_file,os.getpid()):
-                    self.fail("failed backend must not publish readiness")
-            self.assertNotIn("native-secret-sentinel",str(caught.exception))
 
     def test_manifest_checks_proxy_kind_and_backend_binding(self):
         second = self.root/'wg-1.conf'; second.write_text('test')
