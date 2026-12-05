@@ -453,6 +453,41 @@ while True: time.sleep(.02)
             'veth0','work',['10.20.0.0/16'],{})
         self.assertNotIn('ct status dnat',script)
 
+    def test_native_plugin_privileged_contract(self):
+        contract = load("plugin_contract", "proxy_composite_contract.py")
+        source = {"type":"shadowsocks","server":"edge.example","server_port":443,
+                  "method":"aes-256-gcm","password":"synthetic","plugin":"v2ray-plugin",
+                  "plugin_opts":"tls;host=ws.example;path=/ws;mux=0"}
+        outbound, ip, port, network = contract.prepare_outbound(source,lambda _: "192.0.2.1")
+        self.assertEqual((ip,port,network),("192.0.2.1",443,"tcp"))
+        self.assertEqual(outbound["network"],"tcp")
+        self.assertIn("host=ws.example",outbound["plugin_opts"])
+        conf=contract.standalone_config(outbound)
+        self.assertEqual(contract.validate_standalone_config(conf,ip,port,network),conf)
+        for bad in ({"plugin":"/bin/sh"},{"plugin":"obfs-local"},
+                    {"plugin_opts":"tls;host=ws.example;cert=/etc/passwd"},
+                    {"plugin_opts":"tls;host=ws.example;insecure"},
+                    {"plugin_opts":"host=ws.example;host=other"},
+                    {"plugin_opts":"host=ws.example\\;tls"},
+                    {"plugin_opts":"server"},{"plugin_opts":"tls"},
+                    {"plugin_opts":{}},{"network":"udp"},{"network":["tcp","udp"]},
+                    {"udp_over_tcp":True},{"multiplex":{"enabled":True}},
+                    {"_vpn_route":{"endpoint_network":"both"}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                contract.prepare_outbound(dict(source,**bad),lambda _:ip)
+        with self.assertRaises(ValueError):
+            contract.validate_standalone_config(conf,ip,port,"both")
+        for changed in (dict(outbound,network="udp"),dict(outbound,plugin_opts="cert=/etc/passwd"),
+                        dict(outbound,plugin="obfs-local"),dict(outbound,type="trojan"),
+                        {k:v for k,v in outbound.items() if k!="plugin"}):
+            with self.assertRaises(ValueError):
+                contract.validate_outbound(changed)
+        for index in (0,1):
+            config,iface,address=contract.tunnel_config(outbound,index)
+            peer={"kind":"proxy","endpoint":ip,"port":port,"network":network,
+                  "addresses":[address],"mtu":1500}
+            priv.validate_proxy_runtime_config(config,peer,iface)
+
     def test_proxy_hostnames_survive_endpoint_ip_pinning(self):
         contract = load('proxy_host_authority_contract', 'proxy_composite_contract.py')
         resolver = lambda _: '198.51.100.31'

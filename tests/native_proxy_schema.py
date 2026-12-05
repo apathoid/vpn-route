@@ -67,10 +67,31 @@ more_manual = [("manual-quic", {"type":"vmess","server":"example.invalid","serve
 validate_profiles(more_manual, contract)
 print("Manual QUIC UDP, native network list, Shadowsocks UDP-over-TCP and multiplex PASS")
 
+from urllib.parse import quote
+plugin_entries=[]
+for label, opts in (("ws","v2ray-plugin"),("wss","v2ray-plugin;tls;host=ws.example;path=/ws;mux=0")):
+    uri="ss://aes-256-gcm:synthetic-password@example.invalid:443/?plugin="+quote(opts,safe="")+"#"+label
+    plugin_entries.extend(convert(uri.encode())[0])
+validate_profiles([entries[0]]+plugin_entries+entries[1:],contract)
+for _, source in plugin_entries:
+    outbound,ip,port,network=contract.prepare_outbound(source,lambda _:"192.0.2.1")
+    assert network=="tcp" and outbound["network"]=="tcp"
+    for index in (0,1):
+        config,_,_=contract.tunnel_config(outbound,index)
+        import tempfile
+        import subprocess
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"plugin.json"
+            path.write_bytes(contract.canonical_json(config))
+            subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"],"check","-c",str(path)],
+                           check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+print("Native built-in Shadowsocks websocket/TLS plugin batch and composite schema PASS")
+
 # Verify batch and individual native checks agree; the malformed outbound is
 # deliberately not route.final. box.New must still construct/reject it.
 from unittest.mock import patch
-valid = entries + manual + additional + more_manual
+valid = entries + plugin_entries + manual + additional + more_manual
 for maximum in (1, 64):
     with patch.object(sub, "MAX_SCHEMA_BATCH_PROFILES", maximum):
         validate_profiles(valid, contract)

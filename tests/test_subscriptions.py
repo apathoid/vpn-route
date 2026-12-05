@@ -179,6 +179,53 @@ class SubscriptionIntegrationTests(unittest.TestCase):
                     self.assertEqual(cli.profile_digest(cli.profiles()["provider/reality"][1]),digest)
                     self.assertEqual(self.invoke("remove","provider")[0],0)
 
+    def test_mixed_plugin_subscription_update_policy(self):
+        from urllib.parse import quote
+        def ss(label, plugin=None):
+            return ("ss://aes-256-gcm:synthetic@ss.example:443/"+
+                    ("?plugin="+quote(plugin,safe="") if plugin else "")+"#"+label+"\n").encode()
+        good = "v2ray-plugin;tls;host=ws.example;path=/ws;mux=0"
+        equivalent = "v2ray-plugin;mux=0;mode=websocket;path=/ws;host=ws.example;tls"
+        unsupported = "obfs-local;obfs=http"
+        for encode in (lambda x:x, base64.b64encode):
+            raw = FEED+ss("plain")+ss("plugin",good)+ss("skip",unsupported)+b"hysteria2://synthetic@node.example:443#hy\n"
+            self.fetch.return_value=encode(raw)
+            result=self.add()
+            self.assertIn("added=4",result[1])
+            self.assertIn("unsupported=2",result[1])
+            self.assertIn("shadowsocks: unsupported plugin (1)",result[1])
+            before=self.store.load("provider")["profiles"]
+            digest=cli.profile_digest(cli.profiles()["provider/plugin"][1])
+            self.fetch.return_value=encode(raw.replace(ss("plugin",good),ss("plugin",equivalent))+ss("newskip",unsupported))
+            result=self.invoke("update","provider")
+            self.assertEqual(result[0],0,result)
+            self.assertIn("unchanged=4",result[1])
+            self.assertEqual(cli.profile_digest(cli.profiles()["provider/plugin"][1]),digest)
+            self.assertEqual(self.store.load("provider")["profiles"],before)
+            self.fetch.return_value=encode(raw.replace(ss("skip",unsupported),ss("skip",good)))
+            self.assertEqual(self.invoke("update","provider")[0],0)
+            last=self.store.load("provider")
+            for bad in (raw.replace(ss("plugin",good),ss("plugin",unsupported)),
+                        raw+ss("plugin",unsupported), ss("skip",unsupported),
+                        raw+ss("invalid","v2ray-plugin;cert=/private/sentinel"),
+                        raw+ss("bad","v2ray-plugin;tls;tls")):
+                self.fetch.return_value=encode(bad)
+                result=self.invoke("update","provider")
+                self.assertEqual(result[0],1,result)
+                self.assertNotIn("/private/sentinel",result[2])
+                current=self.store.load("provider")
+                self.assertEqual(current["profiles"],last["profiles"])
+                self.assertEqual(current["last_success_at"],last["last_success_at"])
+            self.fetch.return_value=encode(raw)
+            self.check.side_effect=OSError("native secret")
+            self.assertEqual(self.invoke("update","provider")[0],1)
+            self.assertEqual(self.store.load("provider")["profiles"],last["profiles"])
+            self.check.side_effect=None
+            self.assertEqual(self.invoke("remove","provider")[0],0)
+        self.fetch.return_value=ss("skip",unsupported)
+        self.assertEqual(self.invoke("add","provider","--url-stdin",url=URL)[0],1)
+        self.assertEqual(self.store.names(),[])
+
     def test_failed_add_and_update_keep_last_good(self):
         self.fetch.return_value = b"not a subscription"
         self.assertEqual(self.invoke("add", "provider", "--url-stdin", url=URL)[0], 1)

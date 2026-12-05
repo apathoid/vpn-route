@@ -133,7 +133,7 @@ class ConverterTests(unittest.TestCase):
             with self.subTest(extension=extension):
                 with self.assertRaises(ConversionError) as caught:
                     convert(VLESS.replace("#", extension+"#").encode())
-                self.assertEqual(str(caught.exception), reason)
+                self.assertEqual(str(caught.exception), "entry 1 (vless): invalid: " + reason)
         # Only the REALITY SpiderX parameter is ignored: duplicate keys,
         # malformed escaping, controls and other security modes stay strict.
         for extension in ("&unknown=private-sentinel", "&spx=/&spx=/other",
@@ -152,6 +152,53 @@ class ConverterTests(unittest.TestCase):
             with self.assertRaises(ConversionError) as caught:
                 convert((VLESS + "\n" + bad).encode())
             self.assertNotIn("secret", str(caught.exception))
+
+    def test_plugin_conversion_and_classification(self):
+        from urllib.parse import quote
+        prefix = "ss://aes-256-gcm:synthetic@node.example:443/?plugin="
+        def uri(value):
+            return prefix+quote(value, safe="")+"#plugin"
+        a = uri("v2ray-plugin;tls;host=ws.example;path=/ws;mux=0")
+        b = uri("v2ray-plugin;mux=0;path=/ws;mode=websocket;host=ws.example;tls")
+        expected = convert(a.encode())[0]
+        self.assertEqual(expected, convert(b.encode())[0])
+        self.assertEqual(expected[0][1]["network"], "tcp")
+        self.assertEqual(expected[0][1]["plugin_opts"],
+                         "mode=websocket;tls;host=ws.example;path=/ws;mux=0")
+        default = convert(uri("v2ray-plugin").encode())[0][0][1]
+        self.assertEqual(default["plugin_opts"], "mode=websocket;host=cloudfront.com;path=/;mux=1")
+        for value in ("obfs-local;obfs=http", "v2ray-plugin;mode=quic",
+                      "v2ray-plugin;tls"):
+            skipped = []
+            entries, count = convert((VLESS+"\n"+uri(value)).encode(), skipped=skipped)
+            self.assertEqual((len(entries),count), (1,1))
+            self.assertEqual(skipped[0][2], ("plugin","shadowsocks"))
+        for value in ("v2ray-plugin;tls;tls", "v2ray-plugin;host=a\\;tls",
+                      "v2ray-plugin;cert=/etc/passwd", "v2ray-plugin;insecure",
+                      "v2ray-plugin;server", "v2ray-plugin;host=x;unknown=private-sentinel",
+                      "v2ray-plugin;tls=false", "v2ray-plugin;path=not-absolute",
+                      "v2ray-plugin;mux=abc", "arbitrary-executable"):
+            with self.subTest(value=value), self.assertRaises(ConversionError) as caught:
+                convert((VLESS+"\n"+uri(value)).encode())
+            self.assertIn("entry 2 (shadowsocks): invalid:", str(caught.exception))
+            self.assertNotIn("private-sentinel", str(caught.exception))
+        for bad in (uri("obfs-local;obfs=http").replace(":443/",":0/"),
+                    uri("obfs-local;obfs=http").replace("aes-256-gcm","bogus"),
+                    uri("obfs-local;obfs=http").replace(":synthetic@",":@"),
+                    uri("v2ray-plugin")+"&plugin=duplicate"):
+            with self.assertRaises(ConversionError):
+                convert((VLESS+"\n"+bad).encode())
+
+    def test_known_transport_skip_and_malformed_rejection(self):
+        tls = f"vless://{UUID}@node.example:443?security=tls&type=xhttp#other"
+        self.assertEqual(convert((VLESS+"\n"+tls).encode())[1],1)
+        for bad in (tls.replace(UUID,"bad"), tls.replace(":443",":0"),
+                    tls.replace("#","&unknown=private-sentinel#"),
+                    tls.replace("#","&allowInsecure=1#")):
+            with self.assertRaises(ConversionError) as caught:
+                convert((VLESS+"\n"+bad).encode())
+            self.assertIn("entry 2 (vless): invalid:",str(caught.exception))
+            self.assertNotIn("private-sentinel",str(caught.exception))
 
     def test_bounded_input(self):
         with self.assertRaises(ConversionError):

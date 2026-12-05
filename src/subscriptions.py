@@ -1,5 +1,6 @@
 """Manual subscription synchronization; no session or privileged operations."""
 import argparse
+from collections import Counter
 import datetime
 import getpass
 import hashlib
@@ -14,7 +15,7 @@ import warnings
 
 from subscription_state import (SubscriptionStore, StateError, DurabilityError, component,
                                 slugify, secret_patterns, assert_public, validate_public_names)
-from subscription_converter import convert, ConversionError
+from subscription_converter import convert, ConversionError, node_identity
 from subscription_http import fetch, validate_url, validate_user_agent, FetchError, MAX_URL
 
 
@@ -27,15 +28,15 @@ def encode(outbound):
                       separators=(",", ":"), allow_nan=False).encode("ascii")
 
 
-def names_for(entries, previous, url=None):
+def names_for(entries, previous, url=None, *, extra_outbounds=()):
     """Preserve retained label/protocol identity; reject duplicate identities."""
-    patterns = secret_patterns((outbound for _, outbound in entries), url)
+    patterns = secret_patterns([outbound for _, outbound in entries] + list(extra_outbounds), url)
     by_identity = {}
     for label, outbound in entries:
         kind = outbound["type"]
         # Check every label against all known values, not just its own password.
         assert_public(label or outbound["server"], patterns)
-        identity = (label, kind) if label else (kind, outbound["server"], str(outbound["server_port"]))
+        identity = node_identity(label, outbound)
         if identity in by_identity:
             raise StateError("Ambiguous duplicate node identity; use distinct provider labels")
         by_identity[identity] = outbound
@@ -67,7 +68,7 @@ MAX_SCHEMA_BATCH_PROFILES = 64
 MAX_SCHEMA_BATCH_BYTES = 512 * 1024
 
 
-def validate_profiles(entries, contract):
+def validate_profiles(entries, contract, *, indices=None):
     """Validate each source and use bounded native schema checks, without dialing.
 
     sing-box check calls box.New, which constructs every outbound (not just
@@ -106,7 +107,7 @@ def validate_profiles(entries, contract):
             except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RecursionError):
                 raise StateError(f"Invalid or unsupported {protocols} profile batch (sing-box schema check)") from None
 
-        for _, outbound in entries:
+        for position, (_, outbound) in enumerate(entries):
             protocol = outbound.get("type") if isinstance(outbound, dict) else None
             if protocol not in ("vless", "vmess", "trojan", "shadowsocks"):
                 protocol = "proxy"
@@ -117,7 +118,8 @@ def validate_profiles(entries, contract):
                 if individual_size > 65536:
                     raise ValueError("configuration too large")
             except (ValueError, KeyError, TypeError, OSError, AttributeError, RecursionError):
-                raise StateError(f"Invalid or unsupported {protocol} profile (structural validation)") from None
+                raise StateError((f"entry {indices[position]} ({protocol}): " if indices is not None else "") +
+                                 f"Invalid or unsupported {protocol} profile (structural validation)") from None
             if batch and (len(batch) >= MAX_SCHEMA_BATCH_PROFILES or
                           size + individual_size > MAX_SCHEMA_BATCH_BYTES):
                 check_batch()
@@ -154,12 +156,28 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
         attempt = now()
         try:
             body = fetch(url, user_agent, ca_file=os.environ.get("VPN_ROUTE_SUBSCRIPTION_CA_FILE"))
-            entries, unsupported = convert(body)
-            after = names_for(entries, before, url)
+            skipped, indices = [], []
+            entries, unsupported = convert(body, skipped=skipped, indices=indices)
+            old_ids = {tuple(item["identity"]) for item in before.values()}
+            supported_ids = {node_identity(label, outbound) for label, outbound in entries}
+            skipped_ids = set()
+            skipped_outbounds = []
+            for protocol, reason, identity, outbound in skipped:
+                if identity is None:
+                    # Known unsupported schemes are disjoint from all stored
+                    # protocols. No fuzzy cross-protocol matching.
+                    continue
+                if identity in supported_ids or identity in skipped_ids:
+                    raise StateError("Ambiguous duplicate node identity")
+                if identity in old_ids:
+                    raise StateError("Previously supported profile became unsupported")
+                skipped_ids.add(identity)
+                skipped_outbounds.append(outbound)
+            after = names_for(entries, before, url, extra_outbounds=skipped_outbounds)
             manual = manual_names()
             if any(name + "/" + slug in manual for slug in after):
                 raise StateError("Managed profile name collides with a manual profile")
-            validate_profiles(entries, contract)
+            validate_profiles(entries, contract, indices=indices)
             document = {"version": 1, "url": url, "user_agent": user_agent,
                         "last_attempt_at": attempt, "last_success_at": now(),
                         "last_result": "success", "profiles": after}
@@ -175,7 +193,12 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
                 except (StateError, OSError):
                     pass
             raise
-        return counts(before, after, unsupported)
+        result = counts(before, after, unsupported)
+        reasons = Counter((protocol, reason) for protocol, reason, _, _ in skipped)
+        if reasons:
+            result += "\nSkipped entries:\n" + "\n".join(
+                f"  {protocol}: {reason} ({count})" for (protocol, reason), count in sorted(reasons.items()))
+        return result
 
 
 class SubscriptionParser(argparse.ArgumentParser):
@@ -272,10 +295,10 @@ def main(args, profile_dir, manual_names, contract):
                 print(f"{name}: publication occurred, durability unconfirmed", file=sys.stderr)
                 failed = True
             except (StateError, FetchError, ConversionError) as exc:
-                print(f"{name}: {exc}", file=sys.stderr)
+                print(f"{name}: {exc}; previous profiles preserved if present", file=sys.stderr)
                 failed = True
             except (OSError, ValueError):
-                print(f"{name}: synchronization failed", file=sys.stderr)
+                print(f"{name}: synchronization failed; previous profiles preserved if present", file=sys.stderr)
                 failed = True
         return int(failed)
     except DurabilityError:

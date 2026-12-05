@@ -21,7 +21,7 @@ FIELDS = {
     'vmess': STREAM | {'uuid', 'security', 'alter_id', 'global_padding', 'authenticated_length', 'packet_encoding'},
     'vless': STREAM | {'uuid', 'flow', 'packet_encoding'},
     'trojan': STREAM | {'password'},
-    'shadowsocks': {'password', 'method', 'udp_over_tcp'},
+    'shadowsocks': {'password', 'method', 'udp_over_tcp', 'plugin', 'plugin_opts'},
 }
 TLS_FIELDS = {'enabled', 'server_name', 'insecure', 'alpn', 'utls', 'reality',
               'disable_sni', 'min_version', 'max_version', 'cipher_suites',
@@ -35,6 +35,91 @@ TRANSPORT_FIELDS = {
     'httpupgrade': {'host', 'path', 'headers'},
     'quic': set(),
 }
+
+
+class UnsupportedPlugin(ValueError):
+    """Recognized capability outside the admitted native subset."""
+
+
+def plugin_options(plugin, raw):
+    """Canonical subset of sing-box v1.14.4 SIP003 parser.
+
+    No escaping: rejecting backslashes and embedded equals avoids a parser
+    differential. Native defaults: websocket, path '/', host cloudfront.com
+    (HTTP only), mux=1. TLS without host cannot preserve both authorities
+    across pinning, so it is intentionally unsupported.
+    """
+    if not isinstance(plugin, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', plugin):
+        raise ValueError('invalid plugin name')
+    if not isinstance(raw, str) or len(raw.encode('utf-8')) > 4096 or '\\' in raw or any(
+            ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise ValueError('invalid plugin options')
+    options = {}
+    if raw:
+        for part in raw.split(';'):
+            key, eq, value = part.partition('=')
+            if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', key)
+                    or key in options or '=' in value or (eq and not value)):
+                raise ValueError('invalid plugin options')
+            options[key] = value if eq else None
+            if len(options) > 16:
+                raise ValueError('invalid plugin options')
+    # Explicitly forbidden even for a recognized unsupported plugin.
+    if any(k.lower() in {'server','cert','certraw','key','certpath','keypath',
+                         'allowinsecure','insecure','skip-cert-verify','skip_cert_verify',
+                         'bind','bind_interface','detour','remote','remotehost','remoteport',
+                         'local','localhost','localport','exec','command','script','config'}
+           for k in options):
+        raise ValueError('forbidden plugin options')
+    if plugin not in ('v2ray-plugin', 'obfs-local', 'simple-obfs'):
+        raise ValueError('unsupported proxy option: plugin')
+    if plugin != 'v2ray-plugin':
+        # Only recognize documented simple-obfs options, not arbitrary keys.
+        if set(options) - {'obfs', 'obfs-host'} or options.get('obfs') not in ('http','tls'):
+            raise ValueError('invalid plugin options')
+        if 'obfs-host' in options and not isinstance(options['obfs-host'], str):
+            raise ValueError('invalid plugin options')
+        raise UnsupportedPlugin('unsupported plugin')
+    if set(options) - {'mode', 'tls', 'host', 'path', 'mux'}:
+        raise ValueError('unrecognized plugin options')
+    if 'tls' in options and options['tls'] is not None:
+        raise ValueError('invalid plugin TLS flag')
+    mode = options.get('mode', 'websocket')
+    if mode not in ('websocket', 'quic', 'grpc'):
+        raise ValueError('invalid plugin mode')
+    host = options.get('host', 'cloudfront.com')
+    path = options.get('path', '/')
+    mux = options.get('mux', '1')
+    if (not isinstance(host, str) or not re.fullmatch(r'[A-Za-z0-9.-]{1,253}', host)
+            or not isinstance(path, str) or not path.startswith('/')
+            or any(c.isspace() for c in path) or '#' in path
+            or re.search(r'%(?![0-9a-fA-F]{2})', path)
+            or not isinstance(mux, str) or not re.fullmatch(r'[0-9]{1,9}', mux)):
+        raise ValueError('invalid plugin options')
+    if mode != 'websocket':
+        raise UnsupportedPlugin('unsupported plugin transport')
+    if 'tls' in options and 'host' not in options:
+        raise UnsupportedPlugin('plugin TLS requires explicit host')
+    # Native mux > 0 is a boolean wrapper, not a connection count.
+    return ';'.join(['mode=websocket'] + (['tls'] if 'tls' in options else []) +
+                    ['host='+host, 'path='+path, 'mux='+('1' if int(mux) else '0')])
+
+
+def validate_plugin(outbound):
+    if 'plugin' not in outbound:
+        if 'plugin_opts' in outbound:
+            raise ValueError('plugin options require plugin')
+        return
+    if outbound['type'] != 'shadowsocks':
+        raise ValueError('unsupported proxy option: plugin')
+    try:
+        plugin_options(outbound['plugin'], outbound.get('plugin_opts', ''))
+    except UnsupportedPlugin:
+        raise ValueError('unsupported proxy option: plugin capability') from None
+    if outbound.get('network') not in ('tcp', ['tcp']):
+        raise ValueError('plugin requires TCP-only network')
+    if 'udp_over_tcp' in outbound or 'multiplex' in outbound:
+        raise ValueError('unsupported plugin UDP/multiplex combination')
 
 
 def validate_outbound(outbound):
@@ -157,6 +242,7 @@ def validate_outbound(outbound):
             raise ValueError('invalid transport host')
         if 'max_early_data' in transport and not 0 <= transport['max_early_data'] <= 2**32-1:
             raise ValueError('invalid transport early data')
+    validate_plugin(outbound)
     # Never pass a nested external process or filesystem-reference field
     # through to a privileged sing-box process.
     def check_tree(value, depth=0):
@@ -166,6 +252,8 @@ def validate_outbound(outbound):
             raise ValueError('invalid proxy numeric value')
         if isinstance(value, dict):
             for k, v in value.items():
+                if depth == 0 and k in ('plugin', 'plugin_opts'):
+                    continue  # independently validated above, strings only
                 if not isinstance(k, str) or k.lower() in ('plugin', 'plugin_opts', 'exec', 'command', 'script', 'path_file', 'certificate_path', 'key_path', 'netns', 'detour', 'bind_interface', 'routing_mark'):
                     raise ValueError('unsupported proxy option')
                 check_tree(v, depth+1)
@@ -189,7 +277,12 @@ def prepare_outbound(original, resolver):
         raise ValueError('invalid _vpn_route metadata')
     kind = obj.get('type')
     transport = obj.get('transport')
-    default_network = ('both' if kind == 'shadowsocks' else
+    if kind == 'shadowsocks' and 'plugin' in obj:
+        # Keep the native authority independent of the pinned dial address.
+        obj['plugin_opts'] = plugin_options(obj['plugin'], obj.get('plugin_opts', ''))
+        obj.setdefault('network', 'tcp')
+    default_network = ('tcp' if kind == 'shadowsocks' and 'plugin' in obj else
+                       'both' if kind == 'shadowsocks' else
                        'udp' if isinstance(transport, dict) and transport.get('type') == 'quic' else 'tcp')
     network = metadata.get('endpoint_network', default_network)
     if network not in ('tcp', 'udp', 'both'):
@@ -300,7 +393,7 @@ def validate_endpoint_network(outbound, network):
     # Native QUIC dials UDP; other admitted V2Ray transports dial TCP.
     # Shadowsocks may use TCP and/or UDP; keep its explicit narrowing option.
     if outbound['type'] == 'shadowsocks':
-        allowed = ('tcp', 'udp', 'both')
+        allowed = ('tcp',) if 'plugin' in outbound else ('tcp', 'udp', 'both')
     elif outbound.get('transport', {}).get('type') == 'quic':
         allowed = ('udp',)
     else:
