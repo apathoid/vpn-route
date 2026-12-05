@@ -52,18 +52,26 @@ class SessionTests(unittest.TestCase):
                     proc.wait()
 
     def test_standalone_tun_wait_delayed_exit_and_timeout(self):
-        # Source only the pure polling function, never execute privileged setup.
+        # Source only pure polling/scanning functions, never privileged setup.
         source = SCRIPT.with_name("privileged.sh").read_text()
-        start = source.index("wait_proxy_tun() {")
-        end = source.index("\n}\n", start) + 3
+        start = source.index("scan_proxy_start() {")
+        end = source.index("\n}\n", source.index("wait_proxy_tun() {")) + 3
         function = source[start:end]
         for case, body, expected in (
                 ("delay", """
 calls=0
-mock_ip() { calls=$((calls+1)); [[ "$*" == "link show dev tun0" && "$calls" -ge 3 ]]; }
+marker="$FIXTURE_ROOT/backend-started"
+mock_ip() { [[ "$*" == "link show dev tun0" ]]; }
 VPN_ROUTE_IP=mock_ip
-sleep() { :; }
-wait_proxy_tun "$$"
+# The TUN already exists. The native start event arrives on the third tick.
+sleep() {
+  calls=$((calls+1))
+  if [[ "$calls" == 3 ]]; then
+    printf '%s\\n' '+0000 2026-12-04 10:00:00 INFO sing-box started (0.03s)' |
+      scan_proxy_start "$marker"
+  fi
+}
+wait_proxy_tun "$$" "$marker"
 [[ "$calls" == 3 ]]
 """, 0),
                 ("exit", """
@@ -71,19 +79,20 @@ mock_ip() { echo 'unexpected IP call' >&2; return 0; }
 VPN_ROUTE_IP=mock_ip
 (exit 1) & child=$!
 wait "$child" || true
-wait_proxy_tun "$child"
+wait_proxy_tun "$child" "$FIXTURE_ROOT/backend-started"
 """, 1),
                 ("timeout", """
 calls=0
-mock_ip() { calls=$((calls+1)); return 1; }
+mock_ip() { return 0; }
 VPN_ROUTE_IP=mock_ip
-sleep() { :; }
-if wait_proxy_tun "$$"; then exit 2; fi
+sleep() { calls=$((calls+1)); }
+if wait_proxy_tun "$$" "$FIXTURE_ROOT/backend-started"; then exit 2; fi
 [[ "$calls" == 100 ]]
 exit 1
 """, 1)):
-            with self.subTest(case=case):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 result = subprocess.run(["bash","-c","set -euo pipefail\n"+function+"\n"+body],
+                                        env=dict(os.environ,FIXTURE_ROOT=tmp),
                                         capture_output=True,text=True,timeout=5)
                 self.assertEqual(result.returncode,expected,result.stderr)
                 if case=="exit":
@@ -91,6 +100,48 @@ exit 1
                     self.assertNotIn("unexpected IP call",result.stderr)
                 elif case=="timeout":
                     self.assertIn("TUN initialization timed out",result.stderr)
+
+    def test_guardian_detects_helper_failure_after_readiness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            conf = root/"sing-box.json"
+            conf.write_text("{}")
+            stop = root/"stop.fifo"
+            os.mkfifo(stop,0o600)
+            helper = root/"helper"
+            helper.write_text("#!"+shutil.which("bash")+"\nset -eu\n"
+                              'root="$(dirname "$2")"\n'
+                              'touch "$root/helper-ready"\n'
+                              'while [[ ! -f "$root/fail" ]]; do sleep .02; done\n'
+                              'echo "vpn-route composite: sing-box process exited unexpectedly" >&2\n'
+                              'echo "native secret-sentinel" >&2\nexit 1\n')
+            helper.chmod(0o700)
+            sudo = root/"fake-sudo"
+            sudo.write_text("#!"+shutil.which("bash")+'\nshift\nexec "$@"\n')
+            sudo.chmod(0o700)
+            session = root/"session-test.sh"
+            session.write_text(SCRIPT.read_text().replace("/run/wrappers/bin/sudo",str(sudo)))
+            proc = subprocess.Popen(["bash",str(session),"composite",str(conf),"none","1",
+                "both","",str(stop),str(os.getpid()),"hold"],
+                stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                env=dict(os.environ,VPN_ROUTE_PRIVILEGED_BIN=str(helper)))
+            try:
+                deadline = time.monotonic()+5
+                while not (root/"session-ready").exists() and time.monotonic()<deadline:
+                    time.sleep(.02)
+                self.assertTrue((root/"session-ready").exists())
+                self.assertIsNone(proc.poll())
+                (root/"fail").touch()
+                out, err = proc.communicate(timeout=5)
+                self.assertNotEqual(proc.returncode,0)
+                self.assertFalse((root/"session-ready").exists())
+                self.assertIn(b"privileged helper exited unexpectedly",err)
+                self.assertNotIn(b"secret-sentinel",out+err)
+            finally:
+                (root/"fail").touch()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate(timeout=3)
 
     def test_optional_probe_cannot_bypass_local_readiness(self):
         for exits_early in (False, True):
