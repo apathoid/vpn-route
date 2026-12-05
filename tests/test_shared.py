@@ -35,7 +35,7 @@ class SharedTests(unittest.TestCase):
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
 
-    def start_manager(self):
+    def start_manager(self, guardian_metadata=None):
         digest = m.profile_digest(self.root / 'profiles' / 'wireguard' / 'wrk.conf')
         entered = threading.Event()
         exited = threading.Event()
@@ -46,7 +46,8 @@ class SharedTests(unittest.TestCase):
             entered.set()
             try:
                 yield dict(namespace='vo_vr123abc-u' + str(os.getuid()),
-                           profile=name, kind=kind, ip='192.0.2.1', port=443, network='udp')
+                           profile=name, kind=kind, ip='192.0.2.1', port=443, network='udp',
+                           **(guardian_metadata or {}))
             finally:
                 exited.set()
 
@@ -78,6 +79,44 @@ class SharedTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(greeting_received, 'shared manager never accepted connections')
         return thread, exited, error
+
+    def test_guardian_exit_closes_active_manager_and_allows_restart(self):
+        marker = self.root / "session-ready"
+        marker.touch()
+        guardian = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            metadata = dict(guardian_pid=guardian.pid,
+                            guardian_start_ticks=m.process_identity(guardian.pid),
+                            guardian_ready=str(marker))
+            thread, exited, errors = self.start_manager(metadata)
+            path, _, _ = m.session_paths("wrk")
+            with m.connect_manager(path)[0] as attached:
+                guardian.terminate()
+                guardian.wait(timeout=3)
+                # Race a new attachment against the existing selector loop.
+                with self.assertRaises((ValueError, OSError, ConnectionError)):
+                    m.connect_manager(path,timeout=2)
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertTrue(exited.is_set())
+                self.assertFalse(path.exists())
+                self.assertEqual(len(errors),1)
+                self.assertIn("guardian exited unexpectedly",str(errors[0]))
+                self.assertEqual(attached.recv(1),b"")
+                with mock.patch.object(m,"namespace_exists",return_value=True):
+                    self.assertEqual(m.shared_status(),[])
+            # Same profile/key can start a distinct fresh runtime.
+            thread, exited, errors = self.start_manager()
+            with m.connect_manager(path)[0]:
+                pass
+            m.stop_shared("wrk")
+            thread.join(3)
+            self.assertTrue(exited.is_set())
+            self.assertEqual(errors,[])
+        finally:
+            if guardian.poll() is None:
+                guardian.kill()
+                guardian.wait()
 
     def test_two_independent_clients_share_same_namespace(self):
         thread, exited, errors = self.start_manager()
