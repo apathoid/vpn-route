@@ -410,6 +410,8 @@ def read_proxy(src, directory):
 # Only fixed messages emitted by our code may cross the diagnostics boundary.
 # Do not redact arbitrary native output or replay a previous startup's log.
 SAFE_STARTUP_REASONS = (
+    "Composite profile: Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role",
+    "unsafe DNS policy: Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role",
     "Profile changed during tunnel startup",
     "Profile disappeared during tunnel startup",
     "Invalid or unsupported proxy profile",

@@ -1,6 +1,5 @@
 """Manual subscription synchronization; no session or privileged operations."""
 import argparse
-from collections import Counter
 import datetime
 import getpass
 import hashlib
@@ -15,7 +14,7 @@ import warnings
 
 from subscription_state import (SubscriptionStore, StateError, DurabilityError, component,
                                 slugify, secret_patterns, assert_public, validate_public_names)
-from subscription_converter import convert, ConversionError, node_identity
+from subscription_converter import convert, ConversionError, node_identity, skipped_summary
 from subscription_http import fetch, validate_url, validate_user_agent, FetchError, MAX_URL
 
 
@@ -167,17 +166,18 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
             supported_ids = {node_identity(label, outbound) for label, outbound in entries}
             skipped_ids = set()
             skipped_outbounds = []
-            for protocol, reason, identity, outbound in skipped:
+            for protocol, reason, identity, outbound, index, credentials in skipped:
                 if identity is None:
                     # Known unsupported schemes are disjoint from all stored
                     # protocols. No fuzzy cross-protocol matching.
                     continue
                 if identity in supported_ids or identity in skipped_ids:
-                    raise StateError("Ambiguous duplicate node identity")
+                    raise StateError(f"entry {index} ({protocol}): Ambiguous duplicate node identity ({reason})")
                 if identity in old_ids:
-                    raise StateError("Previously supported profile became unsupported")
+                    raise StateError(f"entry {index} ({protocol}): Previously supported profile became unsupported ({reason})")
                 skipped_ids.add(identity)
                 skipped_outbounds.append(outbound)
+                skipped_outbounds.extend({"password": value} for value in credentials)
             after = names_for(entries, before, url, extra_outbounds=skipped_outbounds)
             manual = manual_names()
             if any(name + "/" + slug in manual for slug in after):
@@ -198,12 +198,7 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
                 except (StateError, OSError):
                     pass
             raise
-        result = counts(before, after, unsupported)
-        reasons = Counter((protocol, reason) for protocol, reason, _, _ in skipped)
-        if reasons:
-            result += "\nSkipped entries:\n" + "\n".join(
-                f"  {protocol}: {reason} ({count})" for (protocol, reason), count in sorted(reasons.items()))
-        return result
+        return counts(before, after, unsupported) + skipped_summary(skipped)
 
 
 class SubscriptionParser(argparse.ArgumentParser):

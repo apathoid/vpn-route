@@ -175,6 +175,9 @@ Endpoint = work.example:51820
                             {"work":"personal","personal":"work"},
                             {"work":"alternate","personal":"personal"}):
             self.policy["connections"]=connections
+            self.policy["dns"]={"default_servers":[{"transport":"doh","url":"https://dns.example/dns-query","bootstrap_ip":"8.8.8.8"}],
+                                "rules":[{"via":"work","suffixes":["company.example"],"servers":[
+                                    {"transport":"doh","url":"https://dns.example/dns-query","bootstrap_ip":"10.20.0.53"}]}]}
             self.save()
             _,plan=self.compile()
             interfaces={}
@@ -196,6 +199,39 @@ Endpoint = work.example:51820
                     own=[r for r in rules if endpoint in r]
                     self.assertEqual(len(own),2)
                     self.assertTrue(all("tcp" in r and "udp" not in r for r in own))
+
+    def test_plugin_dns_role_compatibility(self):
+        source={"type":"shadowsocks","server":"personal.example","server_port":443,
+                "method":"aes-256-gcm","password":"synthetic","plugin":"v2ray-plugin","plugin_opts":""}
+        (self.root/"proxy"/"personal.json").write_text(json.dumps(source))
+        dns=priv.dns_contract_module()
+        for default_plugin in (True,False):
+            self.policy["connections"]={"work":"work","personal":"personal"} if default_plugin else {"work":"personal","personal":"work"}
+            plain={"default_servers":["8.8.8.8"],"rules":[{"via":"work","suffixes":["company.example"],"servers":["10.20.0.53"]}]}
+            self.policy["dns"]=plain
+            self.save()
+            with self.assertRaisesRegex(ValueError,"Composite DNS policy requires UDP"):
+                self.compile()
+            role="personal" if default_plugin else "work"
+            doh={"transport":"doh","url":"https://dns.example/dns-query","bootstrap_ip":"8.8.8.8" if default_plugin else "10.20.0.53"}
+            if default_plugin:
+                self.policy["dns"]["default_servers"]=[doh]
+            else:
+                self.policy["dns"]["rules"][0]["servers"]=[doh]
+            self.save()
+            _,plan=self.compile()
+            peer=plan["connections"][role]
+            captured=json.loads(Path(peer["config"]).read_text())
+            priv.validate_proxy_runtime_config(captured,peer,captured["inbounds"][0]["interface_name"])
+            # Root reuses the same DNS contract with captured validated data.
+            dns.normalize_policy(plan["dns"],plan["connections"],plan["default"],plan["split"],plan["routes"],proxy_configs={role:captured})
+            incompatible={"default_servers":["8.8.8.8"],"rules":[{"via":"work","suffixes":["company.example"],"servers":["10.20.0.53"]}]}
+            with self.assertRaisesRegex(ValueError,"Composite DNS policy requires UDP"):
+                dns.normalize_policy(incompatible,plan["connections"],plan["default"],plan["split"],plan["routes"],proxy_configs={role:captured})
+            if not default_plugin:
+                self.policy["dns"]["rules"]=[]
+                self.save()
+                self.compile()
 
     def test_proxy_death_fails_session(self):
         dead=mock.Mock(); dead.poll.return_value=1

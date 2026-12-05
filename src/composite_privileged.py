@@ -605,7 +605,7 @@ def main():
     # canonical, with no implicit host DNS lookup or fallback.
     try:
         normalized_dns, desired_dns_routes = dns_contract_module().normalize_policy(
-            dns, connections, plan['default'], plan['split'], routes)
+            dns, connections, plan['default'], plan['split'], routes, proxy_configs=captured_proxies)
     except (ValueError, TypeError, KeyError) as exc:
         die('unsafe DNS policy: ' + str(exc))
     if normalized_dns != dns:

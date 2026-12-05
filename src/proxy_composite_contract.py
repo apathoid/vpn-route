@@ -44,8 +44,12 @@ class PluginOptionError(ValueError):
 class UnsupportedPlugin(ValueError):
     """Recognized capability outside the admitted native subset."""
 
+    def __init__(self, reason, *, credentials=()):
+        super().__init__(reason)
+        self.credentials = credentials
 
-def plugin_options(plugin, raw):
+
+def plugin_options(plugin, raw, *, sip002=False):
     """Canonical subset of sing-box v1.14.4 SIP003 parser.
 
     No escaping: rejecting backslashes and embedded equals avoids a parser
@@ -60,6 +64,9 @@ def plugin_options(plugin, raw):
         raise PluginOptionError('invalid plugin options')
     options = {}
     if raw:
+        # SIP003 accepts exactly one trailing separator; never hide empty keys.
+        if raw.endswith(';'):
+            raw = raw[:-1]
         for part in raw.split(';'):
             key, eq, value = part.partition('=')
             if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', key)
@@ -85,7 +92,8 @@ def plugin_options(plugin, raw):
         if 'obfs-host' in options and not isinstance(options['obfs-host'], str):
             raise PluginOptionError('invalid plugin options')
         raise UnsupportedPlugin('unsupported plugin')
-    if set(options) - {'mode', 'tls', 'host', 'path', 'mux', 'fast-open'}:
+    source_only = {'fastOpen', 'loglevel', 'disableAccessLog', 'password'} if sip002 else set()
+    if set(options) - ({'mode', 'tls', 'host', 'path', 'mux', 'fast-open'} | source_only):
         raise PluginOptionError('unrecognized plugin options')
     if 'tls' in options and options['tls'] is not None:
         raise PluginOptionError('invalid plugin TLS flag')
@@ -103,13 +111,26 @@ def plugin_options(plugin, raw):
         raise PluginOptionError('invalid plugin options')
     if 'fast-open' in options and options['fast-open'] not in (None, 'true', 'false'):
         raise PluginOptionError('invalid plugin fast-open flag')
+    # The original SIP003 adapter treats fastOpen/disableAccessLog by
+    # presence, not by parsing a Go CLI boolean. Do not silently drop them.
+    for flag in ('fastOpen', 'disableAccessLog'):
+        if flag in options and options[flag] not in (None, 'true', 'false', '1', '0'):
+            raise PluginOptionError('invalid plugin flag')
+    if 'loglevel' in options and (not isinstance(options['loglevel'], str)
+            or options['loglevel'].lower() not in ('debug','info','warning','error','none')):
+        raise PluginOptionError('invalid plugin loglevel')
+    credentials = ()
+    if 'password' in options:
+        if mode != 'hysteria2' or not isinstance(options['password'], str):
+            raise PluginOptionError('invalid plugin transport password')
+        credentials = (options['password'],)
     if mode != 'websocket':
-        raise UnsupportedPlugin('unsupported plugin transport')
-    if 'fast-open' in options:
+        raise UnsupportedPlugin('unsupported plugin transport', credentials=credentials)
+    if {'fast-open','fastOpen','loglevel','disableAccessLog'} & options.keys():
         raise UnsupportedPlugin('unsupported plugin options')
     if int(mux) > 1:
         raise UnsupportedPlugin('unsupported plugin mux count')
-    if 'tls' in options and 'host' not in options:
+    if 'tls' in options and 'host' not in options and not sip002:
         raise UnsupportedPlugin('plugin TLS requires explicit host')
     # Native mux > 0 is only a wrapper. External mux counts >1 are not
     # equivalent to the requested connection count, so do not import them.

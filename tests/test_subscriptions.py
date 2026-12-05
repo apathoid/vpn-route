@@ -239,6 +239,30 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertEqual(self.invoke("add","provider","--url-stdin",url=URL)[0],1)
         self.assertEqual(self.store.names(),[])
 
+    def test_unsupported_context_and_transport_credentials(self):
+        from urllib.parse import quote
+        def ss(label,opts):
+            return ("ss://aes-256-gcm:synthetic@ss.example:443/?plugin="+quote(opts,safe="")+"#"+label+"\n").encode()
+        good=ss("plugin","v2ray-plugin")
+        bad=ss("plugin","v2ray-plugin;mux=2")
+        self.fetch.return_value=FEED+good
+        self.assertEqual(self.add()[0],0)
+        before=self.store.load("provider")
+        for payload,reason in ((FEED+bad,"Previously supported profile became unsupported"),
+                               (FEED+bad+bad.replace(b"#plugin",b"#other")+good,"Ambiguous duplicate node identity"),
+                               (bad,"Skipped entries:"),
+                               (FEED+ss("private-sentinel","v2ray-plugin")+ss("skip","v2ray-plugin;mode=hysteria2;password=private-sentinel"),"sensitive")):
+            self.fetch.return_value=payload
+            code,out,err=self.invoke("update","provider")
+            self.assertEqual(code,1,(out,err))
+            self.assertIn(reason,err)
+            self.assertNotIn("private-sentinel",out+err)
+            current=self.store.load("provider")
+            self.assertEqual(current["profiles"],before["profiles"])
+            self.assertEqual(current["last_success_at"],before["last_success_at"])
+        self.fetch.return_value=FEED+bad
+        self.assertIn("entry 3 (shadowsocks)",self.invoke("update","provider")[2])
+
     def test_failed_add_and_update_keep_last_good(self):
         self.fetch.return_value = b"not a subscription"
         self.assertEqual(self.invoke("add", "provider", "--url-stdin", url=URL)[0], 1)

@@ -168,7 +168,7 @@ class ConverterTests(unittest.TestCase):
         default = convert(uri("v2ray-plugin").encode())[0][0][1]
         self.assertEqual(default["plugin_opts"], "mode=websocket;host=cloudfront.com;path=/;mux=1")
         for value in ("obfs-local", "obfs-local;obfs=http", "v2ray-plugin;mode=quic",
-                      "v2ray-plugin;tls", "v2ray-plugin;mux=2", "v2ray-plugin;fast-open"):
+                      "v2ray-plugin;mux=2", "v2ray-plugin;fast-open"):
             skipped = []
             entries, count = convert((VLESS+"\n"+uri(value)).encode(), skipped=skipped)
             self.assertEqual((len(entries),count), (1,1))
@@ -199,6 +199,78 @@ class ConverterTests(unittest.TestCase):
                 convert((VLESS+"\n"+bad).encode())
             self.assertIn("entry 2 (vless): invalid:",str(caught.exception))
             self.assertNotIn("private-sentinel",str(caught.exception))
+
+    def test_duplicate_websocket_path(self):
+        for scheme,credential in (("vless",UUID),("trojan","synthetic")):
+            for security in (("tls","none") if scheme=="vless" else ("tls",)):
+                prefix=f"{scheme}://{credential}@node.example:443"
+                for uri_path, query_path in (("/example","%2Fexample"),("/a%2Fb","%2Fa%2Fb"),
+                                             ("/a+b","%2Fa%2Bb"),("/a%2Bb","%2Fa%2Bb"),
+                                             ("/%252F","%2F%252F"),("/%E2%82%AC","%2F%E2%82%AC")):
+                    query=f"?security={security}&type=ws&path={query_path}#test"
+                    self.assertEqual(convert((prefix+uri_path+query).encode()),
+                                     convert((prefix+query).encode()))
+                for path,query,reason in (
+                        ("/a","type=ws&path=%2Fb","conflicting WebSocket paths"),
+                        ("/a","type=ws","WebSocket query path is required"),
+                        ("/a","type=ws&path=","WebSocket query path is required"),
+                        ("/a","type=tcp&path=%2Fa","unexpected URI path for transport"),
+                        ("/a","type=grpc&path=%2Fa","unexpected URI path for transport"),
+                        ("/a","type=ws&path=%2Fa&path=%2Fa","duplicate parameter"),
+                        ("/%ZZ","type=ws&path=%2Fa","invalid percent encoding"),
+                        ("/%0A","type=ws&path=%2Fa","invalid text field"),
+                        ("/a+b","type=ws&path=%2Fa+b","conflicting WebSocket paths"),
+                        ("/%252F","type=ws&path=%2F%2F","conflicting WebSocket paths")):
+                    with self.subTest(path=path,query=query),self.assertRaisesRegex(ConversionError,reason):
+                        convert((prefix+path+"?security="+security+"&"+query).encode())
+
+    def test_plugin_source_defaults_and_separators(self):
+        from urllib.parse import quote
+        from proxy_composite_contract import prepare_outbound
+        def uri(opts):
+            return ("ss://aes-256-gcm:synthetic@node.example:443/?plugin="+quote(opts,safe="")+"#plugin").encode()
+        entries,_=convert(uri("v2ray-plugin;tls"))
+        explicit,_=convert(uri("v2ray-plugin;tls;host=cloudfront.com;"))
+        self.assertEqual(entries,explicit)
+        out=entries[0][1]
+        pinned,_,_,_=prepare_outbound(out,lambda _:"192.0.2.1")
+        self.assertIn("host=cloudfront.com",pinned["plugin_opts"])
+        with self.assertRaises(ValueError):
+            prepare_outbound(dict(out,plugin_opts="tls"),lambda _:"192.0.2.1")
+        for value in ("v2ray-plugin;tls;;host=ws.example","v2ray-plugin;tls;host=ws.example;;",
+                      "v2ray-plugin;password=private-sentinel","v2ray-plugin;loglevel=private-sentinel",
+                      "v2ray-plugin;disableAccessLog=private-sentinel","v2ray-plugin;fastOpen;cert=/secret"):
+            with self.assertRaises(ConversionError) as caught:
+                convert(uri(value))
+            self.assertNotIn("private-sentinel",str(caught.exception))
+        for value in ("v2ray-plugin;fastOpen","v2ray-plugin;loglevel=info",
+                      "v2ray-plugin;disableAccessLog","v2ray-plugin;mode=hysteria2;password=private-sentinel"):
+            with self.assertRaisesRegex(ConversionError,"Skipped entries:") as caught:
+                convert(uri(value))
+            self.assertNotIn("private-sentinel",str(caught.exception))
+
+    def test_safe_specific_diagnostics(self):
+        from unittest.mock import patch
+        for uri,reason in (
+                (VLESS.replace("encryption=none","encryption=private-sentinel"),"unsupported VLESS encryption"),
+                (VLESS.replace("&sni=tls.example","&sni="),"invalid TLS server name"),
+                (VLESS.replace("&flow=xtls-rprx-vision","&flow=private-sentinel"),"unsupported VLESS flow"),
+                (VLESS.replace("#","&alpn=h2,,http#"),"invalid ALPN configuration"),
+                ("vmess://"+base64.b64encode(b'{"x":NaN}').decode(),"invalid JSON constant"),
+                ("vmess://"+base64.b64encode(b'{}').decode(),"invalid VMess JSON structure"),
+                ("ss://"+base64.b64encode(b'no-separator').decode()+"@node.example:443","invalid Shadowsocks userinfo"),
+                ("vless://private-sentinel@[bad:443","invalid URI authority")):
+            with self.assertRaisesRegex(ConversionError,reason) as caught:
+                convert(uri.encode())
+            self.assertNotIn("private-sentinel",str(caught.exception))
+        with patch("subscription_converter._secure_uri",side_effect=RuntimeError("private-sentinel")):
+            with self.assertRaisesRegex(ConversionError,"invalid URI or conversion failure") as caught:
+                convert(VLESS.encode())
+            self.assertNotIn("private-sentinel",str(caught.exception))
+        with self.assertRaisesRegex(ConversionError,"Empty subscription payload"):
+            convert(b" \n")
+        with self.assertRaisesRegex(ConversionError,"hysteria2: unsupported protocol \\(2\\)"):
+            convert(b"hysteria2://one\nhysteria2://two")
 
     def test_bounded_input(self):
         with self.assertRaises(ConversionError):

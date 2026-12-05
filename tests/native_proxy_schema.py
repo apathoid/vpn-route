@@ -69,7 +69,7 @@ print("Manual QUIC UDP, native network list, Shadowsocks UDP-over-TCP and multip
 
 from urllib.parse import quote
 plugin_entries=[]
-for label, opts in (("ws","v2ray-plugin"),("wss","v2ray-plugin;tls;host=ws.example;path=/ws;mux=0")):
+for label, opts in (("ws","v2ray-plugin"),("wss","v2ray-plugin;tls;host=ws.example;path=/ws;mux=0"),("wss-default","v2ray-plugin;tls;")):
     uri="ss://aes-256-gcm:synthetic-password@example.invalid:443/?plugin="+quote(opts,safe="")+"#"+label
     plugin_entries.extend(convert(uri.encode())[0])
 validate_profiles([entries[0]]+plugin_entries+entries[1:],contract)
@@ -238,7 +238,9 @@ for i in range(59):
     large.append(f"ss://{ss}@example.invalid:8388#s-{i}")
     opts=quote("v2ray-plugin;tls;host=ws.example;path=/ws;mux=0",safe="")
     large.append(f"ss://{ss}@example.invalid:443/?plugin={opts}#p-{i}")
-for i in range(94):
+for i in range(74):
+    large.append(f"vless://{uuid}@example.invalid:443/ws?security=tls&type=ws&path=%2Fws#ws-{i}")
+for i in range(20):
     large.append(f"vless://{uuid}@example.invalid:443?security=reality&sni=example.invalid&fp=chrome&pbk={key}&sid=abcdef12&spx=%2F&flow=xtls-rprx-vision#v-{i}")
 for i in range(74):
     obj=json.loads(base64.b64decode(vmess))
@@ -280,6 +282,15 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,XDG_STATE_HOME=
     assert "added=419" in result and "unsupported=33" in result
     assert len(store.load("fixture")["profiles"])==419
     assert native_calls==7, native_calls
-print("R25-R30 mixed 452 URI benchmark: "
+    before=store.load("fixture")["profiles"]
+    with patch.object(sub,"fetch",return_value=payload.replace(b":443/ws?security=tls&type=ws",b":443?security=tls&type=ws")), \
+         patch.object(sub.subprocess,"run",side_effect=count_native):
+        result=sub.synchronize(store,"fixture",lambda:set(),contract)
+    assert "added=0 updated=0 unchanged=419 removed=0 unsupported=33" in result, result
+    assert store.load("fixture")["profiles"]==before
+    assert native_calls==14, native_calls
+    print("R31-R38 equivalent 452 URI update: "+result.splitlines()[0])
+    native_calls=7  # report add measurement only
+print("R31-R38 mixed 452 URI benchmark: "
       f"convert={metrics['convert']:.4f}s native_validation={metrics['native_validation']:.4f}s "
       f"native_processes={native_calls} publish={metrics['publish']:.4f}s total={total:.4f}s")

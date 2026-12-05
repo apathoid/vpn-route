@@ -6,6 +6,7 @@ Native schema validation and privileged validation are separate requirements.
 """
 import base64
 import binascii
+from collections import Counter
 import ipaddress
 import json
 import re
@@ -26,10 +27,11 @@ class ConversionError(ValueError):
 
 
 class UnsupportedEntry(ValueError):
-    def __init__(self, reason, label, outbound):
+    def __init__(self, reason, label, outbound, *, credentials=()):
         super().__init__(reason)
         self.identity = node_identity(label, outbound)
         self.outbound = outbound
+        self.credentials = credentials
 
 
 def node_identity(label, outbound):
@@ -37,7 +39,7 @@ def node_identity(label, outbound):
     return (label, kind) if label else (kind, outbound["server"], str(outbound["server_port"]))
 
 
-def _error(reason="Invalid proxy entry"):
+def _error(reason):
     raise ConversionError(reason)
 
 
@@ -45,18 +47,39 @@ def _text(value, *, empty=False):
     if (not isinstance(value, str) or (not value and not empty)
             or len(value) > MAX_ENTRY
             or any(ord(c) < 32 or ord(c) == 127 for c in value)):
-        _error()
+        _error("invalid text field")
     return value
 
 
 def _unquote(value):
     if re.search(r"%(?![0-9a-fA-F]{2})", value):
-        _error()
-    return _text(unquote(value, encoding="utf-8", errors="strict"), empty=True)
+        _error("invalid percent encoding")
+    try:
+        decoded = unquote(value, encoding="utf-8", errors="strict")
+    except UnicodeError:
+        _error("invalid percent encoding")
+    return _text(decoded, empty=True)
+
+
+def _decode_utf8(raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError:
+        _error("invalid UTF-8 encoding")
+
+
+def _split_uri(value):
+    try:
+        return urlsplit(value)
+    except ValueError:
+        _error("invalid URI authority")
 
 
 def _b64(value, limit=MAX_ENTRY):
-    data = value.encode("ascii") if isinstance(value, str) else value
+    try:
+        data = value.encode("ascii") if isinstance(value, str) else value
+    except UnicodeError:
+        _error("invalid Base64 encoding")
     if len(data) > limit * 2 or not re.fullmatch(rb"[A-Za-z0-9+/_-]+={0,2}", data):
         _error("invalid Base64 encoding")
     if (b"+" in data or b"/" in data) and (b"-" in data or b"_" in data):
@@ -82,8 +105,11 @@ def _pairs(pairs):
 
 
 def _json(raw):
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
-                      parse_constant=lambda _value: _error())
+    try:
+        return json.loads(_decode_utf8(raw), object_pairs_hook=_pairs,
+                          parse_constant=lambda _value: _error("invalid JSON constant"))
+    except (json.JSONDecodeError, RecursionError):
+        _error("invalid VMess JSON encoding")
 
 
 def _endpoint(host, port):
@@ -145,7 +171,7 @@ def _tls(params, default, *, vless_share=False):
         return None
     tls = {"enabled": True}
     if vless_share and "sni" in params and not params["sni"]:
-        _error()
+        _error("invalid TLS server name")
     sni = params.pop("sni", "")
     if sni:
         tls["server_name"] = sni
@@ -153,7 +179,7 @@ def _tls(params, default, *, vless_share=False):
     if alpn:
         values = alpn.split(",")
         if not all(values) or len(values) > 16:
-            _error()
+            _error("invalid ALPN configuration")
         tls["alpn"] = values
     # Xray share-link proposal: TLS default chrome; REALITY requires fp.
     if vless_share and (("fp" in params and not params["fp"]) or
@@ -233,26 +259,35 @@ def _transport(params, network, label, outbound):
 
 
 def _secure_uri(line, protocol):
-    uri = urlsplit(line)
-    if uri.scheme != protocol or uri.path not in ("", "/") or uri.netloc.count("@") != 1:
-        _error()
+    uri = _split_uri(line)
+    if uri.scheme != protocol:
+        _error("invalid URI scheme")
+    if uri.netloc.count("@") != 1:
+        _error("invalid URI authority")
     credential = _unquote(uri.netloc.rsplit("@", 1)[0])
     label = _unquote(uri.fragment)
     outbound = {"type": protocol, **_uri_endpoint(uri)}
     params = _params(uri.query)
+    if uri.path not in ("", "/"):
+        if params.get("type") != "ws":
+            _error("unexpected URI path for transport")
+        if not params.get("path"):
+            _error("WebSocket query path is required")
+        if _unquote(uri.path) != params["path"]:
+            _error("conflicting WebSocket paths")
     if protocol == "vless":
         outbound["uuid"] = _uuid(credential)
         if params.pop("encryption", "none") != "none":
-            _error()
+            _error("unsupported VLESS encryption")
         flow = params.pop("flow", "")
         if flow:
             if flow != "xtls-rprx-vision":
-                _error()
+                _error("unsupported VLESS flow")
             outbound["flow"] = flow
         if "packetEncoding" in params:
             encoding = params.pop("packetEncoding")
             if encoding not in ("", "packetaddr", "xudp"):
-                _error()
+                _error("unsupported packet encoding")
             outbound["packet_encoding"] = encoding
     else:
         if not credential:
@@ -260,15 +295,15 @@ def _secure_uri(line, protocol):
         outbound["password"] = _text(credential)
     tls = _tls(params, "tls" if protocol == "trojan" else "none", vless_share=protocol == "vless")
     if protocol == "trojan" and (not tls or "reality" in tls):
-        _error()
+        _error("Trojan requires TLS security")
     if outbound.get("flow") and not tls:
-        _error()
+        _error("Vision requires TLS or REALITY")
     if tls:
         outbound["tls"] = tls
     transport = _transport(params, params.pop("type", "tcp"), label, outbound)
     if transport:
         if outbound.get("flow"):
-            _error()
+            _error("Vision requires a compatible transport")
         outbound["transport"] = transport
     if params:
         _error("unrecognized parameters")
@@ -278,11 +313,13 @@ def _secure_uri(line, protocol):
 def _vmess(line):
     payload, separator, fragment = line[8:].partition("#")
     obj = _json(_b64(payload))
-    if (not isinstance(obj, dict)
-            or set(obj) - {"v", "ps", "add", "port", "id", "aid", "scy", "net",
-                           "type", "host", "path", "tls", "sni", "alpn", "fp"}
-            or obj.get("v", "2") not in ("2", 2)):
-        _error()
+    if not isinstance(obj, dict) or not {"add", "port", "id"} <= obj.keys():
+        _error("invalid VMess JSON structure")
+    if set(obj) - {"v", "ps", "add", "port", "id", "aid", "scy", "net",
+                   "type", "host", "path", "tls", "sni", "alpn", "fp"}:
+        _error("unrecognized VMess parameters")
+    if obj.get("v", "2") not in ("2", 2):
+        _error("unsupported VMess share-link version")
     for field in ("ps", "scy", "net", "type", "host", "path", "tls", "sni", "alpn", "fp"):
         if field in obj:
             _text(obj[field], empty=True)
@@ -290,7 +327,7 @@ def _vmess(line):
     if separator:
         alternative = _unquote(fragment)
         if label and alternative != label:
-            _error()
+            _error("conflicting VMess labels")
         label = alternative
     outbound = {"type": "vmess", **_endpoint(obj["add"], obj["port"]),
                 "uuid": _uuid(obj["id"])}
@@ -298,19 +335,19 @@ def _vmess(line):
     if isinstance(aid, str) and re.fullmatch(r"[0-9]{1,5}", aid):
         aid = int(aid)
     if type(aid) is not int or not 0 <= aid <= 65535:
-        _error()
+        _error("invalid VMess alter ID")
     outbound["alter_id"] = aid
     security = obj.get("scy", "auto")
     if security not in ("auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305", "aes-128-ctr"):
-        _error()
+        _error("unsupported VMess encryption")
     outbound["security"] = security
     params = {k: _text(obj[k], empty=True) for k in ("sni", "alpn", "fp") if obj.get(k)}
     mode = obj.get("tls", "")
     if mode not in ("", "none", "tls"):
-        _error()
+        _error("unsupported VMess TLS mode")
     tls = _tls(params, "tls" if mode == "tls" else "none")
     if params:
-        _error()
+        _error("unexpected VMess TLS options")
     if tls:
         outbound["tls"] = tls
     network = _text(obj.get("net", "tcp"))
@@ -334,20 +371,22 @@ def _shadowsocks(line):
     if set(params) - {"plugin"} or (legacy and params):
         _error("unrecognized Shadowsocks parameters")
     if legacy:
-        body = _b64(body).decode("utf-8")
+        body = _decode_utf8(_b64(body))
     if "@" not in body or (not legacy and body.count("@") != 1):
-        _error()
+        _error("invalid Shadowsocks authority")
     userinfo, address = body.rsplit("@", 1)
     if ":" not in userinfo:
-        userinfo = _b64(_unquote(userinfo)).decode("utf-8")
+        userinfo = _decode_utf8(_b64(_unquote(userinfo)))
+        if ":" not in userinfo:
+            _error("invalid Shadowsocks userinfo")
         method, password = userinfo.split(":", 1)
     else:
         method, password = userinfo.split(":", 1)
         if not legacy:
             method, password = _unquote(method), _unquote(password)
-    endpoint = urlsplit("ss://" + address)
-    if endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or endpoint.username:
-        _error()
+    endpoint = _split_uri("ss://" + address)
+    if endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or endpoint.username is not None:
+        _error("invalid Shadowsocks endpoint URI")
     # Exact pinned outbound option enumeration, excluding insecure none.
     if method not in {"aes-128-gcm","aes-192-gcm","aes-256-gcm","chacha20-ietf-poly1305",
                       "xchacha20-ietf-poly1305","2022-blake3-aes-128-gcm","2022-blake3-aes-256-gcm",
@@ -373,13 +412,21 @@ def _shadowsocks(line):
         if not name or (not raw and ";" in params["plugin"]):
             _error("invalid plugin options")
         try:
-            canonical = plugin_options(name, raw)
+            canonical = plugin_options(name, raw, sip002=True)
         except UnsupportedPlugin as exc:
-            raise UnsupportedEntry(str(exc), label, outbound) from None
+            raise UnsupportedEntry(str(exc), label, outbound, credentials=exc.credentials) from None
         except PluginOptionError as exc:
             raise ConversionError(str(exc)) from None
         outbound.update(plugin=name, plugin_opts=canonical, network="tcp")
     return label, outbound
+
+
+def skipped_summary(skipped):
+    reasons = Counter((item[0], item[1]) for item in skipped)
+    if not reasons:
+        return ""
+    return "\nSkipped entries:\n" + "\n".join(
+        f"  {protocol}: {reason} ({count})" for (protocol, reason), count in sorted(reasons.items()))
 
 
 def convert(payload, *, skipped=None, indices=None):
@@ -388,10 +435,14 @@ def convert(payload, *, skipped=None, indices=None):
         raise ConversionError("Subscription payload too large or invalid")
     try:
         text = payload.decode("utf-8-sig").strip()
-        if "://" not in text:
+        if text and "://" not in text:
             text = _b64("".join(text.split()), MAX_PAYLOAD).decode("utf-8-sig")
     except (ValueError, UnicodeError, binascii.Error):
         raise ConversionError("Invalid subscription payload encoding") from None
+    if not text.strip():
+        raise ConversionError("Empty subscription payload")
+    if skipped is None:
+        skipped = []
     entries, unsupported, count = [], 0, 0
     for line in text.splitlines():
         line = line.strip()
@@ -416,8 +467,7 @@ def convert(payload, *, skipped=None, indices=None):
                 if not body.split("#", 1)[0]:
                     _error("invalid URI envelope")
                 unsupported += 1
-                if skipped is not None:
-                    skipped.append((protocol, "unsupported protocol", None, None))
+                skipped.append((protocol, "unsupported protocol", None, None, count, ()))
                 continue
             if scheme in ("vless", "trojan"):
                 entry = _secure_uri(line, scheme)
@@ -430,8 +480,7 @@ def convert(payload, *, skipped=None, indices=None):
                 indices.append(count)
         except UnsupportedEntry as exc:
             unsupported += 1
-            if skipped is not None:
-                skipped.append((protocol, str(exc), exc.identity, exc.outbound))
+            skipped.append((protocol, str(exc), exc.identity, exc.outbound, count, exc.credentials))
         except ConversionError as exc:
             raise ConversionError(f"entry {count} ({protocol}): invalid: {exc}") from None
         except Exception:
@@ -439,5 +488,5 @@ def convert(payload, *, skipped=None, indices=None):
             # never expose exception text, traceback or input values.
             raise ConversionError(f"entry {count} ({protocol}): invalid URI or conversion failure") from None
     if not entries:
-        raise ConversionError("No supported proxy entries")
+        raise ConversionError("No supported proxy entries" + skipped_summary(skipped))
     return entries, unsupported

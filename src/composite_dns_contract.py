@@ -57,7 +57,17 @@ def normalize_upstream(entry):
     return {'transport': 'doh', 'url': entry['url'], 'bootstrap_ip': address}
 
 
-def normalize_policy(dns, connections, default, split, split_routes):
+def tcp_only_plugin_roles(proxy_configs):
+    """Derive from compiled/validated outbounds, never endpoint transport metadata."""
+    return {role for role, config in proxy_configs.items()
+            if config['outbounds'][0].get('type') == 'shadowsocks'
+            and config['outbounds'][0].get('plugin') == 'v2ray-plugin'}
+
+
+PLUGIN_DNS_ERROR = 'Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role'
+
+
+def normalize_policy(dns, connections, default, split, split_routes, *, proxy_configs=None):
     """Return canonical DNS policy and pinned resolver IP -> VPN role.
 
     A server can be reached over one and only one tunnel. Split DNS routing
@@ -72,9 +82,12 @@ def normalize_policy(dns, connections, default, split, split_routes):
     if default not in roles or split not in roles or default == split:
         raise ValueError('invalid DNS routing roles')
     paths = {}
+    tcp_only_roles = tcp_only_plugin_roles(proxy_configs or {})
 
     def add_servers(entries, role):
         converted = [normalize_upstream(entry) for entry in entries]
+        if role in tcp_only_roles and any(isinstance(entry, str) for entry in converted):
+            raise ValueError(PLUGIN_DNS_ERROR)
         # A DoH outage must never cause an automatic fallback to plaintext
         # for the same DNS domain group. The user chooses one transport.
         if len({isinstance(e, str) for e in converted}) > 1:
