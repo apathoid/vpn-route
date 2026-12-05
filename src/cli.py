@@ -123,6 +123,11 @@ def profiles():
     for name in names:
         try:
             document = store.load(name)
+            try:
+                subscriptions.validate_public_names(document)
+            except subscriptions.StateError:
+                print(f"vpn-route: subscription {name} has sensitive profile names; update or remove it", file=sys.stderr)
+                continue
             managed = {name + "/" + slug: ("proxy", ProfileBytes(subscriptions.encode(entry["outbound"])))
                        for slug, entry in document["profiles"].items()}
         except FileNotFoundError:
