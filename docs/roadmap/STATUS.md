@@ -1,4 +1,33 @@
-# STATUS — C02R.6 composite network and lifecycle / historical evidence
+# STATUS — C02R.7 endpoint-aware identity / historical evidence
+
+## C02R.7 — Endpoint-aware Profile Identity (2026-12-05)
+
+Baseline `1c655f6dc42f519f7f0b88f466eb5806377bb606`; branch `feature/proxy-subscriptions`. Scope R44–R49. User-reported real feed: 454 URI, 421 individually supported, 33 Hysteria2, 158 old identities, 85 duplicate label/protocol groups with 348 entries (all distinct endpoints within each group). This is user-reported conversion/identity diagnosis, not native validation/publication of real credentials.
+
+| Scope | Implementation/evidence |
+|---|---|
+| R44 | FIXED: exact labeled (label, protocol, source server, string port), unlabeled (protocol, source server, string port). No resolution or secret/transport discriminator. Residual duplicates fatal, even identical outbounds. |
+| R45 | FIXED: state version 2 publication, strict v1/v2 structural validation, effective_identity from validated stored entries. Read-only v1 unchanged; successful sync atomically upgrades; failed update preserves original version and profiles. Counters compare effective identities. Legacy fixture c02-v1.json unchanged. Old versions cannot read v2, no automatic downgrade/backups. |
+| R46 | FIXED: same slug base and hash suffix/reservation algorithm; retain exact effective identity names, endpoint replacement added+removed, no reuse of removed slug within current transaction. Public label/host and final slug checks preserved. Digest and composite/runtime ownership unchanged. |
+| R47 | FIXED: parsed unsupported identities share endpoint-aware contract; old effective identity transition protected, distinct new unsupported endpoints can be skipped, conflicts fatal. Fully unsupported protocols unchanged. |
+| R48 | FIXED: supported duplicate identical/different outbound diagnostics and parsed skipped conflicts contain original indices, known protocol and fixed reason; no raw identity or secrets. |
+| R49 | VERIFIED regression/native schema at verification checkpoint; 454 URI synthetic distribution, 421 imported/33 skipped, reordered/equivalent update unchanged=421, exact retained mapping. |
+
+### Observed evidence
+
+- Initial implementation `5c9d08b41d47e299294742fd477dfc144d4d5f90`, CI 47569878419: regression failed four old expectations tied to endpoint-retention and two-element skipped identity. Adapted fixtures to new semantics without weakening production checks; `8b1bc3fb2c584553444069bc50baf67451da7233`, CI 47569957643: only the old skipped identity expectation remained failing, corrected in next commit.
+- Verification checkpoint `93b5602d9f4972671d4c0353a29d417489f97819`, [CI 47570091948](https://github.com/apathoid/vpn-route/actions/runs/47570091948): both jobs SUCCESS, 253/253 tests (23.042s normal; 48.944s Nix). Actual sing-box 1.14.4, R39 native network matrix (33 configurations), native schema, flake check, package build, module evaluation, installed CLI/completion and lock diff PASS.
+- Synthetic 454 URI workload uses 134 Trojan, 118 SS (59 plugin/59 ordinary), 95 VLESS (74 duplicate WS paths/21 REALITY spx), 74 VMess, 33 Hysteria2. This synthetic protocol distribution is a chosen fixture, not a claim about actual feed composition. Assertions: 158 old identities, 85 collision groups (27 Trojan, 24 SS, 19 VLESS, 15 VMess), 348 entries in groups, 73 singles; 421 new unique identities. Existing production synchronize, real native schema and atomic store, only HTTP fetch substituted. Add=421, unsupported=33; reordered and equivalent paths update: added=0 updated=0 unchanged=421 removed=0 unsupported=33. Exact persisted mapping equal; seven native batches each sync.
+- Single CI sample (add only, no HTTP): identity set 0.0002s (separate measurement), conversion 0.0188s, names 0.0039s, state validation 0.0203s (nested in publish), native validation 0.4726s, publication 0.0223s, total 0.5569s. No timing threshold or optimization.
+- Extended legacy fixture checkpoint `95f4090bd55a4e5e1d76926a46a6ffeaa6e9cabd`, [CI 47570205789](https://github.com/apathoid/vpn-route/actions/runs/47570205789): normal regression SUCCESS 253/253 (25.943s); Nix in progress at recording.
+- Seven added test methods and expanded existing legacy and runtime fixtures. Legacy list/completion/run/check, read-only bytes, v1→v2 counters, native validation failure and atomic replace failure, reader on old inode, credential rotation and name safety; same-label group expansion/contraction, all four protocols, normalized/long labels, duplicate contexts and unsupported transitions. Runtime tests use real digest and rootless shared manager with mocked tunnel; actual privileged networking not executed.
+- Three production files only: subscription_converter.py, subscription_state.py, subscriptions.py. No runtime, HTTP, converter format/backend capability, Nix lock/dependencies, sudo or CI architecture changes.
+
+### Acceptance
+
+A01–A08 PASS rootless/Nix at verification checkpoint; A09–A12 UNVERIFIED native; A13 PARTIAL; A14 UNVERIFIED; A15–A17 PASS fixtures; A18 PASS native schema; A19–A24 PASS rootless; A25–A26 PASS for tested rootless lifecycle/snapshot scenarios, native pending; A27 PARTIAL (native security/egress pending); A28–A29 PASS at verification checkpoint; A30 UNVERIFIED. Extended legacy test checkpoint evidence separately above.
+
+Limits: exact same label/protocol/source endpoint cannot distinguish genuinely distinct configurations; reject rather than guess. Source endpoint replacement changes identity and may leave missing composite references; name reuse in a later transaction remains possible under existing no-tombstones contract. Downgrade to older build after v2 publication unsupported. No real feed, credentials, actual VPN/DNS or privileged network acceptance. Local Nix absent, CI is execution evidence. Next priority is actual user add/update, then native connectivity/egress acceptance. No master merge.
 
 ## C02R.6 — Composite Network Compatibility & Runtime Lifecycle Remediation (2026-12-05)
 
