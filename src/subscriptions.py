@@ -13,7 +13,7 @@ import time
 import warnings
 
 from subscription_state import (SubscriptionStore, StateError, DurabilityError, component,
-                                slugify, secret_patterns, assert_public)
+                                slugify, secret_patterns, assert_public, validate_public_names)
 from subscription_converter import convert, ConversionError
 from subscription_http import fetch, validate_url, validate_user_agent, FetchError, MAX_URL
 
@@ -163,6 +163,7 @@ def synchronize(store, name, manual_names, contract, *, add=False, url=None, use
             document = {"version": 1, "url": url, "user_agent": user_agent,
                         "last_attempt_at": attempt, "last_success_at": now(),
                         "last_result": "success", "profiles": after}
+            validate_public_names(document)
             writer.publish(document)
         except DurabilityError:
             raise
