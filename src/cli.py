@@ -522,11 +522,21 @@ def session_alive(metadata):
     pid = metadata.get("guardian_pid")
     if pid is None:
         return True  # legacy isolated status records / rootless fixtures
-    return (type(pid) is int and pid > 0
-            and process_identity(pid) is not None
-            and process_identity(pid) == metadata.get("guardian_start_ticks")
+    ticks = process_identity(pid) if type(pid) is int and pid > 0 else None
+    return (ticks is not None
+            and ticks == metadata.get("guardian_start_ticks")
             and isinstance(metadata.get("guardian_ready"), str)
             and Path(metadata["guardian_ready"]).is_file())
+
+
+def session_failure_reason(metadata):
+    marker = metadata.get("guardian_ready")
+    if marker:
+        directory = Path(marker).parent
+        reason = safe_startup_reason([directory / "privileged.log", directory / "vopono.log"])
+        if reason:
+            return reason
+    return "Namespace guardian exited unexpectedly"
 
 
 def namespace_exists(namespace):
@@ -1006,7 +1016,7 @@ def manager_main(name, expected_digest):
                 pending.pop(conn)
                 if not session_alive(session):
                     disconnect(conn)
-                    fail("Namespace guardian exited unexpectedly")
+                    fail(session_failure_reason(session))
                 try:
                     conn.sendall(greeting)
                 except OSError:
@@ -1049,7 +1059,7 @@ def manager_main(name, expected_digest):
                 fail("VPN_ROUTE_SHARED_IDLE_SECONDS must be between 0 and 86400")
             while True:
                 if not session_alive(session):
-                    fail("Namespace guardian exited unexpectedly")
+                    fail(session_failure_reason(session))
                 now = time.monotonic()
                 for conn, (_data, accepted_at) in list(pending.items()):
                     if now - accepted_at >= handshake_seconds:
@@ -1067,7 +1077,7 @@ def manager_main(name, expected_digest):
                 stop = False
                 for key, _mask in events:
                     if not session_alive(session):
-                        fail("Namespace guardian exited unexpectedly")
+                        fail(session_failure_reason(session))
                     if key.fileobj is server:
                         try:
                             conn, _ = server.accept()
@@ -1148,7 +1158,7 @@ def run(argv):
         with isolated_registration(session):
             result = run_user_application(session["namespace"], app)
             if not session_alive(session):
-                print("vpn-route: Namespace guardian exited unexpectedly", file=sys.stderr)
+                print("vpn-route: " + session_failure_reason(session), file=sys.stderr)
             return result
 
 
