@@ -78,6 +78,7 @@ class CLITests(unittest.TestCase):
                 captured['stdin_closed'] = True
 
         class FakeGuardian:
+            pid = os.getpid()
             stdin = FakeStdin()
             def __init__(self, argv, **kwargs):
                 captured['vopono'] = argv
@@ -137,6 +138,7 @@ class CLITests(unittest.TestCase):
         src = self.root / 'wireguard' / 'other.conf'
         src.write_text('[Interface]\nAddress=10.0.0.2/24\n[Peer]\nEndpoint = vpn.example:51888\n')
         class FakeGuardian:
+            pid = os.getpid()
             def __init__(self, argv, **kwargs):
                 self.stdin = mock.Mock()
                 config = Path(argv[argv.index('--custom')+1])
