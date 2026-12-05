@@ -118,6 +118,7 @@ class AWGTests(unittest.TestCase):
                 session_args = split(args[-1])
                 conf = Path(session_args[2])
                 captured["kind"] = session_args[1]
+                (conf.parent / 'helper-ready').touch()
                 (conf.parent / 'session-ready').touch()
                 import threading
                 def consume():
