@@ -513,6 +513,55 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertIn("added=1 updated=0 unchanged=0 removed=1",self.invoke("update","provider")[1])
         self.assertFalse(set(remaining)&set(self.store.load("provider")["profiles"]))
 
+    def test_name_allocation_for_all_protocols_and_normalized_collisions(self):
+        # Same endpoint with different protocol/label, and names requiring
+        # truncation and normalized collision handling.
+        entries=[]
+        for kind,auth in (("vless",{"uuid":UUID}),("vmess",{"uuid":UUID,"security":"auto"}),
+                          ("trojan",{"password":"synthetic-password"}),
+                          ("shadowsocks",{"method":"aes-256-gcm","password":"synthetic-password"})):
+            for label,host,port in (("Group","a.example",443),("Group","b.example",443),
+                                    ("Group","a.example",444),("group","a.example",443),
+                                    ("Other","a.example",443),("A"*100,"c.example",443),
+                                    ("A"*100,"d.example",443),("","a.example",443)):
+                entries.append((label,{"type":kind,"server":host,"server_port":port,**auth}))
+        first=sub.names_for(entries,{})
+        self.assertEqual(len(first),len(entries))
+        self.assertEqual(first,sub.names_for(list(reversed(entries)),{}))
+        self.assertEqual(first,sub.names_for(list(reversed(entries)),first))
+        for name,entry in first.items():
+            self.assertLessEqual(len(name),64)
+            if len(entry["identity"])==4:
+                self.assertNotIn("example",name)
+            else:
+                self.assertIn("example",name)
+
+    def test_legacy_rotation_and_public_name_validation(self):
+        from subscription_state import validate_public_names, StateError
+        self.add()
+        old=self.store.load("provider")
+        old["version"]=1
+        for e in old["profiles"].values():
+            e["identity"]=e["identity"][:2]
+        with self.store.writer("provider") as writer:
+            writer.publish(old)
+        self.fetch.return_value=FEED.replace(UUID.encode(),b"22222222-2222-4222-8222-222222222222")
+        self.assertIn("added=0 updated=1 unchanged=1 removed=0",self.invoke("update","provider")[1])
+        new=self.store.load("provider")
+        self.assertEqual(new["version"],2)
+        self.assertEqual(set(new["profiles"]),set(old["profiles"]))
+        for mode in ("label","slug"):
+            bad=json.loads(json.dumps(new))
+            if mode=="label":
+                bad["profiles"]["one"]["identity"][0]="synthetic-password"
+            else:
+                bad["profiles"]["synthetic-password"]=bad["profiles"].pop("one")
+            with self.assertRaisesRegex(StateError,"known authentication"):
+                validate_public_names(bad)
+        self.fetch.return_value=FEED.replace(b"#One",b"#synthetic-password")
+        self.assertEqual(self.invoke("update","provider")[0],1)
+        self.assertEqual(self.store.load("provider")["profiles"],new["profiles"])
+
     def test_endpoint_aware_duplicate_diagnostics(self):
         a=FEED.splitlines()[0]+b"\n"
         self.fetch.return_value=a
@@ -681,7 +730,8 @@ class SubscriptionIntegrationTests(unittest.TestCase):
                     self.assertEqual((a[4].get(timeout=5)[0],b[4].get(timeout=5)[0]),expected)
                     self.assertEqual("provider" in self.store.names(),final_exists)
                     if final_exists:
-                        actual = self.store.load("provider")["profiles"]["one"]["outbound"]["server"]
+                        actual = next(e["outbound"]["server"] for e in self.store.load("provider")["profiles"].values()
+                                      if e["outbound"]["type"]=="vless")
                         self.assertEqual(actual, "first.example" if second=="add" and first=="add" else "second.example")
                 finally:
                     a[2].set()
@@ -724,7 +774,8 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         digest = cli.profile_digest(snapshot)
         self.fetch.return_value = FEED.replace(b"one.example", b"new.example")
         self.assertEqual(self.invoke("update", "provider")[0], 0)
-        self.assertNotEqual(cli.profile_digest(path), digest)
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            cli.profile_digest(path)
         self.assertEqual(self.invoke("remove", "provider")[0], 0)
         work = self.root / "compiled"
         work.mkdir()
@@ -847,10 +898,14 @@ H4 = 456789""").replace("wg.example","awg.example")
                 same, data2 = cli.ensure_manager(name,"proxy",cli.profiles()[name][1])
                 self.assertEqual(data2["digest"],digest)
                 same.close()
-                self.fetch.return_value = FEED.replace(b"one.example", b"new.example")
+                self.fetch.return_value = FEED.replace(UUID.encode(), b"22222222-2222-4222-8222-222222222222")
                 self.assertEqual(self.invoke("update", "provider")[0], 0)
                 with self.assertRaisesRegex(ValueError, "changed"):
                     cli.ensure_manager(name, "proxy", cli.profiles()[name][1])
+                self.fetch.return_value = self.fetch.return_value.replace(b"one.example",b"new.example")
+                self.assertEqual(self.invoke("update","provider")[0],0)
+                self.assertNotIn(name,cli.profiles())
+                self.assertFalse(exited.is_set())
                 self.assertEqual(self.invoke("remove", "provider")[0], 0)
                 self.assertFalse(exited.is_set())
                 with mock.patch.object(cli, "namespace_exists", return_value=True):
@@ -925,11 +980,17 @@ H4 = 456789""").replace("wg.example","awg.example")
         self.add()
         name = "provider/one"
         digest = cli.profile_digest(cli.profiles()[name][1])
-        self.fetch.return_value = FEED.replace(b"one.example", b"new.example")
+        self.fetch.return_value = FEED.replace(UUID.encode(),b"22222222-2222-4222-8222-222222222222")
         self.assertEqual(self.invoke("update", "provider")[0], 0)
         with mock.patch.object(cli, "tunnel_session") as tunnel, \
              self.assertRaisesRegex(ValueError, "changed during"):
             cli.manager_main(name, digest)
+        tunnel.assert_not_called()
+        self.fetch.return_value=self.fetch.return_value.replace(b"one.example",b"new.example")
+        self.assertEqual(self.invoke("update","provider")[0],0)
+        with mock.patch.object(cli,"tunnel_session") as tunnel, \
+             self.assertRaisesRegex(ValueError,"disappeared during"):
+            cli.manager_main(name,digest)
         tunnel.assert_not_called()
 
     def test_profile_named_subscription_still_runs_explicitly(self):
