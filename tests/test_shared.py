@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import os
 import io
+import shutil
 import socket
 import subprocess
 import sys
@@ -184,6 +185,110 @@ class SharedTests(unittest.TestCase):
         m.stop_shared("wrk")
         thread.join(3)
         self.assertTrue(exited.is_set())
+        self.assertEqual(errors,[])
+
+    def test_actual_manager_guardian_helper_startup_cancel_and_revocation(self):
+        source = self.root/"profiles"/"wireguard"/"wrk.conf"
+        source.write_text("[Interface]\nAddress=10.0.0.2/24\n[Peer]\nEndpoint=192.0.2.1:51820\n")
+        helper = self.root/"helper"
+        helper.write_text("#!"+shutil.which("bash")+"\nset -eu\n"
+            'root="$FIXTURE_ROOT"; work="$(dirname "$2")"\n'
+            'touch "$root/helper-started"\n'
+            'if [[ ! -f "$root/allow-ready" ]]; then\n'
+            '  cat >/dev/null; touch "$root/cancel-cleaned"; exit 1\n'
+            'fi\n'
+            'touch "$work/helper-ready"\n'
+            'while [[ ! -f "$root/fail" ]]; do sleep .02; done\n'
+            'rm "$work/helper-ready"; touch "$root/revoked"\n'
+            'while [[ ! -f "$root/release" ]]; do sleep .02; done\n'
+            'touch "$root/teardown-done"; exit 1\n')
+        helper.chmod(0o700)
+        sudo = self.root/"sudo"
+        sudo.write_text("#!"+shutil.which("bash")+'\nshift\nexec "$@"\n')
+        sudo.chmod(0o700)
+        session = self.root/"session"
+        source_session = Path(m.__file__).with_name("session.sh")
+        session.write_text("#!"+shutil.which("bash")+"\n"+
+                           source_session.read_text().replace("/run/wrappers/bin/sudo",str(sudo)))
+        session.chmod(0o700)
+        vopono = self.root/"vopono"
+        vopono.write_text("#!"+sys.executable+"\nimport os,shlex,sys\nargs=shlex.split(sys.argv[-1])\nos.execv(args[0],args)\n")
+        vopono.chmod(0o700)
+        env = dict(VPN_ROUTE_SESSION_BIN=str(session),VPN_ROUTE_VOPONO_BIN=str(vopono),
+                   VPN_ROUTE_PRIVILEGED_BIN=str(helper),VPN_ROUTE_PROBE_URL="",FIXTURE_ROOT=str(self.root))
+        children=[]
+        real_popen=subprocess.Popen
+        def spawn(*args,**kwargs):
+            proc=real_popen(*args,**kwargs)
+            children.append(proc)
+            return proc
+        path,_,_=m.session_paths("wrk")
+        conn=None
+        with mock.patch.dict(os.environ,env), mock.patch.object(m.subprocess,"Popen",side_effect=spawn):
+            try:
+                # The actual child has entered the guardian before the
+                # deadline. Cancellation must close its existing FIFO.
+                with mock.patch.object(m,"SHARED_STARTUP_SECONDS",1.5):
+                    with self.assertRaisesRegex(ValueError,"failed to start"):
+                        m.ensure_manager("wrk","wireguard",source)
+                self.assertTrue((self.root/"helper-started").exists())
+                self.assertTrue((self.root/"cancel-cleaned").exists())
+                self.assertIsNotNone(children[0].poll())
+                self.assertFalse(path.exists())
+                # A fresh manager can now start; reusing it launches no child.
+                (self.root/"allow-ready").touch()
+                conn,meta=m.ensure_manager("wrk","wireguard",source)
+                with m.ensure_manager("wrk","wireguard",source)[0]:
+                    self.assertEqual(len(children),2)
+                self.assertTrue(path.exists())
+                (self.root/"fail").touch()
+                deadline=time.monotonic()+3
+                while not (self.root/"revoked").exists() and time.monotonic()<deadline:
+                    time.sleep(.02)
+                self.assertTrue((self.root/"revoked").exists())
+                with self.assertRaises((ValueError,OSError,ConnectionError)):
+                    m.connect_manager(path)
+                self.assertEqual(conn.recv(1),b"")
+                self.assertIsNone(children[1].poll(),"manager must await ongoing guardian teardown")
+                self.assertFalse((self.root/"teardown-done").exists())
+                (self.root/"release").touch()
+                self.assertNotEqual(children[1].wait(timeout=6),0)
+                self.assertTrue((self.root/"teardown-done").exists())
+                self.assertFalse(path.exists())
+            finally:
+                (self.root/"fail").touch()
+                (self.root/"release").touch()
+                if conn is not None:
+                    conn.close()
+                for proc in children:
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.wait(timeout=8)
+
+    def test_expected_startup_peer_and_socket_replacement(self):
+        thread, exited, errors = self.start_manager()
+        path,_,_=m.session_paths("wrk")
+        try:
+            with m.connect_manager(path)[0] as keeper:
+                with self.assertRaisesRegex(ValueError,"another manager"):
+                    m.connect_manager(path,expected_pid=os.getpid()+1)
+                self.assertTrue(thread.is_alive())
+                # A failed startup must not unlink a replacement socket.
+                old=m.socket_identity(path)
+                replacement=self.root/"replacement.sock"
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as other:
+                    other.bind(str(replacement))
+                    os.replace(replacement,path)
+                    m.unlink_owned_socket(path,old)
+                    self.assertTrue(path.is_socket())
+                    self.assertNotEqual(m.socket_identity(path),old)
+                    keeper.close()
+                    thread.join(3)
+                    self.assertTrue(exited.is_set())
+                    self.assertTrue(path.is_socket())
+                path.unlink()
+        finally:
+            thread.join(3)
         self.assertEqual(errors,[])
 
     def test_shared_runtime_disconnect_preserves_foreground_exit(self):
