@@ -101,6 +101,49 @@ exit 1
                 elif case=="timeout":
                     self.assertIn("TUN initialization timed out",result.stderr)
 
+    def test_standalone_quic_udp_guard_forwarding_and_cleanup_contract(self):
+        # Exercise the actual shell rule generation and cleanup ordering with
+        # only ip/nft/host calls stubbed. Never run privileged network setup.
+        source = SCRIPT.with_name("privileged.sh").read_text()
+        start = source.index("# Namespace egress deny")
+        end = source.index("if [[ \"$kind\" == amneziawg ]]; then\n  wan_gateway=",start)
+        cleanup_start = source.index("stop_child() {")
+        cleanup_end = source.index("\ntrap cleanup EXIT",cleanup_start)
+        script = """
+kind=proxy
+network=udp
+wan_iface=veth0
+host_iface=veth-host
+server_ip=192.0.2.1
+server_port=443
+rule_tag=vpn-route:fixture
+guard_installed=false
+sing_pid=''
+awg_pid=''
+root_proxy_dir=''
+mock_nft() {
+  printf 'ns %s\\n' "$*"
+  if [[ "$*" == '-f -' ]]; then cat; fi
+}
+host_nft() { printf 'host %s\\n' "$*"; }
+gc_stale() { :; }
+cleanup_by_tag() { printf 'cleanup %s\\n' "$1"; }
+VPN_ROUTE_NFT=mock_nft
+VPN_ROUTE_IP=false
+""" + source[start:end] + source[cleanup_start:cleanup_end] + "\ncleanup\n"
+        result = subprocess.run(["bash","-c","set -euo pipefail\n"+script],
+                                capture_output=True,text=True,timeout=5)
+        self.assertEqual(result.returncode,0,result.stderr)
+        output = result.stdout
+        self.assertIn('policy drop',output)
+        self.assertIn('ns add rule inet vpn_route_guard output oifname veth0 ip daddr 192.0.2.1 udp dport 443 accept',output)
+        self.assertNotIn('tcp dport 443',output)
+        self.assertIn('host insert rule inet filter forward iifname veth-host ip daddr 192.0.2.1 udp dport 443',output)
+        self.assertIn('host insert rule inet filter forward oifname veth-host ip saddr 192.0.2.1 udp sport 443',output)
+        self.assertLess(output.index('ns insert rule inet vpn_route_guard output counter drop'),
+                        output.index('cleanup vpn-route:fixture'))
+        self.assertNotIn('delete table inet vpn_route_guard',output)
+
     def test_guardian_detects_helper_failure_after_readiness(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
