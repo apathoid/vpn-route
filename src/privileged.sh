@@ -11,7 +11,18 @@ host_nft() { "$VPN_ROUTE_NSENTER" --net=/proc/1/ns/net -- "$VPN_ROUTE_NFT" "$@";
 # marker for the untagged Box.Start completion event. Drain the pipe after it.
 scan_proxy_start() {
   local marker="$1" line
-  local event='^[+-][0-9]{4} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO sing-box started \([0-9]+(\.[0-9]+)?s\)
+  local event='^[+-][0-9]{4} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO sing-box started \([0-9]+(\.[0-9]+)?s\)$'
+  while IFS= read -r line; do
+    if [[ "$line" =~ $event ]]; then
+      : > "$marker"
+      cat >/dev/null
+      return
+    fi
+  done
+}
+
+wait_proxy_tun() {
+  local pid="$1" marker="$2" attempt
   for ((attempt=0; attempt<100; attempt++)); do
     if ! kill -0 "$pid" 2>/dev/null; then
       echo 'vpn-route: sing-box exited before TUN initialization' >&2
