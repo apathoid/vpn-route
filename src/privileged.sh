@@ -84,8 +84,16 @@ if [[ "${1:-}" == '--enter' ]]; then
     echo 'vpn-route: namespace not found' >&2
     exit 2
   fi
-  if ! "$VPN_ROUTE_IP" netns exec "$target_ns" "$VPN_ROUTE_NFT" list chain inet vpn_route_guard output >/dev/null; then
+  if ! guard="$("$VPN_ROUTE_IP" netns exec "$target_ns" "$VPN_ROUTE_NFT" -j list chain inet vpn_route_guard output)"; then
     echo 'vpn-route: refusing entry: namespace kill switch is missing' >&2
+    exit 2
+  fi
+  # Check the privileged guard, not a caller-owned readiness marker.
+  if ! "$VPN_ROUTE_JQ" -e '
+    any(.nftables[]; .chain? | select(.name == "output" and .policy == "drop"))
+    and (any(.nftables[]; .rule? | select(.comment == "vpn-route:teardown")) | not)
+  ' <<< "$guard" >/dev/null; then
+    echo 'vpn-route: refusing entry: namespace guard is not accepting applications' >&2
     exit 2
   fi
   user_groups="$(id -G "$SUDO_USER" | tr ' ' ',')"
@@ -103,18 +111,19 @@ fi
 # Remove rules left by crashed sessions, but only for the invoking UID and
 # only if their namespace no longer exists. Never flush the ruleset.
 cleanup_by_tag() {
-  local tag="$1" handles handle
+  local tag="$1" handles handle result=0
   handles="$(host_nft -j -a list chain inet filter forward 2>/dev/null |
     "$VPN_ROUTE_JQ" -r --arg prefix "$tag:" '
       .nftables[].rule?
       | select(.comment != null and (.comment | startswith($prefix)))
       | .handle
-    ' 2>/dev/null)" || return 0
+    ' 2>/dev/null)" || return 1
   while IFS= read -r handle; do
     if [[ "$handle" =~ ^[0-9]+$ ]]; then
-      host_nft delete rule inet filter forward handle "$handle" 2>/dev/null || true
+      host_nft delete rule inet filter forward handle "$handle" 2>/dev/null || result=1
     fi
   done <<< "$handles"
+  return "$result"
 }
 
 gc_stale() {
@@ -125,7 +134,7 @@ gc_stale() {
     [[ "$netns" =~ ^vo_vr[0-9a-f]{6}-u([0-9]+)$ ]] || continue
     [[ "${BASH_REMATCH[1]}" == "$SUDO_UID" ]] || continue
     if ! grep -Fxq -- "$netns" <<< "$current"; then
-      cleanup_by_tag "vpn-route:$netns"
+      cleanup_by_tag "vpn-route:$netns" || true
     fi
   done < <(host_nft -j -a list chain inet filter forward 2>/dev/null |
     "$VPN_ROUTE_JQ" -r '.nftables[].rule?.comment? // empty | capture("^vpn-route:(?<ns>vo_vr[0-9a-f]{6}-u[0-9]+):").ns' 2>/dev/null | sort -u)
@@ -288,27 +297,42 @@ stop_child() {
   wait "$pid" 2>/dev/null || true
 }
 cleanup() {
+  local result=$?
   trap - EXIT
-  # Leave the guard in the namespace even if applications still hold it.
-  # Close all egress before stopping any backend or removing host exceptions.
+  trap '' INT TERM
+  # The guard is privileged; the caller-owned marker is not.
+  # Withdraw admission before waiting for any children, regardless of errors.
+  if ! "$VPN_ROUTE_SETPRIV" --reuid "$SUDO_UID" --regid "$sudo_gid" \
+      --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+      --no-new-privs rm -f -- "$workdir/helper-ready"; then
+    echo 'vpn-route: unable to revoke helper readiness' >&2
+    result=1
+  fi
   if [[ "$guard_installed" == true ]]; then
-    if ! "$VPN_ROUTE_NFT" insert rule inet vpn_route_guard output counter drop &&
+    if ! "$VPN_ROUTE_NFT" insert rule inet vpn_route_guard output counter drop comment '"vpn-route:teardown"' &&
        ! "$VPN_ROUTE_IP" link set dev "$wan_iface" down; then
-      echo 'vpn-route: unable to close namespace egress during teardown' >&2
+      echo 'vpn-route: namespace egress closure unconfirmed' >&2
+      result=1
     fi
   fi
+  # Revoke pinned host exceptions even if both namespace operations failed.
+  # Never remove the original guard. Do not wait on a child before this step.
+  if ! cleanup_by_tag "$rule_tag"; then
+    echo 'vpn-route: scoped forwarding cleanup failed' >&2
+    result=1
+  fi
   if [[ -n "$sing_pid" ]]; then
-    stop_child "$sing_pid"
+    stop_child "$sing_pid" || result=1
   fi
   if [[ -n "$awg_pid" ]]; then
-    stop_child "$awg_pid"
-    "$VPN_ROUTE_IP" link del dev "$awg_iface" 2>/dev/null || true
+    stop_child "$awg_pid" || result=1
+    "$VPN_ROUTE_IP" link del dev "$awg_iface" 2>/dev/null || result=1
   fi
-  cleanup_by_tag "$rule_tag"
   if [[ -n "$root_proxy_dir" ]]; then
-    rm -f -- "$root_proxy_dir/config.json" "$root_proxy_dir/backend-started"
-    rmdir -- "$root_proxy_dir"
+    rm -f -- "$root_proxy_dir/config.json" "$root_proxy_dir/backend-started" || result=1
+    rmdir -- "$root_proxy_dir" || result=1
   fi
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
