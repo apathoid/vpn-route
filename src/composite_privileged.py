@@ -651,9 +651,14 @@ def main():
         cleanup()
 
 
-if __name__ == '__main__':
+def entrypoint():
     try:
         main()
     except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError, InterruptedError) as exc:
         print('vpn-route composite:', exc, file=sys.stderr)
-        sys.exit(1)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(entrypoint())
