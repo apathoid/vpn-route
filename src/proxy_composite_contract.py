@@ -258,6 +258,10 @@ def tunnel_config(outbound, index):
 def standalone_config(outbound, log_level='warn'):
     if log_level not in ('trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'):
         raise ValueError('invalid proxy log level')
+    # The private readiness scanner needs the native INFO startup event.
+    # Higher thresholds cannot suppress it; no raw output is exposed.
+    if log_level not in ('trace', 'debug', 'info'):
+        log_level = 'info'
     return {
         'log': {'level': log_level, 'timestamp': True},
         'dns': {'servers': [{'tag': 'remote-dns', 'type': 'https', 'server': '1.1.1.1',
