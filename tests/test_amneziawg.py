@@ -109,6 +109,7 @@ class AWGTests(unittest.TestCase):
         class FakeIn:
             def close(self): pass
         class FakeGuardian:
+            pid = os.getpid()
             stdin = FakeIn()
             def __init__(self, args, **kwargs):
                 captured["cmd"] = args
