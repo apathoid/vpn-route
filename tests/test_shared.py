@@ -434,6 +434,15 @@ class SharedTests(unittest.TestCase):
         for prefix in ("vpn-route: Composite profile: ","vpn-route composite: unsafe DNS policy: "):
             log.write_text("private-sentinel\n"+prefix+reason+"\n")
             self.assertEqual(m.safe_startup_reason([log]),prefix.split(": ",1)[1]+reason)
+            def launch(*args,**kwargs):
+                kwargs["stdout"].write(("private-sentinel\n"+prefix+reason+"\n").encode())
+                kwargs["stdout"].flush()
+                return mock.Mock(poll=lambda:1)
+            with mock.patch.object(m,"connect_manager",side_effect=FileNotFoundError), \
+                 mock.patch.object(m.subprocess,"Popen",side_effect=launch), \
+                 self.assertRaisesRegex(ValueError,"Composite DNS policy requires TCP") as caught:
+                m.ensure_manager("wrk","wireguard",self.root/"profiles"/"wireguard"/"wrk.conf")
+            self.assertNotIn("private-sentinel",str(caught.exception))
 
     def test_stop_refuses_to_break_another_application(self):
         thread, exited, errors = self.start_manager()

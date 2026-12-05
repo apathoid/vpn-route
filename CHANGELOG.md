@@ -65,3 +65,9 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Materialize SIP002 v2ray-plugin TLS host default; accept a single trailing SIP003 separator, classify recognized unsupported source options safely and keep manual/root restrictions.
 - Reject incompatible composite plaintext DNS via TCP-only plugin role before network setup; explicit DoH remains supported.
 - Provide specific safe conversion errors, all-unsupported aggregate reasons and skipped entry context on failed update.
+
+## Unreleased — C02R.6 composite network and runtime lifecycle
+
+- Validate composite DNS assignments against all proxy payload networks: plain DNS requires UDP, DoH requires TCP; endpoint transport is independent.
+- Stop accepting attachments immediately after shared stop acknowledgement; CLI reports stop requested, not teardown completed.
+- Keep composite cleanup progressing after output reader initialization/join failures, including expected TUN interface cleanup and safe failure diagnostics.

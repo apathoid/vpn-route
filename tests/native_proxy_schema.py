@@ -67,6 +67,23 @@ more_manual = [("manual-quic", {"type":"vmess","server":"example.invalid","serve
 validate_profiles(more_manual, contract)
 print("Manual QUIC UDP, native network list, Shadowsocks UDP-over-TCP and multiplex PASS")
 
+# R39: prove the manual payload-network matrix consists of real supported
+# native configurations. This is schema validation, not DNS connectivity.
+network_entries = []
+for kind, auth in (("vless", {"uuid":uuid}), ("vmess", {"uuid":uuid,"security":"auto"}),
+                   ("trojan", {"password":"synthetic-password","tls":{"enabled":True}}),
+                   ("shadowsocks", {"method":"aes-256-gcm","password":"synthetic-password"})):
+    for i, network in enumerate((None, [], "tcp", ["tcp"], "udp", ["udp"],
+                                 ["tcp","udp"], ["udp","tcp"])):
+        source = {"type":kind,"server":"example.invalid","server_port":443,**auth}
+        if network is not None:
+            source["network"] = network
+        network_entries.append((f"{kind}-{i}",source))
+network_entries.append(("quic-tcp-payload",{"type":"vmess","server":"example.invalid","server_port":443,
+                         "uuid":uuid,"security":"auto","network":"tcp","transport":{"type":"quic"}}))
+validate_profiles(network_entries,contract)
+print("R39 native payload network matrix (33 configurations) PASS")
+
 from urllib.parse import quote
 plugin_entries=[]
 for label, opts in (("ws","v2ray-plugin"),("wss","v2ray-plugin;tls;host=ws.example;path=/ws;mux=0"),("wss-default","v2ray-plugin;tls;")):
