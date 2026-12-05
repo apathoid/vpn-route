@@ -1,4 +1,30 @@
-# STATUS — C02R.5 subscription compatibility / historical evidence
+# STATUS — C02R.6 composite network and lifecycle / historical evidence
+
+## C02R.6 — Composite Network Compatibility & Runtime Lifecycle Remediation (2026-12-05)
+
+Baseline `346770402452e7213828074f915c321088ddf2ea`; branch `feature/proxy-subscriptions`. Scope R39–R43. Baseline CI 47538782693 both jobs SUCCESS. User-provided review and remediation plan leave R31–R38 accepted in their scope and defer native acceptance.
+
+| Scope | Implementation/evidence |
+|---|---|
+| R39 | FIXED: common DNS contract derives payload network from compiled/captured validated native outbound.network; absent/empty list means TCP+UDP per pinned sing-box v1.14.4 NetworkList.Build. Plain DNS requires UDP, DoH TCP. Both default/split; no manifest flag, no endpoint transport inference, no structural relaxation or automatic fallback. |
+| R40 | FIXED: both serve call sites break current selector batch immediately on accepted stop; deterministic stop→attach and attach→stop cases, pending and immediate accept paths. No IPC/lifecycle state machine change. |
+| R41 | FIXED: CLI reports shared tunnel stop requested, not teardown completed; same acknowledgement, exit code and refusal/error behavior. |
+| R42 | FIXED: register validated expected TUN immediately after process registration, before reader creation/start; register reader before start, fixed RuntimeError startup reason, local join/is_alive RuntimeError handling, subsequent readers/interfaces still cleaned, nonzero failure. Critical order unchanged. |
+| R43 | VERIFIED at runtime checkpoint (rootless and packaged native schema); extended native network matrix and startup diagnostic fixture added afterward, evidence below. |
+
+### Observed evidence
+
+- Runtime checkpoint `4a2c08a5c84ea6bdf26b5321819cca773fcd1cdb`, [CI 47563649134](https://github.com/apathoid/vpn-route/actions/runs/47563649134): both jobs SUCCESS; 246/246 tests (24.510s normal, 45.806s Nix). Native schema, flake check, package build, installed help/completion, module evaluation and lock diff PASS. Native 1.14.4. Unmodified 452 URI workload imported 419/33 unsupported, equivalent update unchanged=419 and seven native processes per sync. Benchmark retained, no performance optimization or new workload.
+- `02a3bd2325cda6137d1774ae94ad6846242211be`, CI 47563894369: normal regression 246/246 PASS; added native network matrix batch failed. Upstream QUIC client requires TLS; the new QUIC test fixture omitted it. Corrected both rootless/native QUIC fixtures, no production workaround. This is a new test fixture issue, not a production regression.
+- Extended verification checkpoint `02e5a9e3fb0cc901e14ef37ec9d0a76b75c8e1b8`, [CI 47564033154](https://github.com/apathoid/vpn-route/actions/runs/47564033154): normal regression SUCCESS 246/246 (24.366s); Nix in progress at recording.
+- Five new test methods: payload matrix over four native protocols, both roles and TCP/UDP combinations; actual root entrypoint with mocked networking and tampered DNS manifest; deterministic selector batches; acknowledgement errors; safe shared startup reason; reader failure/timeout/continuation/order and actual unstarted Thread. Native schema matrix comprises 33 configurations, separate from unchanged full-feed workload.
+- Three production files only: cli.py, composite_dns_contract.py, composite_privileged.py. No converter/state/HTTP/identity, backend pin, Nix lock, sudo authority, CI architecture or other runtime changes.
+
+### Acceptance
+
+A01–A08 PASS rootless/Nix at runtime checkpoint; A09–A12 UNVERIFIED native; A13 PARTIAL; A14 UNVERIFIED; A15–A17 PASS fixtures; A18 PASS native schema at runtime checkpoint; A19–A24 PASS rootless; A25–A26 PASS for tested rootless lifecycle/snapshot/role scenarios, native pending; A27 PARTIAL (native security/egress pending); A28–A29 PASS at runtime checkpoint; A30 UNVERIFIED. Extended matrix outcome is recorded separately above.
+
+Limitations: no native privileged network, actual DNS connectivity, real provider credentials or real Xeovo import/handshake. DNS check is a necessary payload capability check, not proof of reachability or plain DNS TCP fallback. Reader changes address the specified partial initialization path, not a general atomic resource registration guarantee across arbitrary asynchronous interruption (e.g. existing Popen-to-registration window). Existing unbounded safe cleanup compromise unchanged. Local Nix unavailable; actual GitHub CI is execution evidence. SIP003 edge cases, logging options, capability enumeration and Hysteria2 unchanged. Native acceptance remains the next priority.
 
 ## C02R.5 — Subscription Format Compatibility & Final Diagnostics (2026-12-05)
 
