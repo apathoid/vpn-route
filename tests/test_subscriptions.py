@@ -438,7 +438,17 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertIn("provider/germany-1",out.getvalue())
         entries = cli.profiles()
         dig = cli.profile_digest(entries["provider/sweden"][1])
-        self.assertIn("sweden", [v for _,v,_ in cli.completion_suggestions(["run","provider"])])
+        for command in ("run","check"):
+            self.assertIn("sweden", [v for _,v,_ in cli.completion_suggestions([command,"provider"])])
+        with mock.patch.object(cli,"ensure_manager",return_value=(
+                mock.Mock(recv=mock.Mock(side_effect=BlockingIOError)),{"namespace":"fixture"})) as manager, \
+             mock.patch.object(cli,"run_user_application",return_value=0):
+            self.assertEqual(cli.main(["run","provider/sweden","--","true"]),0)
+            self.assertEqual(cli.profile_digest(manager.call_args.args[2]),dig)
+        with mock.patch.object(cli,"check_profile",return_value=0) as check, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["check","provider/sweden"]),0)
+            self.assertEqual(check.call_args.args[0],"provider/sweden")
         self.fetch.return_value = (f"vless://{UUID}@two.example:443?security=none#Germany%201\n"
                                   "trojan://synthetic-password@one.example:443#Sweden\n").encode()
         policy = {"connections":{"default":"provider/sweden","work":"provider/germany-1"}}
@@ -453,7 +463,15 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertEqual(failed["version"],1)
         self.assertEqual(failed["profiles"],json.loads(fixture)["profiles"])
         self.check.side_effect=None
-        code, out, err = self.invoke("update","provider")
+        # A failed atomic replacement must not upgrade even after all schema
+        # checks. An already-open reader still sees the old complete document.
+        import subscription_state
+        with mock.patch.object(subscription_state.os,"replace",side_effect=OSError("private-sentinel")):
+            self.assertEqual(self.invoke("update","provider")[0],1)
+        self.assertEqual(self.store.load("provider"),failed)
+        with path.open("rb") as reader:
+            code, out, err = self.invoke("update","provider")
+            self.assertEqual(json.load(reader),failed)
         self.assertEqual(code,0,(out,err))
         self.assertIn("added=0 updated=0 unchanged=2 removed=0",out)
         upgraded=self.store.load("provider")
@@ -550,6 +568,11 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         new=self.store.load("provider")
         self.assertEqual(new["version"],2)
         self.assertEqual(set(new["profiles"]),set(old["profiles"]))
+        # A fallback slug can itself equal a known short password even when
+        # the source label does not contain it.
+        with self.assertRaisesRegex(StateError,"known authentication"):
+            sub.names_for([("🚀",{"type":"trojan","server":"example.invalid",
+                                 "server_port":443,"password":"trojan"})],{})
         for mode in ("label","slug"):
             bad=json.loads(json.dumps(new))
             if mode=="label":
@@ -595,12 +618,16 @@ class SubscriptionIntegrationTests(unittest.TestCase):
             e["identity"]=e["identity"][:2]
         with self.store.writer("provider") as writer:
             writer.publish(legacy)
-        for payload in (FEED+node("a.example",True)+b, FEED+a+node("a.example",True),
-                        FEED+a+node("c.example",True)*2):
+        for payload,diagnostic in ((FEED+node("a.example",True)+b,"entry 3 (shadowsocks): Previously supported"),
+                                  (FEED+a+node("a.example",True),"entries 3 and 4 (shadowsocks): Ambiguous"),
+                                  (FEED+a+node("c.example",True)*2,"entries 4 and 5 (shadowsocks): Ambiguous")):
             self.fetch.return_value=payload
             code,out,err=self.invoke("update","provider")
             self.assertEqual(code,1,(out,err))
             current=self.store.load("provider")
+            self.assertIn(diagnostic,err)
+            self.assertNotIn("a.example",err)
+            self.assertNotIn("Germany",err)
             self.assertEqual(current["version"],1)
             self.assertEqual(current["profiles"],legacy["profiles"])
         self.fetch.return_value=FEED+a+b
@@ -608,6 +635,10 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertEqual(self.store.load("provider")["version"],2)
         self.fetch.return_value=FEED+b+node("d.example",True)
         self.assertIn("added=0 updated=0 unchanged=3 removed=1 unsupported=1",self.invoke("update","provider")[1])
+        with self.store.writer("legacy") as writer:
+            writer.publish(legacy)
+        self.assertEqual(self.invoke("remove","legacy")[0],0)
+        self.assertEqual(self.store.names(),["provider"])
 
     def test_read_proxy_preserves_safe_resolution_reason(self):
         self.add()
