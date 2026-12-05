@@ -1,4 +1,33 @@
-# STATUS — C02R.4 mixed subscription / historical evidence
+# STATUS — C02R.5 subscription compatibility / historical evidence
+
+## C02R.5 — Subscription Format Compatibility & Final Diagnostics (2026-12-05)
+
+Baseline `334448e414707ac035b590d1c9237329849d78e9`; branch `feature/proxy-subscriptions`. Scope R31–R38 except R35. User reports 74 VLESS URI with matching duplicate WebSocket path in a 452-entry feed; all 419 individually supported entries converted after local normalization. This is user-reported conversion evidence, not full real-feed publication/schema/connection evidence.
+
+| Scope | Implementation/evidence |
+|---|---|
+| R31 | SOURCE VERIFIED original v2ray-plugin main.go at 7d70ea7a51a79f91f53a490cca40556fa744ce90 versus native v1.14.4. SIP002 materializes host=cloudfront.com for TLS; manual/root native TLS without host remains rejected. Explicit/implicit equivalence and native schema tested. |
+| R32 | FIXED: exactly one trailing separator after options; source-only known fastOpen/loglevel/disableAccessLog classified unsupported; Hysteria2 transport password only transient for public-name checks; unknown/forbidden/ambiguous options remain fatal. |
+| R33 | FIXED: common DNS contract derives TCP-only plugin role from actual compiled/captured validated outbound, not endpoint network; default/split plaintext reject, DoH/no assigned upstream accept; privileged main entrypoint fixture rejects incompatible manifest before network effects. No new manifest metadata or DNS fallback. |
+| R34 | FIXED: aggregate all-unsupported reasons; skip index and fixed reason in identity-transition/duplicate diagnostics; last known good policy unchanged. |
+| R35 | UNCHANGED by directive; existing method/fingerprint enumeration retained. |
+| R36 | FIXED: VLESS/Trojan ws redundant path only if exact single-decoded equality to nonempty query path; conflict/duplicate/malformed/non-WS rejected; canonical bytes, identity, names, digest, shared admission and composite snapshot equivalence verified. |
+| R37 | FIXED: _error requires explicit reason; expected URI/encoding/JSON/field validation diagnostics are fixed and safe, unexpected exceptions remain fatal with generic safe fallback. |
+| R38 | VERIFIED rootless and native schema; existing 452 URI workload expanded with 74 duplicated WS paths; real packaged schema and atomic publish/update verified. Real connectivity/native egress pending. |
+
+### Observed evidence
+
+- Initial implementation `32ff771b9812b55d982cb9f4051290f787318c54`, CI 47537944732: one new assertion expected the wrong existing fixed secret-name diagnostic; corrected. Subsequent `cb05b4a5beed650791f4ef3bf1eff022210f37fb`, CI 47538167632: normal regression 241/241 PASS, Nix regression failed new manager admission fixture because it assumed ambient XDG_RUNTIME_DIR; fixture now creates its own mode-0700 runtime directory. No production workaround for test environment.
+- Final runtime checkpoint `7a591abe872976cdb7fca1cabf4e1824319e9a88`, [CI 47538345468](https://github.com/apathoid/vpn-route/actions/runs/47538345468): regression/Nix SUCCESS; 241/241 tests (21.963s normal, 36.155s Nix). Native schema, flake check, package build, module evaluation, completion, installed help and lock diff PASS. Native sing-box remains 1.14.4.
+- Synthetic 452 URI production synchronization (HTTP fetch substituted): 419 imported, 33 unsupported. 74 redundant WS VLESS paths, 20 other VLESS, 133 Trojan, 59 ordinary SS, 59 SS plugin, 74 VMess, 33 Hysteria2. Actual native schema validation: 7 subprocesses; conversion 0.0200s, native validation 0.4740s, publication 0.0211s, total 0.5691s. Single sample; not an HTTP/real provider benchmark.
+- Equivalent update: `added=0 updated=0 unchanged=419 removed=0 unsupported=33`; 7 additional actual native subprocesses and identical persisted profiles. Rootless fixtures verify actual digest calculation for managed and composite profiles plus manager admission. No real network/privileged operations.
+- Documentation-only commits after runtime checkpoint. No Nix dependency, lock, sudo policy, state version, identity contract, lifecycle or CI architecture changes.
+
+### Acceptance
+
+A01–A08 PASS rootless/Nix; A09–A12 UNVERIFIED native; A13 PARTIAL; A14 UNVERIFIED; A15–A17 PASS fixtures; A18 PASS native schema (not handshake); A19–A24 PASS rootless; A25–A26 PASS for tested rootless lifecycle/snapshot/role scenarios, native pending; A27 PARTIAL (native security/egress pending); A28–A29 PASS at runtime checkpoint; A30 UNVERIFIED.
+
+Limits: source-only logging options deliberately skipped, strict SIP003 subset (no complex escaping/unknown options), manual TLS plugin without explicit host remains rejected. Composite plugin role requires DoH for assigned DNS; no automatic policy change. No real feed or credentials obtained, no real Xeovo import/handshake or native network acceptance executed. Local environment lacks Nix/sing-box; actual CI is execution evidence. Next step: user repeats real subscription add/update and then native acceptance with private credentials in agreed environment.
 
 ## C02R.4 — Mixed Subscription Compatibility & Native Shadowsocks Plugin Support (2026-12-05)
 
