@@ -646,6 +646,7 @@ H4 = 456789""").replace("wg.example","awg.example")
         (self.profiles / "proxy" / "subscription.json").write_text("{}")
         class Conn:
             def close(self): pass
+            def recv(self, *args): raise BlockingIOError
         with mock.patch.object(cli, "ensure_manager", return_value=(Conn(), {"namespace":"test"})), \
              mock.patch.object(cli, "run_user_application", return_value=42) as run:
             self.assertEqual(cli.main(["run", "subscription", "--", "echo", "--help"]), 42)
