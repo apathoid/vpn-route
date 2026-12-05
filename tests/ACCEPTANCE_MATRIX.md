@@ -19,7 +19,7 @@ Rootless regression подтверждает только наблюдаемые
 | A13 | No private profile data in repository/store; installation requires explicit authorization | Review source tree, module/sudo package, check store inputs, synthetic fixtures only |
 | A14 | Privileged input validation and no unauthorized host effects (including malformed/mutated files, symlinks, TOCTOU and config extensions) | Independent security review and native negative tests in VM; no real user data |
 
-| A15 | Manual subscription add/list/remove, hidden URL input and stdin | Rootless CLI + private state fixtures; duplicate/failed add, no partial registration |
+| A15 | Manual subscription add/list/remove, hidden URL input and stdin | Rootless CLI + private state fixtures; duplicate/failed add, ordinary URL path/query, short credentials, no partial registration |
 | A16 | Bounded HTTPS fetch, certificate validation, UA, safe redirects | Local HTTP(S) fixtures: timeout/size/TLS/HTTP errors, no secret diagnostics |
 | A17 | Plain and Base64 URI lists for VLESS/VMess/Trojan/Shadowsocks | Converter golden fixtures, absent/empty defaults, known unsupported vs unknown schemes and malformed handling |
 | A18 | Preserve REALITY, Vision, TLS/uTLS and supported transport semantics | Golden fixtures + actual pinned sing-box schema check; handshake A30 |
@@ -28,10 +28,10 @@ Rootless regression подтверждает только наблюдаемые
 | A21 | Last known good on failed sync, digest unchanged on no-op | HTTP/conversion/validation failure, unchanged metadata-only update |
 | A22 | Serialized same-subscription writers, independent others, coherent readers | Real multi-process CLI add/add, update/update, update/remove, remove/add, independent writer and coherent reader/snapshot tests |
 | A23 | Manual profile ownership and collisions, private per-user/profileDir state | Discovery/storage negative fixtures, manual bytes unchanged |
-| A24 | Unified profile discovery, run/check/list and local completion | Existing CLI/completion regressions, conflict/corruption recovery, reserved command escape |
-| A25 | No interference with active shared/isolated sessions | Runtime lifecycle fixtures incl. managed shared/isolated update/remove/re-add, stop deleted idle session and TUN/probe ordering; native A09–A12 separate |
+| A24 | Unified profile discovery, run/check/list and local completion | Existing CLI/completion regressions, conflict/corruption recovery, C02 v1 fixture, sensitive legacy explicit update/remove, reserved command escape |
+| A25 | No interference with active shared/isolated sessions | Runtime lifecycle fixtures incl. managed shared/isolated update/remove/re-add, stop deleted idle session, helper/guardian failure, admission/restart/status, native Box.Start event/TUN/probe ordering; native A09–A12 separate |
 | A26 | Same snapshot for digest and runtime, composite dependencies | Forced update races, same-subscription dependencies, missing references, pairings/roles |
-| A27 | Untrusted input boundaries, safe secret handling and independent validated/use-bound proxy config | Rootless negative fixtures, safe manual compatibility and native schema batch equivalence; independent native A14 checks; no full PASS from mocks |
+| A27 | Untrusted input boundaries, safe secret handling and independent validated/use-bound proxy config | Rootless negative fixtures, exact safe diagnostics, QUIC UDP guard/forwarding/teardown, inline TLS schema and batch equivalence; independent native A14 checks; no full PASS from mocks |
 | A28 | Manual update NAME and update --all; independent failures, offline discovery | CLI/HTTP fixtures, sequential all updates, aggregate exit code, no scheduler |
 | A29 | Locked reproducible package, immutable dependency and no regressions | scripts/check.sh, nix flake check/build, installed smoke, CI evidence |
 | A30 | Real subscription and VLESS + REALITY connectivity, shared/isolated/composite | Agreed native environment, actual egress/DNS/guard/cleanup; record backend versions and results |
