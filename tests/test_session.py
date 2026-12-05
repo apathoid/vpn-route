@@ -191,6 +191,95 @@ VPN_ROUTE_IP=false
                     proc.kill()
                     proc.communicate(timeout=3)
 
+    def test_guardian_withdraws_ready_while_helper_still_cleaning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            conf = root/"sing-box.json"
+            conf.touch()
+            stop = root/"stop.fifo"
+            os.mkfifo(stop,0o600)
+            helper = root/"helper"
+            helper.write_text("#!"+shutil.which("bash")+"\nset -eu\n"
+                              'root="$(dirname "$2")"\n'
+                              'touch "$root/helper-ready"\n'
+                              'while [[ ! -f "$root/fail" ]]; do sleep .02; done\n'
+                              'rm "$root/helper-ready"\n'
+                              'touch "$root/drop-installed"\n'
+                              'while [[ ! -f "$root/release" ]]; do sleep .02; done\n'
+                              'touch "$root/helper-ended"\nexit 1\n')
+            helper.chmod(0o700)
+            sudo = root/"sudo"
+            sudo.write_text("#!"+shutil.which("bash")+'\nshift\nexec "$@"\n')
+            sudo.chmod(0o700)
+            session = root/"session.sh"
+            session.write_text(SCRIPT.read_text().replace("/run/wrappers/bin/sudo",str(sudo)))
+            proc = subprocess.Popen(["bash",str(session),"proxy",str(conf),"192.0.2.1","443",
+                "tcp","",str(stop),str(os.getpid()),"hold"],
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                env=dict(os.environ,VPN_ROUTE_PRIVILEGED_BIN=str(helper)))
+            try:
+                deadline = time.monotonic()+5
+                while not (root/"session-ready").is_file() and time.monotonic()<deadline:
+                    time.sleep(.02)
+                self.assertTrue((root/"session-ready").is_file())
+                (root/"fail").touch()
+                deadline = time.monotonic()+4
+                while (root/"session-ready").exists() and time.monotonic()<deadline:
+                    time.sleep(.02)
+                self.assertFalse((root/"session-ready").exists())
+                self.assertTrue((root/"drop-installed").exists())
+                self.assertFalse((root/"helper-ended").exists())
+                self.assertIsNone(proc.poll(), "guardian must wait for privileged cleanup")
+                (root/"release").touch()
+                _, err = proc.communicate(timeout=5)
+                self.assertNotEqual(proc.returncode,0)
+                self.assertIn(b"helper readiness revoked",err)
+            finally:
+                (root/"fail").touch()
+                (root/"release").touch()
+                if proc.poll() is None:
+                    proc.communicate(timeout=5)
+
+    def test_standalone_cleanup_negative_paths(self):
+        source = SCRIPT.with_name("privileged.sh").read_text()
+        start = source.index("stop_child() {")
+        end = source.index("\ntrap cleanup EXIT", start)
+        for marker, drop, wan, host in ((0,0,0,0),(0,1,0,0),(0,1,1,0),(1,0,0,0),(0,1,1,1)):
+            with self.subTest(marker=marker,drop=drop,wan=wan,host=host):
+                body = """
+guard_installed=true
+workdir=/unused
+SUDO_UID=1000
+sudo_gid=1000
+wan_iface=veth0
+sing_pid=123
+awg_pid=''
+rule_tag=vpn-route:fixture
+root_proxy_dir=''
+mock_setpriv() { echo revoke; return "$MARKER"; }
+mock_nft() { echo drop; return "$DROP"; }
+mock_ip() { echo wan-down; return "$WAN"; }
+cleanup_by_tag() { echo forwarding; return "$HOST"; }
+VPN_ROUTE_SETPRIV=mock_setpriv
+VPN_ROUTE_NFT=mock_nft
+VPN_ROUTE_IP=mock_ip
+""" + source[start:end] + """
+stop_child() { echo child; }
+cleanup
+"""
+                result = subprocess.run(["bash","-c","set -euo pipefail\n"+body],
+                    capture_output=True,text=True,timeout=5,
+                    env=dict(os.environ,MARKER=str(marker),DROP=str(drop),WAN=str(wan),HOST=str(host)))
+                expected = ["revoke","drop"] + (["wan-down"] if drop else []) + ["forwarding","child"]
+                self.assertEqual(result.stdout.splitlines(),expected)
+                self.assertEqual(result.returncode,int(bool(marker or drop and wan or host)))
+                if drop and wan:
+                    self.assertIn("namespace egress closure unconfirmed",result.stderr)
+                if marker:
+                    self.assertIn("unable to revoke helper readiness",result.stderr)
+                if host:
+                    self.assertIn("scoped forwarding cleanup failed",result.stderr)
+
     def test_optional_probe_cannot_bypass_local_readiness(self):
         for exits_early in (False, True):
             with self.subTest(exits_early=exits_early), tempfile.TemporaryDirectory() as tmp:
