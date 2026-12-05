@@ -35,8 +35,9 @@ def elapsed(fn):
 
 
 def feed(count, prefix="node"):
-    return "\n".join(f"vless://{uuid.UUID(int=i+1)}@{prefix}-{i}.example.invalid:443"
-                     f"?security=tls&type=tcp#{prefix}-{i:04d}" for i in range(count)).encode()
+    return "\n".join(f"vless://{uuid.uuid5(uuid.NAMESPACE_DNS, f'{prefix}-{i}.example.invalid')}@{prefix}-{i}.example.invalid:443"
+                     f"?security=tls&type=tcp#{prefix}-{i:04d}-synthetic-profile-for-catalog-benchmark"
+                     for i in range(count)).encode()
 
 
 def publish(store, name, profiles):
