@@ -34,3 +34,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Restore safe manual native options including QUIC UDP pin; require live TUN before standalone readiness and drop privileges before all standalone readiness marker writes.
 - Preserve stage-specific safe diagnostics, add credential-name checks and process/lifecycle/composite regression fixtures.
 - Bound native schema batches after measured per-profile timeout; keep manual sync, single atomic JSON and existing session/runtime architecture. Native VPN acceptance remains UNVERIFIED.
+
+## Unreleased — C02R.2 final review remediation
+
+- Accept normal subscription URL path/query components and short credentials; preserve valid C02 v1 state and explicit recovery of sensitive legacy names.
+- Propagate backend/helper/guardian failure, reject new shared attachments to failed runtime and invalidate isolated status without killing user applications; retain guard and close egress before controlled teardown.
+- Require native Box.Start completion before standalone proxy readiness, align composite startup/probe budgets, preserve safe composite and endpoint diagnostic causes.
+- Define unified sing-box minimum and idempotent exact upstream backport; add targeted rootless and native schema fixtures, including inline TLS and QUIC UDP guard generation. Native VPN acceptance remains UNVERIFIED.
