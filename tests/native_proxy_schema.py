@@ -164,3 +164,35 @@ with tempfile.TemporaryDirectory() as tmp:
                 proc.wait()
         scanner.wait(timeout=5)
 print("Native Box.Start completion event recognized (rootless direct config, no TUN) PASS")
+
+
+# The composite reader must recognize the very same event from the packaged
+# binary. No namespace/TUN or network setup is performed here either.
+import threading
+spec = importlib.util.spec_from_file_location("composite_event_reader",
+    Path(os.environ["VPN_ROUTE_SUBSCRIPTION_MODULES"])/"composite_privileged.py")
+priv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(priv)
+with tempfile.TemporaryDirectory() as tmp:
+    config = Path(tmp)/"startup.json"
+    config.write_text(json.dumps({"log":{"level":"info","timestamp":True},
+                                 "outbounds":[{"type":"direct","tag":"direct"}],
+                                 "route":{"final":"direct"}}))
+    proc = subprocess.Popen([os.environ["VPN_ROUTE_SINGBOX_BIN"],"--disable-color","run","-c",str(config)],
+                            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    started = threading.Event()
+    reader = threading.Thread(target=priv.scan_proxy_start,args=(proc.stdout,started),daemon=True)
+    reader.start()
+    try:
+        assert started.wait(5) and proc.poll() is None, "Composite native Box.Start event not recognized"
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        reader.join(timeout=5)
+        assert not reader.is_alive(), "Composite native output reader did not finish"
+print("Composite native Box.Start completion event recognized (rootless direct config, no TUN) PASS")
