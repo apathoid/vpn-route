@@ -458,9 +458,13 @@ def safe_startup_reason(paths, *, offset=0):
                 data = stream.read(16384).decode("utf-8", errors="replace")
         except OSError:
             continue
-        for line in reversed(data.splitlines()):
-            if line in allowed:
-                return allowed[line]
+        reasons = [allowed[line] for line in reversed(data.splitlines()) if line in allowed]
+        # Do not let a generic final cleanup error hide the explicit failure
+        # of both egress protection operations in this same startup/log slice.
+        if "namespace egress closure unconfirmed" in reasons:
+            return "namespace egress closure unconfirmed"
+        if reasons:
+            return reasons[0]
     return None
 
 
@@ -833,7 +837,8 @@ def tunnel_session(name, kind, src, owner_pid):
             nonlocal deferred
             deferred = True
         try:
-            if threading.current_thread() is threading.main_thread():
+            if (threading.current_thread() is threading.main_thread()
+                    and callable(signal.getsignal(signal.SIGTERM))):
                 previous = signal.signal(signal.SIGTERM, defer_term)
             try:
                 with vopono_log.open("wb") as log:
@@ -893,7 +898,7 @@ def tunnel_session(name, kind, src, owner_pid):
                     # Use the old pre-guardian grace period to discover a late
                     # FIFO reader; don't kill a guardian once it owns a helper.
                     until = time.monotonic() + 12
-                    while stop_fd is None and not observed and guardian.poll() is None:
+                    while stop_fd is None and guardian.poll() is None:
                         try:
                             stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
                             observed = True
