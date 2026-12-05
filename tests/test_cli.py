@@ -88,6 +88,7 @@ class CLITests(unittest.TestCase):
                 parts = __import__('shlex').split(argv[-1])
                 captured['session_args'] = parts
                 ready = conf.parent / 'session-ready'
+                (conf.parent / 'helper-ready').touch()
                 ready.touch()
                 # Open FIFO read-side asynchronously, exactly as the guardian
                 # does after its readiness marker is published.
@@ -142,6 +143,7 @@ class CLITests(unittest.TestCase):
             def __init__(self, argv, **kwargs):
                 self.stdin = mock.Mock()
                 config = Path(argv[argv.index('--custom')+1])
+                (config.parent/'helper-ready').touch()
                 (config.parent/'session-ready').touch()
                 import threading
                 def drain():
