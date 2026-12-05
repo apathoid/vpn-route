@@ -11,12 +11,12 @@ if base.version == "1.14.4" then
     # Apply after existing downstream patches. A follows input may already
     # carry the exact upstream change. Reverse dry-run verifies that case.
     postPatch = (old.postPatch or "") + ''
-      if patch --batch --fuzz=0 -p1 -R --dry-run < ${fix} >/dev/null 2>&1; then
+      if patch --force --fuzz=0 -p1 -R --dry-run < ${fix} >/dev/null 2>&1; then
         echo "vpn-route: REALITY upstream fix already present"
       else
         patch --batch --forward --fuzz=0 -p1 < ${fix}
       fi
-      patch --batch --fuzz=0 -p1 -R --dry-run < ${fix} >/dev/null
+      patch --force --fuzz=0 -p1 -R --dry-run < ${fix} >/dev/null
     '';
   })
 else if pkgs.lib.versionAtLeast base.version "1.14.5" then base
