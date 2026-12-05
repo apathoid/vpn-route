@@ -21,8 +21,8 @@ Rootless regression подтверждает только наблюдаемые
 
 | A15 | Manual subscription add/list/remove, hidden URL input and stdin | Rootless CLI + private state fixtures; duplicate/failed add, ordinary URL path/query, short credentials, no partial registration |
 | A16 | Bounded HTTPS fetch, certificate validation, UA, safe redirects | Local HTTP(S) fixtures: timeout/size/TLS/HTTP errors, no secret diagnostics |
-| A17 | Plain and Base64 URI lists for VLESS/VMess/Trojan/Shadowsocks | Converter golden fixtures, absent/empty defaults, known unsupported vs unknown schemes and malformed handling |
-| A18 | Preserve REALITY, Vision, TLS/uTLS and supported transport semantics | Golden fixtures + actual pinned sing-box schema check; handshake A30 |
+| A17 | Plain and Base64 URI lists for VLESS/VMess/Trojan/Shadowsocks | Converter golden fixtures, absent/empty defaults, known unsupported vs unknown schemes and malformed handling; R24 plain/Base64 REALITY SpiderX import and atomic pqv rejection |
+| A18 | Preserve REALITY, Vision, TLS/uTLS and supported transport semantics | Golden fixtures + actual pinned sing-box schema check, R24 equivalent outbound with/without SpiderX; nonempty pqv rejected; handshake A30 |
 | A19 | Stable logical names for retained unambiguous identities | Reorder, rotation, endpoint change, slug collision, within-update removal/replacement/protocol change and ambiguous identity fixtures |
 | A20 | Atomic publication of complete per-subscription state | Real filesystem/process interruption and concurrent reader fixtures |
 | A21 | Last known good on failed sync, digest unchanged on no-op | HTTP/conversion/validation failure, unchanged metadata-only update |

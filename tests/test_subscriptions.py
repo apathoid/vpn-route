@@ -1,4 +1,5 @@
 """C02 integration tests, with synthetic feeds and no actual VPN or sudo."""
+import base64
 import contextlib
 import importlib.util
 import io
@@ -106,6 +107,77 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         self.assertEqual(self.invoke("remove", "provider")[0], 1)
         self.assertEqual(self.invoke("update", "--all")[0], 0)
         self.assertEqual(self.fetch.call_count, 2)
+
+    def test_reality_spiderx_import_and_update(self):
+        key = base64.urlsafe_b64encode(bytes(range(1, 33))).decode().rstrip("=")
+        reality = (f"vless://{UUID}@node.example:443?security=reality&type=tcp"
+                   f"&sni=tls.example&fp=chrome&pbk={key}&sid=abcdef12&flow=xtls-rprx-vision")
+        tls = f"vless://{UUID}@tls.example:443?security=tls#TLS\n"
+        for encode in (lambda data: data, base64.b64encode):
+            for mixed in (False, True):
+                with self.subTest(encoding=encode.__name__, mixed=mixed):
+                    def feed(extension):
+                        return encode(((tls if mixed else "") + reality + extension + "#REALITY\n").encode())
+                    # The mocked subprocess is only the native check boundary.
+                    # Inspect the actual batch bytes before publication.
+                    checked = []
+                    def native_check(args, **kwargs):
+                        self.assertEqual(args[:2], ["/synthetic/sing-box", "check"])
+                        config = json.loads(Path(args[args.index("-c")+1]).read_text())
+                        checked.extend(config["outbounds"])
+                        return mock.Mock(returncode=0)
+                    self.check.side_effect = native_check
+                    self.fetch.return_value = feed("&spx=%2F")
+                    self.assertIn(f"added={2 if mixed else 1}", self.add()[1])
+                    before = self.store.load("provider")["profiles"]
+                    expected = {"provider/reality"} | ({"provider/tls"} if mixed else set())
+                    self.assertEqual(set(cli.profiles()), expected)
+                    self.assertEqual(len(checked), len(expected))
+                    outbound = before["reality"]["outbound"]
+                    self.assertEqual(outbound["tls"]["reality"],
+                                     {"enabled":True,"public_key":key,"short_id":"abcdef12"})
+                    self.assertEqual(outbound["tls"]["server_name"], "tls.example")
+                    self.assertEqual(outbound["flow"], "xtls-rprx-vision")
+                    self.assertNotIn("spx", json.dumps(checked))
+                    digest = cli.profile_digest(cli.profiles()["provider/reality"][1])
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(cli.main(["list"]), 0)
+                    self.assertIn("provider/reality", out.getvalue())
+                    for command in ("run", "check"):
+                        self.assertIn("reality", [v for _, v, _ in
+                                                  cli.completion_suggestions([command, "provider"])])
+                    with mock.patch.object(cli, "ensure_manager", return_value=(
+                            mock.Mock(recv=mock.Mock(side_effect=BlockingIOError)),
+                            {"namespace":"fixture"})) as manager, \
+                         mock.patch.object(cli, "run_user_application", return_value=0):
+                        self.assertEqual(cli.main(["run","provider/reality","--","true"]),0)
+                        self.assertEqual(manager.call_args.args[:2], ("provider/reality","proxy"))
+                        self.assertEqual(cli.profile_digest(manager.call_args.args[2]),digest)
+                    with mock.patch.object(cli, "check_profile", return_value=0) as check, \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(cli.main(["check","provider/reality"]),0)
+                        self.assertEqual(check.call_args.args[0],"provider/reality")
+                    for extension in ("&spx=/other", ""):
+                        self.fetch.return_value = feed(extension)
+                        result = self.invoke("update", "provider")
+                        self.assertEqual(result[0], 0, result)
+                        self.assertIn(f"unchanged={len(expected)}", result[1])
+                        self.assertEqual(self.store.load("provider")["profiles"], before)
+                        self.assertEqual(cli.profile_digest(cli.profiles()["provider/reality"][1]), digest)
+                    last_good = self.store.load("provider")
+                    checks_before = len(checked)
+                    self.fetch.return_value = feed("&spx=%2F&pqv=private-sentinel")
+                    code, out, err = self.invoke("update", "provider")
+                    self.assertEqual(code,1)
+                    self.assertIn("REALITY post-quantum verification (pqv) is not supported",err)
+                    self.assertNotIn("private-sentinel",out+err)
+                    current = self.store.load("provider")
+                    self.assertEqual(current["profiles"],last_good["profiles"])
+                    self.assertEqual(current["last_success_at"],last_good["last_success_at"])
+                    self.assertEqual(current["last_result"],"failed")
+                    self.assertEqual(len(checked),checks_before)
+                    self.assertEqual(cli.profile_digest(cli.profiles()["provider/reality"][1]),digest)
+                    self.assertEqual(self.invoke("remove","provider")[0],0)
 
     def test_failed_add_and_update_keep_last_good(self):
         self.fetch.return_value = b"not a subscription"

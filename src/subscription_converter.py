@@ -139,10 +139,12 @@ def _tls(params, default, *, vless_share=False):
             _error()
         if len(sid) > 16 or len(sid) % 2 or not re.fullmatch(r"[0-9A-Fa-f]*", sid):
             _error()
-        # Neither spider crawling nor ML-DSA verification has a sing-box
-        # outbound equivalent. Empty extensions request no behavior.
-        if params.pop("spx", "") or params.pop("pqv", ""):
-            raise ConversionError("Unsupported REALITY extension (spx/pqv)")
+        # SpiderX is Xray-specific fallback crawler behavior, not part of
+        # successful REALITY authentication. sing-box does not reproduce it.
+        params.pop("spx", "")
+        # Do not silently drop requested additional certificate verification.
+        if params.pop("pqv", ""):
+            raise ConversionError("REALITY post-quantum verification (pqv) is not supported")
         tls["reality"] = {"enabled": True, "public_key": base64.urlsafe_b64encode(_b64(key)).decode("ascii").rstrip("="), "short_id": sid}
     return tls
 

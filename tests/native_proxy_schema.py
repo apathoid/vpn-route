@@ -32,6 +32,12 @@ feed = (
 entries, skipped = convert(feed)
 assert len(entries) == 4 and skipped == 0
 validate_profiles(entries, contract)
+# The real converter output for SpiderX share links must be byte-equivalent
+# at the outbound contract, and pass the actual packaged native schema.
+with_spiderx, skipped_spiderx = convert(feed.replace(b"#reality", b"&spx=%2Fsome-path#reality"))
+assert (with_spiderx, skipped_spiderx) == (entries, skipped)
+validate_profiles(with_spiderx, contract)
+print("REALITY SpiderX URI conversion and packaged native schema PASS")
 print("Pinned native sing-box schema: VLESS REALITY/Vision, VMess WS/TLS, Trojan gRPC/TLS, Shadowsocks PASS")
 
 # Verify native compatibility of previously valid manual options separately.

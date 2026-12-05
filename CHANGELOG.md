@@ -48,3 +48,7 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Report unconfirmed egress closure if both guard insertion and WAN-down fail; continue scoped cleanup without removing original guard.
 - Require native Box.Start completion for each composite proxy, in addition to expected TUN and liveness.
 - Cancel only the manager created by an unsuccessful startup under the existing lock, wait for guardian cleanup, preserve application TTY and exit code; report shared disconnect after foreground exit.
+
+## Unreleased — R24 REALITY subscription compatibility
+
+- Accept REALITY share links containing Xray SpiderX (`spx`) without changing normalized profiles or digest. SpiderX behavior is not reproduced by sing-box. Reject nonempty `pqv` with a specific safe diagnostic, preserving last known good on failed update.

@@ -116,11 +116,33 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(out["packet_encoding"], "")
         self.assertNotIn("flow", out)
         for uri in (VLESS.replace("&fp=chrome","&fp="), VLESS.replace("&sni=tls.example","&sni="),
-                    VLESS.replace("&sid=0123","&sid=0123&spx=%2F"),
-                    VLESS.replace("&sid=0123","&sid=0123&pqv=unknown"),
                     tls.replace("flow=&","flow=xtls-rprx-vision&type=ws&")):
             with self.assertRaises(ConversionError):
                 convert(uri.encode())
+
+    def test_reality_spiderx_does_not_change_outbound(self):
+        expected = convert(VLESS.encode())
+        for extension in ("", "&spx=", "&spx=%2F", "&spx=/", "&spx=%2Fsome-path",
+                          "&pqv=", "&spx=%2F&pqv="):
+            with self.subTest(extension=extension):
+                self.assertEqual(convert(VLESS.replace("#", extension+"#").encode()), expected)
+
+    def test_reality_pqv_and_unknown_extensions_fail_closed(self):
+        reason = "REALITY post-quantum verification (pqv) is not supported"
+        for extension in ("&pqv=private-sentinel", "&spx=%2F&pqv=private-sentinel"):
+            with self.subTest(extension=extension):
+                with self.assertRaises(ConversionError) as caught:
+                    convert(VLESS.replace("#", extension+"#").encode())
+                self.assertEqual(str(caught.exception), reason)
+        # Only the REALITY SpiderX parameter is ignored: duplicate keys,
+        # malformed escaping, controls and other security modes stay strict.
+        for extension in ("&unknown=private-sentinel", "&spx=/&spx=/other",
+                          "&spx=%ZZ", "&spx=%0A"):
+            with self.assertRaises(ConversionError):
+                convert(VLESS.replace("#", extension+"#").encode())
+        for security in ("tls", "none"):
+            with self.assertRaises(ConversionError):
+                convert(f"vless://{UUID}@node.example:443?security={security}&spx=%2F".encode())
 
     def test_known_unsupported_vs_unknown_scheme(self):
         data = (VLESS + "\n" + "hysteria2://secret@example.invalid:443#known").encode()

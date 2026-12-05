@@ -62,3 +62,9 @@ See [C02](roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md), [SUBSCRIPTIONS](SUBSCRI
 | D29 | Remove scoped forwarding before waits; explicit nonzero on DROP + WAN-down failure | Preserve original guard; best-effort cleanup continues after individual failures, no universal firewall recovery. Native proof pending. |
 | D30 | Composite Box.Start private bounded stream reader per native process | No generic supervisor/logging framework. Sealed check/run config, same readiness predicate, no network probe. |
 | D31 | Startup child ownership until valid greeting; cancel under existing lock; observed guardian teardown awaited | PID-checked handoff and owned socket identity. Slow native cleanup may delay return; avoid killing a helper during protective cleanup. No forced application restart/kill. Shared diagnostics inspect only original attachment after app exits. |
+
+## R24 — REALITY extension compatibility
+
+| ID | Решение | Основание / компромисс |
+|---|---|---|
+| D32 | Ignore REALITY `spx`, reject nonempty `pqv` | Supersedes the R04 rejection of both nonempty extensions. SpiderX is Xray fallback crawler behavior, not required for successful REALITY authentication; sing-box does not reproduce it. ML-DSA-65 verification requested by `pqv` must not be silently downgraded. No provider-specific behavior, native schema or runtime changes. |
