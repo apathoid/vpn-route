@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import os
+import io
 import socket
 import subprocess
 import sys
@@ -117,6 +118,91 @@ class SharedTests(unittest.TestCase):
             if guardian.poll() is None:
                 guardian.kill()
                 guardian.wait()
+
+    def test_helper_revocation_closes_admission_before_guardian_exit(self):
+        marker = self.root/"session-ready"
+        helper = self.root/"helper-ready"
+        marker.touch(); helper.touch()
+        guardian = subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"])
+        try:
+            meta = dict(guardian_pid=guardian.pid,guardian_start_ticks=m.process_identity(guardian.pid),
+                        guardian_ready=str(marker),guardian_helper_ready=str(helper))
+            thread, exited, errors = self.start_manager(meta)
+            path, _, _ = m.session_paths("wrk")
+            with m.connect_manager(path)[0] as app:
+                helper.unlink()
+                with self.assertRaises((ValueError,OSError,ConnectionError)):
+                    m.connect_manager(path)
+                thread.join(3)
+                self.assertTrue(exited.is_set())
+                self.assertEqual(len(errors),1)
+                self.assertTrue(marker.exists())
+                self.assertIsNone(guardian.poll())
+                self.assertEqual(app.recv(1),b"")
+                self.assertEqual(m.shared_status(),[])
+        finally:
+            guardian.terminate()
+            guardian.wait(timeout=3)
+
+    def test_startup_deadline_cancels_owned_process_and_holds_lock(self):
+        source = self.root/"profiles"/"wireguard"/"wrk.conf"
+        path, lock, _ = m.session_paths("wrk")
+        driver = self.root/"manager.py"
+        began = self.root/"began"
+        cleaned = self.root/"cleaned"
+        # Run the actual detached manager entrypoint and signal handler.
+        # The synthetic tunnel blocks before readiness and verifies the parent
+        # still holds the per-profile startup lock throughout unwinding.
+        driver.write_text("import sys, importlib.util, contextlib, time, fcntl\n"
+            "from pathlib import Path\n"
+            f"spec=importlib.util.spec_from_file_location('fixture_cli',{str(Path(m.__file__).resolve())!r})\n"
+            "m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "@contextlib.contextmanager\n"
+            "def tunnel(*args):\n"
+            f"    Path({str(began)!r}).touch()\n"
+            "    try:\n"
+            "        while True: time.sleep(.02)\n"
+            "        yield {}\n"
+            "    finally:\n"
+            f"        with open({str(lock)!r},'a+b') as lock:\n"
+            "            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+            f"            except BlockingIOError: Path({str(cleaned)!r}).touch()\n"
+            "            else: raise AssertionError('startup lock released before cleanup')\n"
+            "m.tunnel_session=tunnel\n"
+            "sys.exit(m.main())\n")
+        with mock.patch.object(m,"__file__",str(driver)), \
+             mock.patch.object(m,"SHARED_STARTUP_SECONDS",0.9), \
+             self.assertRaisesRegex(ValueError,"failed to start"):
+            m.ensure_manager("wrk","wireguard",source)
+        self.assertTrue(began.exists())
+        self.assertTrue(cleaned.exists())
+        self.assertFalse(path.exists())
+        # A subsequent independently started manager can serve the same key.
+        thread, exited, errors = self.start_manager()
+        with m.connect_manager(path)[0]:
+            pass
+        m.stop_shared("wrk")
+        thread.join(3)
+        self.assertTrue(exited.is_set())
+        self.assertEqual(errors,[])
+
+    def test_shared_runtime_disconnect_preserves_foreground_exit(self):
+        for disconnected in (False,True):
+            with self.subTest(disconnected=disconnected):
+                client, server = socket.socketpair()
+                def app(namespace, argv):
+                    if disconnected:
+                        server.close()
+                    return 42
+                try:
+                    with mock.patch.object(m,"ensure_manager",return_value=(client,{"namespace":"fixture"})), \
+                         mock.patch.object(m,"run_user_application",side_effect=app), \
+                         contextlib.redirect_stderr(io.StringIO()) as err:
+                        self.assertEqual(m.run(["wrk","--","zsh"]),42)
+                    self.assertEqual("shared runtime disconnected" in err.getvalue(),disconnected)
+                finally:
+                    server.close()
+                    client.close()
 
     def test_two_independent_clients_share_same_namespace(self):
         thread, exited, errors = self.start_manager()
