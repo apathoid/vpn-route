@@ -9,10 +9,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: bash scripts/check.sh
+      - name: Verify C02 state fixture against original implementation
+        run: |
+          tmp="$(mktemp -d)"
+          for name in subscription_state subscription_converter subscription_http subscriptions; do
+            git show 662d1c144d86ebadfaf835abf15d33a464a0c8d7:src/$name.py > "$tmp/$name.py"
+          done
+          PYTHONPATH="$tmp" python - <<'PY'
+          import json
+          from pathlib import Path
+          import subscriptions as old
+          from subscription_state import _encode
+          fixture = Path("tests/fixtures/c02-v1.json")
+          doc = json.loads(fixture.read_bytes())
+          feed = b"vless://11111111-1111-4111-8111-111111111111@two.example:443?security=none#Germany%201\ntrojan://synthetic-password@one.example:443#Sweden\n"
+          entries, skipped = old.convert(feed)
+          assert not skipped
+          doc["profiles"] = old.names_for(entries, {})
+          assert _encode(doc) == fixture.read_bytes()
+          print("Original C02 converter + names_for + state encoder match fixture byte-for-byte")
+          PY
+          rm -rf "$tmp"
   nix:
     runs-on: ubuntu-latest
     steps:
@@ -21,4 +44,9 @@ jobs:
       - run: nix flake check --no-update-lock-file --print-build-logs
       - run: nix build --no-update-lock-file .#vpn-route
       - run: nix run --no-update-lock-file .#vpn-route -- --help
+      - name: C02R.2 measurement and alternate input evaluation
+        run: |
+          VPN_ROUTE_SINGBOX_BIN="$(nix eval --raw .#packages.x86_64-linux.vpn-route.singBox.outPath)/bin/sing-box" python3 scripts/benchmark-subscriptions.py
+          nix eval --no-write-lock-file --override-input nixpkgs github:NixOS/nixpkgs/60b0e9b47256a75be59276a980d97f222abafe73 .#packages.x86_64-linux.vpn-route.singBox.version --raw
+          nix eval --no-write-lock-file --override-input nixpkgs github:NixOS/nixpkgs/60b0e9b47256a75be59276a980d97f222abafe73 .#checks.x86_64-linux.module.drvPath --raw
       - run: git diff --exit-code -- flake.lock
