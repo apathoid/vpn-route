@@ -58,3 +58,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Import SIP002 Shadowsocks with the built-in sing-box v2ray-plugin WebSocket subset, including explicit TLS authority; TCP-only endpoint policy, no external plugins.
 - Skip explicitly recognized unsupported capabilities with aggregated reasons, fail atomically on invalid input or previously supported identities becoming unsupported; preserve state v1 and last known good.
 - Report safe entry indices, known protocol and specific conversion reasons, without raw URI/options/credentials.
+
+## Unreleased — C02R.5 subscription format compatibility
+
+- Accept redundant VLESS/Trojan WebSocket URI path only when exactly equal to query path after single decoding; preserve logical names and profile digest.
+- Materialize SIP002 v2ray-plugin TLS host default; accept a single trailing SIP003 separator, classify recognized unsupported source options safely and keep manual/root restrictions.
+- Reject incompatible composite plaintext DNS via TCP-only plugin role before network setup; explicit DoH remains supported.
+- Provide specific safe conversion errors, all-unsupported aggregate reasons and skipped entry context on failed update.
