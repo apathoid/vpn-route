@@ -12,6 +12,7 @@ runtime_dir="$(dirname -- "$config")"
 log="$runtime_dir/privileged.log"
 fifo="$runtime_dir/owner.fifo"
 ready_file="$runtime_dir/session-ready"
+helper_ready="$runtime_dir/helper-ready"
 [[ "$stop_fifo" == "$runtime_dir/stop.fifo" && -p "$stop_fifo" && "$owner_pid" =~ ^[1-9][0-9]*$ ]] || exit 2
 # Open both ends: a missing/crashed CLI cannot leave us blocked in open().
 exec {stop_fd}<> "$stop_fifo"
@@ -21,13 +22,17 @@ exec {control_fd}<> "$fifo"
 helper_pid=''
 # shellcheck disable=SC2329
 cleanup() {
+  local result=$?
   trap - EXIT
-  rm -f -- "$ready_file"
+  trap '' INT TERM
+  rm -f -- "$ready_file" || result=1
   exec {control_fd}>&- || true
   exec {stop_fd}>&- || true
+  # Do not let vopono tear down the namespace while the helper closes egress.
   if [[ -n "$helper_pid" ]]; then
-    wait "$helper_pid" 2>/dev/null || true
+    wait "$helper_pid" 2>/dev/null || result=1
   fi
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -50,12 +55,13 @@ startup_deadline=$((SECONDS + 95))
 local_deadline=$((SECONDS + 18))
 [[ "$kind" == composite ]] && local_deadline=$((SECONDS + 90))
 while (( SECONDS < local_deadline )); do
+  if ! kill -0 "$owner_pid" 2>/dev/null; then exit 1; fi
   if ! kill -0 "$helper_pid" 2>/dev/null; then break; fi
-  if [[ -f "$runtime_dir/helper-ready" ]]; then
+  if [[ -f "$helper_ready" ]]; then
     ready=true
     break
   fi
-  sleep 0.6
+  if IFS= read -r -t 0.6 _ <&"$stop_fd"; then exit 1; fi
 done
 if [[ "$ready" == true && -n "$probe" ]]; then
   ready=false
@@ -63,7 +69,9 @@ if [[ "$ready" == true && -n "$probe" ]]; then
   probe_deadline=$((SECONDS + 50))
   if (( probe_deadline > startup_deadline )); then probe_deadline=$startup_deadline; fi
   for ((attempt=0; attempt<10 && SECONDS+7<=probe_deadline; attempt++)); do
-    if ! kill -0 "$helper_pid" 2>/dev/null; then break; fi
+    if ! kill -0 "$helper_pid" 2>/dev/null || [[ ! -f "$helper_ready" ]]; then break; fi
+    if ! kill -0 "$owner_pid" 2>/dev/null; then exit 1; fi
+    if IFS= read -r -t 0.01 _ <&"$stop_fd"; then exit 1; fi
     if curl --noproxy '*' -4 --fail --silent \
          --connect-timeout 3 --max-time 7 "$probe" >/dev/null 2>/dev/null; then
       ready=true
@@ -72,7 +80,7 @@ if [[ "$ready" == true && -n "$probe" ]]; then
     sleep 0.6
   done
 fi
-if [[ "$ready" != true ]] || ! kill -0 "$helper_pid" 2>/dev/null; then
+if [[ "$ready" != true || ! -f "$helper_ready" ]] || ! kill -0 "$helper_pid" 2>/dev/null; then
   echo 'vpn-route: tunnel validation failed; application was NOT launched.' >&2
   if [[ "$kind" != proxy && "$kind" != composite ]]; then tail -n 90 "$log" >&2; fi
   exit 1
@@ -85,6 +93,10 @@ chmod 600 "$ready_file"
 while kill -0 "$owner_pid" 2>/dev/null; do
   if ! kill -0 "$helper_pid" 2>/dev/null; then
     echo 'vpn-route: privileged helper exited unexpectedly' >&2
+    exit 1
+  fi
+  if [[ ! -f "$helper_ready" ]]; then
+    echo 'vpn-route: helper readiness revoked' >&2
     exit 1
   fi
   if IFS= read -r -t 1 _ <&"$stop_fd"; then
