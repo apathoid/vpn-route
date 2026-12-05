@@ -121,6 +121,11 @@ guard_installed=false
 sing_pid=''
 awg_pid=''
 root_proxy_dir=''
+workdir="$FIXTURE_ROOT"
+SUDO_UID=1000
+sudo_gid=1000
+VPN_ROUTE_SETPRIV=mock_setpriv
+mock_setpriv() { :; }
 mock_nft() {
   printf 'ns %s\\n' "$*"
   if [[ "$*" == '-f -' ]]; then cat; fi
@@ -132,7 +137,7 @@ VPN_ROUTE_NFT=mock_nft
 VPN_ROUTE_IP=false
 """ + source[start:end] + source[cleanup_start:cleanup_end] + "\ncleanup\n"
         result = subprocess.run(["bash","-c","set -euo pipefail\n"+script],
-                                capture_output=True,text=True,timeout=5)
+                                capture_output=True,text=True,timeout=5,env=dict(os.environ,FIXTURE_ROOT="/unused"))
         self.assertEqual(result.returncode,0,result.stderr)
         output = result.stdout
         self.assertIn('policy drop',output)
