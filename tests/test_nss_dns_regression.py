@@ -80,6 +80,7 @@ class ResolverIsolationRegression(unittest.TestCase):
         self.assertTrue(cli.nss_default('composite', True))
         self.assertFalse(cli.nss_default('composite', False))
         class Conn:
+            def recv(self, *args): raise BlockingIOError
             def close(self): pass
         with mock.patch.object(cli, 'profiles', return_value={
                     'wrk': ('wireguard', Path('/test/wrk.conf')),
