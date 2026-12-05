@@ -829,6 +829,7 @@ def tunnel_session(name, kind, src, owner_pid):
         vopono_log = work / "vopono.log"
         guardian = None
         stop_fd = None
+        session_metadata = None
         # A SIGTERM delivered while Popen returns must not strand the child
         # before the enclosing cleanup owns its handle.
         deferred = False
@@ -877,13 +878,14 @@ def tunnel_session(name, kind, src, owner_pid):
             print(f"vpn-route: tunnel ready ({kind} {endpoint_label})", file=sys.stderr)
             if os.environ.get("VPN_ROUTE_DEBUG_TIMING") == "1":
                 print(f"vpn-route: namespace/firewall/startup {time.monotonic()-started_at:.3f}s", file=sys.stderr)
-            yield {"namespace": actual_namespace, "profile": name, "kind": kind,
+            session_metadata = {"namespace": actual_namespace, "profile": name, "kind": kind,
                    "protocol": protocol, "ip": ip, "port": port, "network": network,
                    "endpoint_summary": endpoint_label,
                    "guardian_pid": guardian.pid,
                    "guardian_start_ticks": process_identity(guardian.pid),
                    "guardian_ready": str(ready_file),
                    "guardian_helper_ready": str(work / "helper-ready")}
+            yield session_metadata
         finally:
             if guardian is not None:
                 # A revoking guardian may already have closed its stop reader.
@@ -931,6 +933,8 @@ def tunnel_session(name, kind, src, owner_pid):
                     if guardian.stdin is not None and observed:
                         guardian.stdin.close()
                     if status:
+                        if session_metadata is not None:
+                            session_metadata["guardian_cleanup_failed"] = True
                         reason = safe_startup_reason([work / "privileged.log", vopono_log])
                         print("vpn-route: " + (reason or "Namespace guardian cleanup failed"), file=sys.stderr)
                 finally:
@@ -1232,7 +1236,7 @@ def manager_main(name, expected_digest):
                             received = b""
                         stop = serve(conn, received) or stop
                 if stop:
-                    return 0
+                    break
                 if expired and not applications:
                     # Process the batch queued at the deadline, then expire.
                     # Repeated status calls must not postpone teardown.
@@ -1244,7 +1248,10 @@ def manager_main(name, expected_digest):
             selector.close()
             server.close()
             unlink_owned_socket(socket_path, bound_identity)
-    return 0
+    # Control stop is an acceptance acknowledgement, not teardown proof.
+    # A manager with failed cleanup exits nonzero; the user app exit code is
+    # independent and remains untouched in the isolated path.
+    return 1 if session.get("guardian_cleanup_failed") else 0
 
 
 def run(argv):
