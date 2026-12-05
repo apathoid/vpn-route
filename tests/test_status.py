@@ -87,6 +87,19 @@ class StatusTests(unittest.TestCase):
                 guardian.kill()
                 guardian.wait()
 
+    def test_helper_revocation_invalidates_isolated_status_while_guardian_alive(self):
+        marker = self.root/"session-ready"
+        helper = self.root/"helper-ready"
+        marker.touch(); helper.touch()
+        metadata = dict(self.metadata,guardian_pid=os.getpid(),
+                        guardian_start_ticks=m.process_identity(os.getpid()),
+                        guardian_ready=str(marker),guardian_helper_ready=str(helper))
+        with m.isolated_registration(metadata), mock.patch.object(m,"namespace_exists",return_value=True):
+            self.assertEqual(len(m.isolated_status()),1)
+            helper.unlink()
+            self.assertEqual(m.isolated_status(),[])
+            self.assertTrue(marker.exists())
+
     def test_status_shows_shared_and_multiple_isolated_sessions(self):
         additional = dict(self.metadata, namespace='vo_vr112233-u1000',
                           ip='198.51.100.7')
