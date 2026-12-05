@@ -80,7 +80,7 @@ for kind, auth in (("vless", {"uuid":uuid}), ("vmess", {"uuid":uuid,"security":"
             source["network"] = network
         network_entries.append((f"{kind}-{i}",source))
 network_entries.append(("quic-tcp-payload",{"type":"vmess","server":"example.invalid","server_port":443,
-                         "uuid":uuid,"security":"auto","network":"tcp","transport":{"type":"quic"}}))
+                         "uuid":uuid,"security":"auto","network":"tcp","tls":{"enabled":True},"transport":{"type":"quic"}}))
 validate_profiles(network_entries,contract)
 print("R39 native payload network matrix (33 configurations) PASS")
 

@@ -337,7 +337,7 @@ Endpoint = work.example:51820
                 self.compile()
         # QUIC is UDP endpoint transport, but may carry TCP payload.
         source={"type":"vmess","server":"personal.example","server_port":443,"uuid":uuid,
-                "security":"auto","network":"tcp","transport":{"type":"quic"}}
+                "security":"auto","network":"tcp","tls":{"enabled":True},"transport":{"type":"quic"}}
         (self.root/"proxy"/"personal.json").write_text(json.dumps(source))
         self.policy["connections"]={"work":"work","personal":"personal"}
         self.policy["dns"]={"default_servers":[{"transport":"doh","url":"https://dns.example/dns-query","bootstrap_ip":"8.8.8.8"}],"rules":[]}
