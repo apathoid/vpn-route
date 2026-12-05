@@ -178,7 +178,7 @@ class AWGTests(unittest.TestCase):
         self.assertIn('"$VPN_ROUTE_AWG" setconf "$awg_iface" "$config"', body)
         self.assertIn('route replace "$server_ip/32" via "$wan_gateway"', body)
         self.assertIn('route replace default dev "$awg_iface"', body)
-        self.assertIn('kill -TERM "$awg_pid"', body)
+        self.assertIn('stop_child "$awg_pid"', body)
         self.assertIn('oifname "$vpn_iface" accept', body)
 
 
