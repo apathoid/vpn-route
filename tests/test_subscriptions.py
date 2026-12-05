@@ -251,7 +251,7 @@ class SubscriptionIntegrationTests(unittest.TestCase):
         for payload,reason in ((FEED+bad,"Previously supported profile became unsupported"),
                                (FEED+bad+bad.replace(b"#plugin",b"#other")+good,"Ambiguous duplicate node identity"),
                                (bad,"Skipped entries:"),
-                               (FEED+ss("private-sentinel","v2ray-plugin")+ss("skip","v2ray-plugin;mode=hysteria2;password=private-sentinel"),"sensitive")):
+                               (FEED+ss("private-sentinel","v2ray-plugin")+ss("skip","v2ray-plugin;mode=hysteria2;password=private-sentinel"),"Node name contains known authentication or URL material")):
             self.fetch.return_value=payload
             code,out,err=self.invoke("update","provider")
             self.assertEqual(code,1,(out,err))
@@ -262,6 +262,38 @@ class SubscriptionIntegrationTests(unittest.TestCase):
             self.assertEqual(current["last_success_at"],before["last_success_at"])
         self.fetch.return_value=FEED+bad
         self.assertIn("entry 3 (shadowsocks)",self.invoke("update","provider")[2])
+
+    def test_equivalent_websocket_update_preserves_shared_and_composite_snapshots(self):
+        old_feed=FEED.replace(b"one.example:443?security=tls&type=tcp",
+                              b"one.example:443/ws?security=tls&type=ws&path=%2Fws")
+        new_feed=old_feed.replace(b"one.example:443/ws?",b"one.example:443?")
+        self.fetch.return_value=old_feed
+        self.assertEqual(self.add()[0],0)
+        policy={"version":1,"connections":{"default":"provider/one","work":"provider/two"},
+                "routing":{"default":"default","rules":[{"via":"work","destinations":["10.0.0.0/8"]}]},
+                "dns":{"default_servers":["8.8.8.8"],"rules":[]}}
+        route=self.profiles/"routes"/"combo.json"
+        route.write_text(json.dumps(policy))
+        before=cli.profiles()
+        snapshot=cli.capture_profile("composite",route,before)
+        source=before["provider/one"][1]
+        digest=cli.profile_digest(source)
+        composite_digest=cli.profile_digest(snapshot)
+        profiles=self.store.load("provider")["profiles"]
+        self.fetch.return_value=new_feed
+        result=self.invoke("update","provider")
+        self.assertEqual(result[0],0,result)
+        self.assertIn("added=0 updated=0 unchanged=2 removed=0 unsupported=0",result[1])
+        self.assertEqual(self.store.load("provider")["profiles"],profiles)
+        after=cli.profiles()
+        self.assertEqual(source.read_bytes(),after["provider/one"][1].read_bytes())
+        self.assertEqual(digest,cli.profile_digest(after["provider/one"][1]))
+        self.assertEqual(composite_digest,cli.profile_digest(cli.capture_profile("composite",route,after)))
+        # Admission accepts the previous manager digest (no false snapshot rejection).
+        with mock.patch.object(cli,"tunnel_session",side_effect=RuntimeError("admission fixture")) as tunnel:
+            with self.assertRaisesRegex(RuntimeError,"admission fixture"):
+                cli.manager_main("provider/one",digest)
+            tunnel.assert_called_once()
 
     def test_failed_add_and_update_keep_last_good(self):
         self.fetch.return_value = b"not a subscription"

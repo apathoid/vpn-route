@@ -243,7 +243,7 @@ class ConverterTests(unittest.TestCase):
             with self.assertRaises(ConversionError) as caught:
                 convert(uri(value))
             self.assertNotIn("private-sentinel",str(caught.exception))
-        for value in ("v2ray-plugin;fastOpen","v2ray-plugin;loglevel=info",
+        for value in ("v2ray-plugin;fastOpen","v2ray-plugin;loglevel=info","v2ray-plugin;loglevel=",
                       "v2ray-plugin;disableAccessLog","v2ray-plugin;mode=hysteria2;password=private-sentinel"):
             with self.assertRaisesRegex(ConversionError,"Skipped entries:") as caught:
                 convert(uri(value))

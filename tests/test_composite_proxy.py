@@ -228,6 +228,35 @@ Endpoint = work.example:51820
             incompatible={"default_servers":["8.8.8.8"],"rules":[{"via":"work","suffixes":["company.example"],"servers":["10.20.0.53"]}]}
             with self.assertRaisesRegex(ValueError,"Composite DNS policy requires UDP"):
                 dns.normalize_policy(incompatible,plan["connections"],plan["default"],plan["split"],plan["routes"],proxy_configs={role:captured})
+            # Exercise the actual privileged entrypoint against a valid
+            # compiled manifest modified to use incompatible plaintext DNS.
+            # All OS/network calls are replaced by read-only fixture values.
+            if os.getuid() != 0:
+                manifest=self.root/"composite.json"
+                invalid=dict(plan,dns=incompatible)
+                manifest.write_text(json.dumps(invalid))
+                def read_only(*args,**kwargs):
+                    if args[:2]==("readlink","/proc/self/ns/net"):
+                        return "net:[fixture]"
+                    if args[:2]==("readlink","/proc/1/ns/net"):
+                        return "net:[host]"
+                    if args[1:3]==("netns","identify"):
+                        return "vo_vrabcdef-u"+str(os.getuid())
+                    raise AssertionError("unexpected network operation")
+                env={key:"/fixture/"+key for key in ("VPN_ROUTE_IP","VPN_ROUTE_WG","VPN_ROUTE_NFT",
+                       "VPN_ROUTE_NSENTER","VPN_ROUTE_DNSMASQ","VPN_ROUTE_AWG",
+                       "VPN_ROUTE_AMNEZIAWG_GO","VPN_ROUTE_SINGBOX")}
+                env["SUDO_UID"]=str(os.getuid())
+                err=io.StringIO()
+                with mock.patch.dict(os.environ,env), \
+                     mock.patch.object(priv.os,"geteuid",return_value=0), \
+                     mock.patch.object(priv.sys,"argv",["fixture","composite",str(manifest),"none","1","both"]), \
+                     mock.patch.object(priv,"cmd",side_effect=read_only), \
+                     mock.patch.object(priv.subprocess,"run") as native, \
+                     contextlib.redirect_stderr(err):
+                    self.assertEqual(priv.entrypoint(),1)
+                    self.assertIn("unsafe DNS policy: Composite DNS policy requires UDP",err.getvalue())
+                    native.assert_not_called()
             if not default_plugin:
                 self.policy["dns"]["rules"]=[]
                 self.save()

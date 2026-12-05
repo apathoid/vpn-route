@@ -54,8 +54,10 @@ def plugin_options(plugin, raw, *, sip002=False):
 
     No escaping: rejecting backslashes and embedded equals avoids a parser
     differential. Native defaults: websocket, path '/', host cloudfront.com
-    (HTTP only), mux=1. TLS without host cannot preserve both authorities
-    across pinning, so it is intentionally unsupported.
+    (HTTP only), mux=1. Native manual TLS without host cannot preserve both
+    authorities across pinning and is rejected. SIP002 source normalization
+    instead uses the original v2ray-plugin's shared HTTP/TLS host default.
+    sip002 is internal to conversion; root/manual validation never enables it.
     """
     if not isinstance(plugin, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', plugin):
         raise PluginOptionError('invalid plugin name')
@@ -70,7 +72,8 @@ def plugin_options(plugin, raw, *, sip002=False):
         for part in raw.split(';'):
             key, eq, value = part.partition('=')
             if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', key)
-                    or key in options or '=' in value or (eq and not value)):
+                    or key in options or '=' in value
+                    or (eq and not value and not (sip002 and key in ('loglevel','password')))):
                 raise PluginOptionError('invalid plugin options')
             options[key] = value if eq else None
             if len(options) > 16:
@@ -117,7 +120,7 @@ def plugin_options(plugin, raw, *, sip002=False):
         if flag in options and options[flag] not in (None, 'true', 'false', '1', '0'):
             raise PluginOptionError('invalid plugin flag')
     if 'loglevel' in options and (not isinstance(options['loglevel'], str)
-            or options['loglevel'].lower() not in ('debug','info','warning','error','none')):
+            or options['loglevel'].lower() not in ('','debug','info','warning','error','none')):
         raise PluginOptionError('invalid plugin loglevel')
     credentials = ()
     if 'password' in options:

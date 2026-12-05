@@ -290,7 +290,8 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,XDG_STATE_HOME=
     assert store.load("fixture")["profiles"]==before
     assert native_calls==14, native_calls
     print("R31-R38 equivalent 452 URI update: "+result.splitlines()[0])
-    native_calls=7  # report add measurement only
+    update_calls=native_calls-7
+    native_calls-=update_calls  # report add measurement separately
 print("R31-R38 mixed 452 URI benchmark: "
       f"convert={metrics['convert']:.4f}s native_validation={metrics['native_validation']:.4f}s "
       f"native_processes={native_calls} publish={metrics['publish']:.4f}s total={total:.4f}s")
