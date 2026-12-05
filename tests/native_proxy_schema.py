@@ -77,3 +77,90 @@ for maximum in (1, 64):
         else:
             raise AssertionError("Native schema check skipped a non-final invalid outbound")
 print("Native batch/individual schema equivalence and non-final invalid outbound rejection PASS")
+
+
+# Verify all admitted inline TLS forms with synthetic, ephemeral key material.
+import hashlib
+from pathlib import Path
+import subprocess
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    cert, private_key = root/"certificate.pem", root/"key.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",
+                    "-nodes","-subj","/CN=synthetic.invalid","-days","1",
+                    "-keyout",str(private_key),"-out",str(cert)],
+                   check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    public = subprocess.check_output(["openssl","x509","-in",str(cert),"-pubkey","-noout"])
+    der = subprocess.check_output(["openssl","pkey","-pubin","-outform","DER"],input=public)
+    pin = base64.b64encode(hashlib.sha256(der).digest()).decode()
+    source = {"type":"trojan","server":"example.invalid","server_port":443,
+              "password":"synthetic-password"}
+    for mode in ("string","list"):
+        def inline(value):
+            return value if mode=="string" else value.splitlines()
+        tls_entries = [
+            ("inline-cert",dict(source,tls={"enabled":True,"certificate":inline(cert.read_text())})),
+            ("inline-pin",dict(source,tls={"enabled":True,
+                              "certificate_public_key_sha256":pin if mode=="string" else [pin]})),
+            ("inline-client",dict(source,tls={"enabled":True,
+                              "client_certificate":inline(cert.read_text()),"client_key":inline(private_key.read_text())})),
+        ]
+        validate_profiles(tls_entries,contract)
+        # Native check must reject a filename passed as inline PEM, not read it.
+        for field in ("certificate","client_certificate","client_key"):
+            invalid_tls={"enabled":True,field:str(cert)}
+            if field=="client_certificate":
+                invalid_tls["client_key"]=private_key.read_text()
+            if field=="client_key":
+                invalid_tls["client_certificate"]=cert.read_text()
+            try:
+                validate_profiles([("path-as-inline",dict(source,tls=invalid_tls))],contract)
+            except sub.StateError:
+                pass
+            else:
+                raise AssertionError("Native inline TLS field accepted a filename instead of PEM")
+        for field in ("certificate_path","client_certificate_path","client_key_path"):
+            try:
+                contract.prepare_outbound(dict(source,tls={"enabled":True,field:str(cert)}),
+                                          lambda _:"192.0.2.1")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Privileged contract accepted a TLS filesystem reference")
+print("Native inline certificate/pin/client certificate/key (string/list) and path rejection PASS")
+
+# Native startup event format against the exact packaged binary, with no TUN,
+# listeners or remote endpoint. This is not privileged or network acceptance.
+import time
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    config = root/"startup.json"
+    config.write_text(json.dumps({"log":{"level":"info","timestamp":True},
+                                 "outbounds":[{"type":"direct","tag":"direct"}],
+                                 "route":{"final":"direct"}}))
+    source = (Path(os.environ["VPN_ROUTE_SUBSCRIPTION_MODULES"])/"privileged.sh").read_text()
+    start = source.index("scan_proxy_start() {")
+    end = source.index("\n}\n",start)+3
+    function = source[start:end]
+    proc = subprocess.Popen([os.environ["VPN_ROUTE_SINGBOX_BIN"],"--disable-color","run","-c",str(config)],
+                            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    scanner = subprocess.Popen(["bash","-c",function+'\nscan_proxy_start "$1"',"scanner",str(root/"started")],
+                               stdin=proc.stdout,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    proc.stdout.close()
+    try:
+        deadline = time.monotonic()+5
+        while not (root/"started").is_file() and time.monotonic()<deadline and proc.poll() is None:
+            time.sleep(.02)
+        assert (root/"started").is_file() and proc.poll() is None, "Native Box.Start log event not recognized"
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        scanner.wait(timeout=5)
+print("Native Box.Start completion event recognized (rootless direct config, no TUN) PASS")
