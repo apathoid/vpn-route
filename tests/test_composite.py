@@ -134,6 +134,7 @@ class CompositeTests(unittest.TestCase):
     def test_composite_session_uses_provider_none_and_local_dns(self):
         captured = {}
         class FakeGuardian:
+            pid = os.getpid()
             def __init__(self, argv, **kwargs):
                 captured['vopono'] = argv
                 self.stdin = mock.Mock()
