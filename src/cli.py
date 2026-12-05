@@ -22,6 +22,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import stat
 from urllib.parse import urlsplit
 
 KINDS = {"vmess", "vless", "trojan", "shadowsocks"}
@@ -427,6 +429,11 @@ SAFE_STARTUP_REASONS = (
     "Namespace guardian did not become ready",
     "Namespace guardian exited unexpectedly",
     "privileged helper exited unexpectedly",
+    "helper readiness revoked",
+    "namespace egress closure unconfirmed",
+    "unable to revoke helper readiness",
+    "scoped forwarding cleanup failed",
+    "runtime cleanup incomplete",
     "AmneziaWG process exited unexpectedly",
     "amneziawg-go exited unexpectedly",
     "sing-box process exited unexpectedly",
@@ -526,7 +533,10 @@ def session_alive(metadata):
     return (ticks is not None
             and ticks == metadata.get("guardian_start_ticks")
             and isinstance(metadata.get("guardian_ready"), str)
-            and Path(metadata["guardian_ready"]).is_file())
+            and Path(metadata["guardian_ready"]).is_file()
+            and ("guardian_helper_ready" not in metadata or
+                 (isinstance(metadata["guardian_helper_ready"], str) and
+                  Path(metadata["guardian_helper_ready"]).is_file())))
 
 
 def session_failure_reason(metadata):
@@ -824,15 +834,17 @@ def tunnel_session(name, kind, src, owner_pid):
             while time.monotonic() < deadline:
                 if guardian.poll() is not None:
                     break
-                if ready_file.is_file():
+                if stop_fd is None:
                     try:
                         stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
-                        break
                     except OSError as exc:
                         if exc.errno != errno.ENXIO:
                             raise
+                if stop_fd is not None and ready_file.is_file() and (work / "helper-ready").is_file():
+                    break
                 time.sleep(0.1)
-            if stop_fd is None or guardian.poll() is not None or not ready_file.is_file():
+            if (stop_fd is None or guardian.poll() is not None or not ready_file.is_file()
+                    or not (work / "helper-ready").is_file()):
                 if kind in ("proxy", "composite"):
                     reason = safe_startup_reason([work / "privileged.log", vopono_log])
                     fail("Namespace guardian did not become ready" + (": " + reason if reason else ""))
@@ -849,28 +861,47 @@ def tunnel_session(name, kind, src, owner_pid):
                    "endpoint_summary": endpoint_label,
                    "guardian_pid": guardian.pid,
                    "guardian_start_ticks": process_identity(guardian.pid),
-                   "guardian_ready": str(ready_file)}
+                   "guardian_ready": str(ready_file),
+                   "guardian_helper_ready": str(work / "helper-ready")}
         finally:
+            # Even before readiness, the guardian can receive stop through the
+            # same FIFO. Keep ownership until its helper has finished teardown.
+            if stop_fd is None and guardian.poll() is None:
+                try:
+                    stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError:
+                    pass
+            sent_stop = False
             if stop_fd is not None:
                 try:
                     os.write(stop_fd, b"stop\n")
+                    sent_stop = True
                 except OSError:
                     pass
                 os.close(stop_fd)
-            if guardian.stdin is not None:
-                guardian.stdin.close()
-            try:
-                guardian.wait(timeout=12)
-            except subprocess.TimeoutExpired:
-                guardian.terminate()
+            if sent_stop:
+                # A composite cleanup may outlive the old 12s wait. Killing
+                # vopono here would race privileged safety operations.
+                guardian.wait()
+                if guardian.stdin is not None:
+                    guardian.stdin.close()
+            else:
+                # No guardian FIFO reader was observed. Close the original
+                # transport; retain the existing bounded pre-guardian fallback.
+                if guardian.stdin is not None:
+                    guardian.stdin.close()
                 try:
-                    guardian.wait(timeout=3)
+                    guardian.wait(timeout=12)
                 except subprocess.TimeoutExpired:
-                    guardian.kill()
-                    guardian.wait()
+                    guardian.terminate()
+                    try:
+                        guardian.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        guardian.kill()
+                        guardian.wait()
 
 
-def connect_manager(path, timeout=1.0, *, purpose="attach"):
+def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None):
     """Open a typed session. Only `attach` holds the shared namespace alive.
 
     Send the purpose before receiving metadata: a status/control socket must
@@ -885,9 +916,11 @@ def connect_manager(path, timeout=1.0, *, purpose="attach"):
         # The directory is private, and Linux peer credentials check guards
         # against an unexpected server even if the socket was replaced.
         peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-        _pid, uid, _gid = struct.unpack("3i", peer)
+        pid, uid, _gid = struct.unpack("3i", peer)
         if uid != os.getuid():
             fail("Shared manager belongs to a different UID")
+        if expected_pid is not None and pid != expected_pid:
+            fail("Shared startup socket belongs to another manager")
         conn.sendall((purpose + "\n").encode("ascii"))
         line = bytearray()
         while not line.endswith(b"\n") and len(line) < 8192:
@@ -907,49 +940,101 @@ def connect_manager(path, timeout=1.0, *, purpose="attach"):
         raise
 
 
+SHARED_STARTUP_SECONDS = 110
+
+
+def socket_identity(path):
+    try:
+        info = path.lstat()
+        if not stat.S_ISSOCK(info.st_mode):
+            fail("Refusing non-socket manager path")
+        return info.st_dev, info.st_ino
+    except FileNotFoundError:
+        return None
+
+
+def unlink_owned_socket(path, identity):
+    if identity is not None and socket_identity(path) == identity:
+        path.unlink(missing_ok=True)
+
+
 def ensure_manager(name, kind, src):
     socket_path, lock_path, log_path = session_paths(name)
     digest = profile_digest(src)
-    # Synchronize startup across shells so one endpoint gets one tunnel.
+    # The per-profile lock covers failed startup cancellation/cleanup too.
     with lock_path.open("a+b") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        identity = socket_identity(socket_path)
         try:
             conn, data = connect_manager(socket_path)
             if data["digest"] != digest:
                 conn.close()
                 fail(f"Profile {name} changed while shared tunnel is active; close its apps and wait, or use --isolated")
             return conn, data
-        except (ConnectionError, FileNotFoundError, OSError):
-            if socket_path.is_symlink():
-                fail("Refusing symlinked manager socket")
-            socket_path.unlink(missing_ok=True)
-        # No live manager. The subprocess is deliberately detached and keeps
-        # all privileged network resources until the last attached client ends.
-        with log_path.open("ab") as log:
-            start_offset = log.seek(0, os.SEEK_END)
-            proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
-                                     "_manager", name, digest], stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=subprocess.STDOUT,
-                                    start_new_session=True, close_fds=True)
-        deadline = time.monotonic() + 110
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                break
-            if socket_path.exists():
-                try:
-                    conn, data = connect_manager(socket_path)
-                    if data.get("digest") != digest:
-                        conn.close()
-                        fail("Profile changed during tunnel startup")
-                    return conn, data
-                except (ConnectionError, OSError):
-                    pass
-            time.sleep(0.1)
-        if kind in ("proxy", "composite"):
+        except (FileNotFoundError, ConnectionRefusedError):
+            unlink_owned_socket(socket_path, identity)
+        except (ConnectionError, OSError):
+            # A live manager may be withdrawing readiness. Do not unlink a
+            # socket merely because a greeting timed out or was refused.
+            fail("Shared tunnel is unavailable or shutting down; retry startup")
+
+        proc = None
+        attached = None
+        handed_off = False
+        cancelled = False
+        previous = {}
+        def request_cancel(_signum, _frame):
+            nonlocal cancelled
+            cancelled = True
+
+        # Defer asynchronous interruption across Popen and the greeting
+        # handoff so the just-created child is always accounted for.
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                previous[sig] = signal.signal(sig, request_cancel)
+        try:
+            deadline = time.monotonic() + SHARED_STARTUP_SECONDS
+            with log_path.open("ab") as log:
+                start_offset = log.seek(0, os.SEEK_END)
+                proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                                         "_manager", name, digest], stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT,
+                                        start_new_session=True, close_fds=True)
+            while not cancelled and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if socket_path.exists():
+                    try:
+                        attached, data = connect_manager(socket_path, expected_pid=proc.pid,
+                                                         timeout=min(1.0, max(0.01, deadline-time.monotonic())))
+                        if data.get("digest") != digest:
+                            fail("Profile changed during tunnel startup")
+                        if cancelled:
+                            break
+                        # A valid greeting from our child wins the deadline race.
+                        handed_off = True
+                        return attached, data
+                    except (ConnectionError, OSError):
+                        pass
+                time.sleep(0.1)
+            if cancelled:
+                fail("Shared tunnel startup cancelled")
             reason = safe_startup_reason([log_path], offset=start_offset)
             fail(f"Shared tunnel {name} failed to start" + (": " + reason if reason else ""))
-        diagnostics = log_path.read_text(errors="replace")[-6000:] if log_path.exists() else ""
-        fail(f"Shared tunnel {name} failed to start:\n{diagnostics}")
+        finally:
+            try:
+                if not handed_off:
+                    if attached is not None:
+                        attached.close()
+                    if proc is not None and proc.poll() is None:
+                        print("vpn-route: cancelling shared startup; waiting for owned runtime cleanup", file=sys.stderr)
+                        proc.terminate()
+                        # Never release the startup lock while this child can
+                        # still publish a socket. Native cleanup may delay return.
+                        proc.wait()
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
 
 
 def manager_main(name, expected_digest):
@@ -971,6 +1056,7 @@ def manager_main(name, expected_digest):
         if socket_path.exists():
             fail("Manager socket already exists")
         server.bind(str(socket_path))
+        bound_identity = socket_identity(socket_path)
         os.chmod(socket_path, 0o600)
         server.listen(32)
         selector = selectors.DefaultSelector()
@@ -1120,7 +1206,7 @@ def manager_main(name, expected_digest):
             selector.unregister(server)
             selector.close()
             server.close()
-            socket_path.unlink(missing_ok=True)
+            unlink_owned_socket(socket_path, bound_identity)
     return 0
 
 
@@ -1151,7 +1237,18 @@ def run(argv):
         conn, session = ensure_manager(name, kind, src)
         try:
             print(f"vpn-route: reusing shared namespace {session['namespace']} ({name})", file=sys.stderr)
-            return run_user_application(session["namespace"], app)
+            result = run_user_application(session["namespace"], app)
+            # Inspect only this attachment, not a log that a new manager may
+            # already have reused. No thread or modification of app TTY/exit.
+            try:
+                disconnected = not conn.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            except BlockingIOError:
+                disconnected = False
+            except OSError:
+                disconnected = True
+            if disconnected:
+                print("vpn-route: shared runtime disconnected while application was running", file=sys.stderr)
+            return result
         finally:
             conn.close()
     with tunnel_session(name, kind, src, os.getpid()) as session:
@@ -1682,7 +1779,16 @@ def main(argv=None):
     if args[0] == "_manager":
         if len(args) != 3:
             fail("Invalid manager invocation")
-        return manager_main(args[1], args[2])
+        # Only the detached manager owns this signal handler. SIGTERM unwinds
+        # existing context managers rather than killing a live namespace owner.
+        def cancel_manager(_signum, _frame):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            raise SystemExit(143)
+        previous = signal.signal(signal.SIGTERM, cancel_manager)
+        try:
+            return manager_main(args[1], args[2])
+        finally:
+            signal.signal(signal.SIGTERM, previous)
     command = args[0]
     if command == "subscription":
         return subscription_module().main(args[1:], profile_dir(),
