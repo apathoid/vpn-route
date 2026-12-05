@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import io
 import shutil
 import sys
 from pathlib import Path
@@ -206,7 +207,7 @@ def main():
     peer = plan["connections"]["personal"]
     captured = json.loads(Path(peer["config"]).read_text())
     with mock.patch.object(priv.subprocess,"run",return_value=subprocess.CompletedProcess([],1,"","native-secret-sentinel")):
-        priv.start_proxy(peer,"vrpx1","veth0","/ip","/sing-box",[],[],captured=captured)
+        priv.start_proxy(peer,"vrpx1","veth0","/ip","/sing-box",[],[],captured=captured, readers=[])
 priv.main = main
 sys.exit(priv.entrypoint())
 ''')
@@ -262,10 +263,11 @@ class RuntimeProxyTests(unittest.TestCase):
             calls.append(('check',data))
             return __import__('subprocess').CompletedProcess(args,0,'','')
         def fake_popen(args, **kwargs):
-            self.assertEqual(args[:3], ['/sing-box','run','-c'])
+            self.assertEqual(args[:4], ['/sing-box','--disable-color','run','-c'])
             self.assertEqual(len(kwargs['pass_fds']),1)
             calls.append(('run',None))
             proc=mock.Mock();proc.poll.return_value=None
+            proc.stdout=io.BytesIO(b'+0000 2026-12-05 10:00:00 INFO sing-box started (0.03s)\n')
             return proc
         def fake_cmd(*args, **kwargs):
             self.assertEqual(args,('/ip','link','show','dev','vrpx0'))
@@ -274,7 +276,7 @@ class RuntimeProxyTests(unittest.TestCase):
         with mock.patch.object(priv.subprocess,'run',side_effect=fake_run), \
              mock.patch.object(priv.subprocess,'Popen',side_effect=fake_popen), \
              mock.patch.object(priv,'cmd',side_effect=fake_cmd):
-            priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',created,processes, captured=json.loads(self.config.read_text()))
+            priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',created,processes, captured=json.loads(self.config.read_text()), readers=[])
         self.assertEqual([step[0] for step in calls], ['check','run'])
         self.assertEqual(created,['vrpx0']);self.assertEqual(len(processes),1)
 
@@ -284,7 +286,7 @@ class RuntimeProxyTests(unittest.TestCase):
         self.config.write_text(json.dumps(config))
         with mock.patch.object(priv.subprocess,'Popen') as popen:
             with self.assertRaisesRegex(RuntimeError,'unsafe composite proxy'):
-                priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',[],[], captured=json.loads(self.config.read_text()))
+                priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',[],[], captured=json.loads(self.config.read_text()), readers=[])
             popen.assert_not_called()
 
     def test_proxy_guard_accepts_only_local_dnat_without_public_wan_fallback(self):
