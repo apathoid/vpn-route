@@ -185,7 +185,7 @@ class ConverterTests(unittest.TestCase):
         for bad in (uri("obfs-local;obfs=http").replace(":443/",":0/"),
                     uri("obfs-local;obfs=http").replace("aes-256-gcm","bogus"),
                     uri("obfs-local;obfs=http").replace(":synthetic@",":@"),
-                    uri("v2ray-plugin")+"&plugin=duplicate"):
+                    uri("v2ray-plugin").replace("#","&plugin=duplicate#")):
             with self.assertRaises(ConversionError):
                 convert((VLESS+"\n"+bad).encode())
 

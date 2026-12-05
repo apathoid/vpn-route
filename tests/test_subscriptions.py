@@ -216,10 +216,12 @@ class SubscriptionIntegrationTests(unittest.TestCase):
                 current=self.store.load("provider")
                 self.assertEqual(current["profiles"],last["profiles"])
                 self.assertEqual(current["last_success_at"],last["last_success_at"])
-            self.fetch.return_value=encode(raw)
+            self.fetch.return_value=encode(raw.replace(ss("skip",unsupported),ss("skip",good)))
+            self.check.reset_mock()
             self.check.side_effect=OSError("native secret")
             self.assertEqual(self.invoke("update","provider")[0],1)
             self.assertEqual(self.store.load("provider")["profiles"],last["profiles"])
+            self.check.assert_called_once()
             self.check.side_effect=None
             self.assertEqual(self.invoke("remove","provider")[0],0)
         self.fetch.return_value=ss("skip",unsupported)

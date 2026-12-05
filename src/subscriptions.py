@@ -80,12 +80,14 @@ def validate_profiles(entries, contract, *, indices=None):
     with tempfile.TemporaryDirectory(prefix="vpn-route-validate-") as tmp:
         path = Path(tmp) / "sing-box.json"
         batch = []
+        batch_indices = []
         size = 0
 
         def check_batch():
             if not batch:
                 return
             protocols = "/".join(sorted({item["type"] for item in batch}))
+            context = (f"entries {batch_indices[0]}–{batch_indices[-1]}: " if batch_indices else "")
             config = contract.standalone_config(batch[0])
             config["outbounds"] = [dict(item, tag="tunnel" if i == 0 else f"validate-{i}")
                                    for i, item in enumerate(batch)]
@@ -103,9 +105,9 @@ def validate_profiles(entries, contract, *, indices=None):
                                timeout=remaining, check=True, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
             except subprocess.TimeoutExpired:
-                raise StateError("Subscription sing-box schema validation timed out") from None
+                raise StateError(context + "Subscription sing-box schema validation timed out") from None
             except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RecursionError):
-                raise StateError(f"Invalid or unsupported {protocols} profile batch (sing-box schema check)") from None
+                raise StateError(context + f"Invalid or unsupported {protocols} profile batch (sing-box schema check)") from None
 
         for position, (_, outbound) in enumerate(entries):
             protocol = outbound.get("type") if isinstance(outbound, dict) else None
@@ -124,8 +126,11 @@ def validate_profiles(entries, contract, *, indices=None):
                           size + individual_size > MAX_SCHEMA_BATCH_BYTES):
                 check_batch()
                 batch.clear()
+                batch_indices.clear()
                 size = 0
             batch.append(pinned)
+            if indices is not None:
+                batch_indices.append(indices[position])
             size += individual_size
         check_batch()
 

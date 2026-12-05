@@ -485,7 +485,7 @@ while True: time.sleep(.02)
         for index in (0,1):
             config,iface,address=contract.tunnel_config(outbound,index)
             peer={"kind":"proxy","endpoint":ip,"port":port,"network":network,
-                  "addresses":[address],"mtu":1500}
+                  "addresses":[address],"mtu":1500,"allowed":["0.0.0.0/0"]}
             priv.validate_proxy_runtime_config(config,peer,iface)
 
     def test_proxy_hostnames_survive_endpoint_ip_pinning(self):
