@@ -19,6 +19,9 @@ exec {stop_fd}<> "$stop_fifo"
 : > "$log"
 mkfifo -m 600 "$fifo"
 exec {control_fd}<> "$fifo"
+# Acquire the reader while the owner writer exists; cancellation cannot leave
+# the background sudo blocked opening a FIFO with no writer.
+exec {helper_read_fd}< "$fifo"
 helper_pid=''
 # shellcheck disable=SC2329
 cleanup() {
@@ -40,12 +43,14 @@ trap 'exit 143' TERM
 (
   exec {control_fd}>&-
   exec {stop_fd}>&-
-  exec < "$fifo"
+  exec <&"$helper_read_fd"
+  exec {helper_read_fd}<&-
   exec >> "$log" 2>&1
   exec /run/wrappers/bin/sudo -n "$VPN_ROUTE_PRIVILEGED_BIN" \
     "$kind" "$config" "$ip" "$port" "$network"
 ) &
 helper_pid=$!
+exec {helper_read_fd}<&-
 ready=false
 # First wait for the local backend and guard, independent of the optional probe.
 # Composite starts two backends and potentially multiple DoH listeners
