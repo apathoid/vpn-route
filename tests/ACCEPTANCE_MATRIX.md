@@ -37,3 +37,7 @@ Rootless regression подтверждает только наблюдаемые
 | A30 | Real subscription and VLESS + REALITY connectivity, shared/isolated/composite | Agreed native environment, actual egress/DNS/guard/cleanup; record backend versions and results |
 
 Observed statuses and missing checks: [STATUS](../docs/roadmap/STATUS.md).
+
+### C02R.3 targeted runtime fixtures
+
+A03/A04/A05/A25: actual unprivileged manager/guardian/helper cancellation and readiness revocation while helper still alive, AF_UNIX attachment rejection and restart, existing manager reuse and socket identity, app exit preservation. A09/A11/A26: composite per-proxy native Box.Start predicate, delayed/missing events, TUN and process checks, stream drain, packaged native event fixture without TUN. A11/A14/A27: rootless protective cleanup success, DROP failure/WAN-down success, both fail, marker/forwarding/backend cleanup failures and preserved guard ordering. Native network/security/TTY activation remains UNVERIFIED; rootless fixtures are not packet-level proof.
