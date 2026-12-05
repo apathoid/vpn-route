@@ -20,7 +20,7 @@ import time
 
 
 def die(message):
-    raise RuntimeError('vpn-route composite: ' + message)
+    raise RuntimeError(message)
 
 
 def cmd(*args, capture=False, check=True):
@@ -142,7 +142,7 @@ def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes, *
             created.append(iface)
             return
         time.sleep(0.1)
-    die('sing-box TUN interface did not become ready: ' + iface)
+    die('sing-box TUN initialization timed out')
 
 
 def first_uncovered_route(destinations, allowed_ips):
@@ -547,9 +547,14 @@ def main():
     proxy_processes = []
     dns_process = None
     doh_processes = []
+    guard_installed = False
 
     def cleanup():
         nonlocal dns_process
+        # Keep the independent guard installed; close egress before teardown.
+        if guard_installed:
+            if cmd(nft, 'insert', 'rule', 'inet', 'vpn_route_guard', 'output', 'counter', 'drop', check=False).returncode:
+                cmd(ip, 'link', 'set', 'dev', wan_iface, 'down', check=False)
         if dns_process is not None:
             dns_process.terminate()
             try: dns_process.wait(timeout=3)
@@ -583,6 +588,7 @@ def main():
         # Fail closed BEFORE installing host forwarding permissions.
         script = guard_script(ifaces, connections, wan_iface, plan['split'], routes, desired_dns_routes)
         subprocess.run([nft, '-f', '-'], input=script, text=True, check=True)
+        guard_installed = True
         # Install endpoint routes on veth even after the default VPN route changes.
         for peer in connections.values():
             cmd(ip, '-4', 'route', 'replace', f'{peer["endpoint"]}/32', 'via', gateway, 'dev', wan_iface)
@@ -617,7 +623,10 @@ def main():
         time.sleep(0.2)
         if dns_process.poll() is not None:
             die('DNS forwarder failed to start')
-        # Detect an already-dead resolver before advertising readiness.
+        # Detect any already-dead required process before advertising readiness.
+        assert_backends_alive(proxy_processes, awg_processes)
+        if any(process.poll() is not None for process in doh_processes):
+            die('DoH forwarder exited unexpectedly')
         ready_file = directory / 'helper-ready'
         # The runtime directory is caller-owned; do not follow a readiness
         # symlink or change an arbitrary file as root.
