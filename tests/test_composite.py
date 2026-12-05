@@ -141,6 +141,7 @@ class CompositeTests(unittest.TestCase):
                 args = __import__('shlex').split(argv[-1])
                 self.work = Path(args[2]).parent
                 captured['args'] = args
+                (self.work/'helper-ready').touch()
                 (self.work/'session-ready').touch()
                 import threading
                 def listen():
