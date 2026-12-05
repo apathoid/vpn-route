@@ -272,21 +272,36 @@ rule_tag="vpn-route:$ns_name"
 sing_pid=''
 awg_pid=''
 guard_installed=false
+stop_child() {
+  local pid="$1" attempt
+  # Only signal a job still owned by this shell, not a recycled PID.
+  if jobs -p | grep -Fxq -- "$pid"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    for ((attempt=0; attempt<30; attempt++)); do
+      if ! jobs -p | grep -Fxq -- "$pid"; then break; fi
+      sleep 0.1
+    done
+    if jobs -p | grep -Fxq -- "$pid"; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  fi
+  wait "$pid" 2>/dev/null || true
+}
 cleanup() {
   trap - EXIT
   # Leave the guard in the namespace even if applications still hold it.
   # Close all egress before stopping any backend or removing host exceptions.
   if [[ "$guard_installed" == true ]]; then
-    "$VPN_ROUTE_NFT" insert rule inet vpn_route_guard output counter drop ||
-      "$VPN_ROUTE_IP" link set dev "$wan_iface" down || true
+    if ! "$VPN_ROUTE_NFT" insert rule inet vpn_route_guard output counter drop &&
+       ! "$VPN_ROUTE_IP" link set dev "$wan_iface" down; then
+      echo 'vpn-route: unable to close namespace egress during teardown' >&2
+    fi
   fi
   if [[ -n "$sing_pid" ]]; then
-    kill -TERM "$sing_pid" 2>/dev/null || true
-    wait "$sing_pid" 2>/dev/null || true
+    stop_child "$sing_pid"
   fi
   if [[ -n "$awg_pid" ]]; then
-    kill -TERM "$awg_pid" 2>/dev/null || true
-    wait "$awg_pid" 2>/dev/null || true
+    stop_child "$awg_pid"
     "$VPN_ROUTE_IP" link del dev "$awg_iface" 2>/dev/null || true
   fi
   cleanup_by_tag "$rule_tag"
