@@ -3,6 +3,10 @@ import importlib.util
 import json
 import os
 import io
+import subprocess
+import time
+import threading
+import contextlib
 import shutil
 import sys
 from pathlib import Path
@@ -279,6 +283,146 @@ class RuntimeProxyTests(unittest.TestCase):
             priv.start_proxy(self.peer,'vrpx0','veth0','/ip','/sing-box',created,processes, captured=json.loads(self.config.read_text()), readers=[])
         self.assertEqual([step[0] for step in calls], ['check','run'])
         self.assertEqual(created,['vrpx0']);self.assertEqual(len(processes),1)
+
+    def test_proxy_waits_for_each_native_event_and_drains_output(self):
+        # The fake binary performs no networking. Its startup and output are
+        # real process/pipe operations; TUN existence is a controlled mock.
+        binary = self.root/"sing-box"
+        binary.write_text("#!"+sys.executable+"\n"+'''
+import json, os, sys, time
+from pathlib import Path
+if sys.argv[1]=="check": sys.exit(0)
+config=json.loads(Path(sys.argv[-1]).read_text())
+iface=config["inbounds"][0]["interface_name"]
+root=Path(os.environ["FIXTURE_ROOT"])
+(root/(iface+"-running")).touch()
+while not (root/(iface+"-release")).exists(): time.sleep(.01)
+if (root/(iface+"-fail")).exists(): sys.exit(1)
+print("+0000 2026-12-05 10:00:00 INFO sing-box started (0.03s)",flush=True)
+for _ in range(512): print("private-sentinel"*200,flush=True)
+(root/(iface+"-drained")).touch()
+while True: time.sleep(.02)
+''')
+        binary.chmod(0o700)
+        contract = load("event_contract","proxy_composite_contract.py")
+        first = json.loads(self.config.read_text())
+        second, _, address = contract.tunnel_config(first["outbounds"][0],1)
+        second_peer = dict(self.peer,addresses=[address])
+        procs=[]; readers=[]; created=[]; completed=[]; errors=[]
+        def start_both():
+            try:
+                priv.start_proxy(self.peer,"vrpx0","veth0","/ip",str(binary),
+                                 created,procs,captured=first,readers=readers)
+                completed.append("first")
+                priv.start_proxy(second_peer,"vrpx1","veth0","/ip",str(binary),
+                                 created,procs,captured=second,readers=readers)
+                completed.append("second")
+            except BaseException as exc:
+                errors.append(exc)
+        def wait_file(name):
+            deadline=time.monotonic()+4
+            while not (self.root/name).exists() and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertTrue((self.root/name).exists(),name)
+        with mock.patch.dict(os.environ,FIXTURE_ROOT=str(self.root)), \
+             mock.patch.object(priv,"cmd",return_value=subprocess.CompletedProcess([],0)), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            worker=threading.Thread(target=start_both,daemon=True)
+            worker.start()
+            try:
+                wait_file("vrpx0-running")
+                self.assertEqual(completed,[])
+                (self.root/"vrpx0-release").touch()
+                wait_file("vrpx1-running")
+                wait_file("vrpx0-drained")
+                self.assertEqual(completed,["first"])
+                (self.root/"vrpx1-release").touch()
+                worker.join(4)
+                self.assertEqual(completed,["first","second"])
+                wait_file("vrpx1-drained")
+                self.assertEqual(errors,[])
+                self.assertNotIn("private-sentinel",err.getvalue())
+            finally:
+                for iface in ("vrpx0","vrpx1"):
+                    (self.root/(iface+"-release")).touch()
+                worker.join(12)
+                for proc in procs:
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.wait(timeout=3)
+                for reader in readers:
+                    reader.join(timeout=3)
+                    self.assertFalse(reader.is_alive())
+
+    def test_proxy_rejects_missing_event_or_interface_and_dead_process(self):
+        # Real scanner, bounded mocked startup polling. All native effects
+        # remain synthetic; readiness must not rely on either half alone.
+        event=b"+0000 2026-12-05 10:00:00 INFO sing-box started (0.03s)\n"
+        for output, interface, dead, reason in (
+                (b"secret-sentinel\n",True,False,"timed out"),
+                (event,False,False,"timed out"),
+                (event,True,True,"exited before TUN initialization")):
+            with self.subTest(output=bool(output==event),interface=interface,dead=dead):
+                proc=mock.Mock()
+                proc.poll.return_value=1 if dead else None
+                proc.stdout=io.BytesIO(output)
+                readers=[]
+                with mock.patch.object(priv.subprocess,"run",return_value=subprocess.CompletedProcess([],0)), \
+                     mock.patch.object(priv.subprocess,"Popen",return_value=proc), \
+                     mock.patch.object(priv,"cmd",return_value=subprocess.CompletedProcess([],0 if interface else 1)), \
+                     mock.patch.object(priv.time,"sleep"), \
+                     self.assertRaisesRegex(RuntimeError,reason):
+                    priv.start_proxy(self.peer,"vrpx0","veth0","/ip","/sing-box",[],[],
+                                     captured=json.loads(self.config.read_text()),readers=readers)
+                for reader in readers:
+                    reader.join(timeout=2)
+
+    def test_composite_cleanup_continues_after_marker_drop_wan_and_child_errors(self):
+        for marker, drop, wan, child in ((False,False,False,False),(False,True,False,False),
+                                        (False,True,True,False),(True,True,True,True)):
+            with self.subTest(marker=marker,drop=drop,wan=wan,child=child):
+                calls=[]
+                def run(*args,**kwargs):
+                    calls.append("revoke")
+                    if marker: raise OSError("private-sentinel")
+                    return subprocess.CompletedProcess([],0)
+                def command(*args,**kwargs):
+                    if args[0]=="nft":
+                        calls.append("drop")
+                        if drop: raise subprocess.CalledProcessError(1,args)
+                    elif args[1:3]==("link","set"):
+                        calls.append("wan-down")
+                        if wan: raise OSError("private-sentinel")
+                    else:
+                        calls.append("interface")
+                    return subprocess.CompletedProcess([],0)
+                def host(*args,**kwargs):
+                    if "list" in args:
+                        return json.dumps({"nftables":[{"rule":{"comment":"vpn-route:fixture:out","handle":1}},
+                                                       {"rule":{"comment":"vpn-route:other:out","handle":2}},
+                                                       {"rule":{"comment":"vpn-route:fixture:back","handle":3}}]})
+                    calls.append("forward-"+args[-1])
+                    if child and args[-1]=="1": raise OSError("private-sentinel")
+                proc=mock.Mock()
+                proc.poll.return_value=None
+                def terminate():
+                    calls.append("child")
+                    if child: raise OSError("private-sentinel")
+                proc.terminate.side_effect=terminate
+                with mock.patch.object(priv.subprocess,"run",side_effect=run), \
+                     mock.patch.object(priv,"cmd",side_effect=command), \
+                     contextlib.redirect_stderr(io.StringIO()) as err:
+                    args=(["setpriv"],self.root/"helper-ready",True,"nft","ip","veth0",
+                          host,"vpn-route:fixture",["vrpx0"],[proc],[])
+                    if marker or drop and wan or child:
+                        with self.assertRaisesRegex(RuntimeError,"cleanup incomplete"):
+                            priv.cleanup_runtime(*args)
+                    else:
+                        priv.cleanup_runtime(*args)
+                self.assertEqual(calls,["revoke","drop"]+(["wan-down"] if drop else [])+
+                                 ["forward-1","forward-3","child","interface","interface"])
+                self.assertEqual("namespace egress closure unconfirmed" in err.getvalue(),drop and wan)
+                self.assertNotIn("private-sentinel",err.getvalue())
 
     def test_invalid_upstream_never_runs_process(self):
         config=json.loads(self.config.read_text())
