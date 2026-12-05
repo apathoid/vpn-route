@@ -881,44 +881,56 @@ def tunnel_session(name, kind, src, owner_pid):
                    "guardian_helper_ready": str(work / "helper-ready")}
         finally:
             if guardian is not None:
-                # Even before readiness, the guardian can receive stop through the
-                # same FIFO. Keep ownership until its helper has finished teardown.
-                if stop_fd is None and guardian.poll() is None:
-                    try:
-                        stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
-                    except OSError:
-                        pass
-                sent_stop = False
-                if stop_fd is not None:
-                    try:
-                        os.write(stop_fd, b"stop\n")
-                        sent_stop = True
-                    except OSError:
-                        pass
-                    os.close(stop_fd)
-                if sent_stop:
-                    # A composite cleanup may outlive the old 12s wait. Killing
-                    # vopono here would race privileged safety operations.
-                    status = guardian.wait()
+                # A revoking guardian may already have closed its stop reader.
+                # In that case EPIPE is not permission to kill vopono while
+                # its privileged helper is still shutting down.
+                cleanup_signals = {}
+                if threading.current_thread() is threading.main_thread():
+                    for sig in (signal.SIGINT, signal.SIGTERM):
+                        cleanup_signals[sig] = signal.signal(sig, signal.SIG_IGN)
+                try:
+                    observed = stop_fd is not None or (work / "owner.fifo").is_fifo()
+                    # Use the old pre-guardian grace period to discover a late
+                    # FIFO reader; don't kill a guardian once it owns a helper.
+                    until = time.monotonic() + 12
+                    while stop_fd is None and not observed and guardian.poll() is None:
+                        try:
+                            stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
+                            observed = True
+                        except OSError:
+                            observed = (work / "owner.fifo").is_fifo()
+                            if observed or time.monotonic() >= until:
+                                break
+                            time.sleep(0.1)
+                    if stop_fd is not None:
+                        try:
+                            os.write(stop_fd, b"stop\n")
+                        except OSError:
+                            pass
+                        os.close(stop_fd)
+                    if observed:
+                        # Keep the owner and runtime files alive through
+                        # helper cleanup. No forced timeout on active teardown.
+                        status = guardian.wait()
+                    else:
+                        # No guardian was observed within the grace period.
+                        if guardian.stdin is not None:
+                            guardian.stdin.close()
+                        if guardian.poll() is None:
+                            guardian.terminate()
+                        try:
+                            status = guardian.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            guardian.kill()
+                            status = guardian.wait()
+                    if guardian.stdin is not None and observed:
+                        guardian.stdin.close()
                     if status:
                         reason = safe_startup_reason([work / "privileged.log", vopono_log])
                         print("vpn-route: " + (reason or "Namespace guardian cleanup failed"), file=sys.stderr)
-                    if guardian.stdin is not None:
-                        guardian.stdin.close()
-                else:
-                    # No guardian FIFO reader was observed. Close the original
-                    # transport; retain the existing bounded pre-guardian fallback.
-                    if guardian.stdin is not None:
-                        guardian.stdin.close()
-                    try:
-                        guardian.wait(timeout=12)
-                    except subprocess.TimeoutExpired:
-                        guardian.terminate()
-                        try:
-                            guardian.wait(timeout=3)
-                        except subprocess.TimeoutExpired:
-                            guardian.kill()
-                            guardian.wait()
+                finally:
+                    for sig, handler in cleanup_signals.items():
+                        signal.signal(sig, handler)
 
 
 def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None):
