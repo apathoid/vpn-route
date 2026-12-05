@@ -1,4 +1,31 @@
-# STATUS — R24 REALITY extension compatibility / historical evidence
+# STATUS — C02R.4 mixed subscription / historical evidence
+
+## C02R.4 — Mixed Subscription Compatibility & Native Shadowsocks Plugin Support (2026-12-05)
+
+Baseline `cc4f33311d5a529b8e254f410bc0dc5bad0a6970`; branch `feature/proxy-subscriptions`. Scope R25–R30. User-reported feed composition: 452 entries (133 Trojan, 118 Shadowsocks incl. 59 v2ray-plugin, 94 VLESS, 74 VMess, 33 Hysteria2). Theoretical compatible 419, not a measured real provider result.
+
+| Scope | Implementation/evidence |
+|---|---|
+| R25 | SOURCE VERIFIED against sing-box v1.14.4 SIP003 parser/registry, v2ray transport, TLS and SS dialer/router; D34/D35 link exact upstream files. Native defaults websocket, /, cloudfront.com (non-TLS), mux wrapper 1. TLS without host unsupported; mux counts >1 unsupported; TCP only. |
+| R26 | FIXED / rootless: explicit UnsupportedEntry separate from ConversionError; exact transient identity, old identity transition and ambiguity reject update, unknown/malformed/security/schema failure fatal. No state version or writer change; known unsupported protocol envelope retains bounded prior policy. |
+| R27 | FIXED / rootless: safe nonempty entry index, protocol and reason, native batch range, aggregated skipped counts, fixed preservation message on update; unknown fields/raw input never printed. |
+| R28 | FIXED / rootless and native schema: shared SIP003 subset parser, deterministic canonical options, SIP002 plugin conversion, existing plain/legacy SS retained, R24 retained. Unsupported options not forwarded. |
+| R29 | FIXED / contract and native schema: shared immutable contract, top-level Shadowsocks-only built-in plugin, strict root validation, TCP-only outbound and endpoint permissions, preserve explicit host and pinned dial address; standalone exact config/composite sealed memfd/lifecycle unchanged. Default/split/two-proxy compiled guards checked; real native traffic unverified. |
+| R30 | VERIFIED rootless and native schema, 452 URI benchmark with actual native binary and atomic store; no privileged or remote checks. |
+
+### Observed evidence
+
+- `24cfe0349d1ee2cad6a87c3f9dd6406659db97df`, [CI 47533953915](https://github.com/apathoid/vpn-route/actions/runs/47533953915): regression/Nix SUCCESS, 234/234, native built-in Shadowsocks websocket/TLS plugin batch and composite schema PASS.
+- Final runtime checkpoint `996d1d36808055567df065a4a6a0aa111ca1b6e4`, [CI 47534524910](https://github.com/apathoid/vpn-route/actions/runs/47534524910): both jobs SUCCESS, 235/235 (21.275s regression; 32.060s Nix). Native schema (incl. middle-of-batch and composite both indices), flake check, package build, installed smoke, module evaluation, completion and flake.lock diff PASS. sing-box remains 1.14.4 with existing REALITY patch.
+- Synthetic 452 URI test at this checkpoint: real synchronize path with only HTTP fetch substituted, 419 imported/33 skipped, 7 actual native validation processes. convert 0.0431s, native validation 0.4866s, atomic publish 0.0354s, total 0.5790s. Timing is single CI sample, not remote performance or real provider acceptance. No increased resource limits/cache.
+- Optional full rootless plugin loopback not executed: native sing-box implements SIP003 plugin on outbound, not corresponding SS plugin server inbound; existing harness only native schema/start-event checks. No external test dependency or custom WebSocket relay added. Native TLS/WS traffic, mux interoperability, DNS/routing/egress and real Xeovo profile compatibility still unverified.
+- Local environment lacks Nix/sing-box and direct GitHub DNS connectivity; CI is execution evidence, connector GitHub API supplies commits. No real credentials or authorized NixOS test VM provided.
+
+### Acceptance
+
+A01–A08 PASS rootless/Nix; A09–A12 UNVERIFIED native; A13 PARTIAL; A14 UNVERIFIED; A15–A17 PASS fixtures; A18 PASS native schema (not handshake); A19–A24 PASS rootless incl. conservative update; A25–A26 PASS for tested rootless lifecycle, role/guard and snapshot scenarios, native pending; A27 PARTIAL (native security/egress pending); A28–A29 PASS at runtime checkpoint; A30 UNVERIFIED.
+
+No new dependencies, Nix lock, sudo authority, state format, identity contract or runtime lifecycle changes. Deliberate compatibility limits: strict explicit host for TLS, mux only 0/1, TCP-only including blocked ordinary UDP DNS via composite plugin role, no escaping or unknown options, restricted recognized unsupported envelope (not full parser for unsupported features). No claim that all 419 actual Xeovo entries import or connect. Remaining prior lifecycle native acceptance obligations unchanged.
 
 ## R24 — REALITY Subscription Compatibility Fix (2026-12-05)
 
