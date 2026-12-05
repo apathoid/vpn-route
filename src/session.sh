@@ -22,6 +22,7 @@ helper_pid=''
 # shellcheck disable=SC2329
 cleanup() {
   trap - EXIT
+  rm -f -- "$ready_file"
   exec {control_fd}>&- || true
   exec {stop_fd}>&- || true
   if [[ -n "$helper_pid" ]]; then
@@ -33,6 +34,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 (
   exec {control_fd}>&-
+  exec {stop_fd}>&-
   exec < "$fifo"
   exec >> "$log" 2>&1
   exec /run/wrappers/bin/sudo -n "$VPN_ROUTE_PRIVILEGED_BIN" \
@@ -41,8 +43,11 @@ trap 'exit 143' TERM
 helper_pid=$!
 ready=false
 # First wait for the local backend and guard, independent of the optional probe.
-# 18 seconds accommodates standalone's 10s TUN deadline and composite setup.
-for ((attempt=0; attempt<30; attempt++)); do
+# Composite starts two backends sequentially (up to 10s each), then up to
+# two 5s DoH listeners per role. The CLI has a 105s outer deadline.
+local_attempts=30
+[[ "$kind" == composite ]] && local_attempts=75
+for ((attempt=0; attempt<local_attempts; attempt++)); do
   if ! kill -0 "$helper_pid" 2>/dev/null; then break; fi
   if [[ -f "$runtime_dir/helper-ready" ]]; then
     ready=true
@@ -52,8 +57,9 @@ for ((attempt=0; attempt<30; attempt++)); do
 done
 if [[ "$ready" == true && -n "$probe" ]]; then
   ready=false
-  # The outer CLI waits 105s. Keep local readiness + probes within that bound.
-  for ((attempt=0; attempt<10; attempt++)); do
+  # Composite can use 45s locally; cap the optional probe phase at 50s.
+  probe_deadline=$((SECONDS + 50))
+  for ((attempt=0; attempt<10 && SECONDS+7<=probe_deadline; attempt++)); do
     if ! kill -0 "$helper_pid" 2>/dev/null; then break; fi
     if curl --noproxy '*' -4 --fail --silent \
          --connect-timeout 3 --max-time 7 "$probe" >/dev/null 2>/dev/null; then
@@ -74,6 +80,10 @@ chmod 600 "$ready_file"
 # If the owner is killed before then, poll its PID and fail closed instead.
 # The guardian never consumes or relays terminal keystrokes.
 while kill -0 "$owner_pid" 2>/dev/null; do
+  if ! kill -0 "$helper_pid" 2>/dev/null; then
+    echo 'vpn-route: privileged helper exited unexpectedly' >&2
+    exit 1
+  fi
   if IFS= read -r -t 1 _ <&"$stop_fd"; then
     break
   fi
