@@ -823,12 +823,28 @@ def tunnel_session(name, kind, src, owner_pid):
                           if kind == "composite" else f"{ip}:{port} ({network})")
         print(f"vpn-route: {name} [{kind}] {endpoint_label}, namespace {namespace}", file=sys.stderr)
         vopono_log = work / "vopono.log"
-        with vopono_log.open("wb") as log:
-            guardian = subprocess.Popen(vopono, stdin=subprocess.PIPE,
-                                        stdout=log, stderr=subprocess.STDOUT,
-                                        start_new_session=True)
+        guardian = None
         stop_fd = None
+        # A SIGTERM delivered while Popen returns must not strand the child
+        # before the enclosing cleanup owns its handle.
+        deferred = False
+        previous = None
+        def defer_term(_sig, _frame):
+            nonlocal deferred
+            deferred = True
         try:
+            if threading.current_thread() is threading.main_thread():
+                previous = signal.signal(signal.SIGTERM, defer_term)
+            try:
+                with vopono_log.open("wb") as log:
+                    guardian = subprocess.Popen(vopono, stdin=subprocess.PIPE,
+                                                stdout=log, stderr=subprocess.STDOUT,
+                                                start_new_session=True)
+            finally:
+                if previous is not None:
+                    signal.signal(signal.SIGTERM, previous)
+            if deferred:
+                signal.raise_signal(signal.SIGTERM)
             deadline = time.monotonic() + 105
             ready_file = work / "session-ready"
             while time.monotonic() < deadline:
@@ -864,41 +880,45 @@ def tunnel_session(name, kind, src, owner_pid):
                    "guardian_ready": str(ready_file),
                    "guardian_helper_ready": str(work / "helper-ready")}
         finally:
-            # Even before readiness, the guardian can receive stop through the
-            # same FIFO. Keep ownership until its helper has finished teardown.
-            if stop_fd is None and guardian.poll() is None:
-                try:
-                    stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
-                except OSError:
-                    pass
-            sent_stop = False
-            if stop_fd is not None:
-                try:
-                    os.write(stop_fd, b"stop\n")
-                    sent_stop = True
-                except OSError:
-                    pass
-                os.close(stop_fd)
-            if sent_stop:
-                # A composite cleanup may outlive the old 12s wait. Killing
-                # vopono here would race privileged safety operations.
-                guardian.wait()
-                if guardian.stdin is not None:
-                    guardian.stdin.close()
-            else:
-                # No guardian FIFO reader was observed. Close the original
-                # transport; retain the existing bounded pre-guardian fallback.
-                if guardian.stdin is not None:
-                    guardian.stdin.close()
-                try:
-                    guardian.wait(timeout=12)
-                except subprocess.TimeoutExpired:
-                    guardian.terminate()
+            if guardian is not None:
+                # Even before readiness, the guardian can receive stop through the
+                # same FIFO. Keep ownership until its helper has finished teardown.
+                if stop_fd is None and guardian.poll() is None:
                     try:
-                        guardian.wait(timeout=3)
+                        stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
+                    except OSError:
+                        pass
+                sent_stop = False
+                if stop_fd is not None:
+                    try:
+                        os.write(stop_fd, b"stop\n")
+                        sent_stop = True
+                    except OSError:
+                        pass
+                    os.close(stop_fd)
+                if sent_stop:
+                    # A composite cleanup may outlive the old 12s wait. Killing
+                    # vopono here would race privileged safety operations.
+                    status = guardian.wait()
+                    if status:
+                        reason = safe_startup_reason([work / "privileged.log", vopono_log])
+                        print("vpn-route: " + (reason or "Namespace guardian cleanup failed"), file=sys.stderr)
+                    if guardian.stdin is not None:
+                        guardian.stdin.close()
+                else:
+                    # No guardian FIFO reader was observed. Close the original
+                    # transport; retain the existing bounded pre-guardian fallback.
+                    if guardian.stdin is not None:
+                        guardian.stdin.close()
+                    try:
+                        guardian.wait(timeout=12)
                     except subprocess.TimeoutExpired:
-                        guardian.kill()
-                        guardian.wait()
+                        guardian.terminate()
+                        try:
+                            guardian.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            guardian.kill()
+                            guardian.wait()
 
 
 def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None):
