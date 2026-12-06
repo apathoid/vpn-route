@@ -3,6 +3,9 @@ import contextlib
 import errno
 import fcntl
 import io
+import json
+import subprocess
+import threading
 import os
 from pathlib import Path
 import pty
@@ -195,3 +198,104 @@ class DashboardTests(unittest.TestCase):
 
     def test_actual_pty_foreground_sigterm(self):
         self._pty_cancel(signal.SIGTERM)
+
+
+    def test_plain_list_and_stale_context(self):
+        with patch.object(cli,"run",side_effect=self.fake_run):
+            self.assertEqual(self.invoke("check","g")[0],1)
+        path=self.profiles/"wireguard"/"g"/"a.conf"
+        path.write_text("[Peer]\nEndpoint = changed.invalid:51820\n")
+        plain=self.invoke("list","--output","plain","--verbose")[1]
+        table=self.invoke("list","--output","table","--verbose")[1]
+        self.assertNotEqual(plain,table)
+        self.assertIn("Configuration changed",plain)
+        self.assertIn("Previous: PASS",plain)
+        self.assertIn("Last check: VPN connectivity",plain)
+        self.assertNotIn("\x1b[",plain)
+        self.assertIn("ICMP endpoint reachability",self.invoke("list","--summary","--ping-server")[1])
+
+    def test_icmp_composite_snapshot_survives_dependency_change(self):
+        routes=self.profiles/"routes"
+        routes.mkdir()
+        (routes/"combo.json").write_text(json.dumps({"version":1,"connections":{"work":"g/a","personal":"g/b"}}))
+        a=self.profiles/"wireguard"/"g"/"a.conf"
+        b=self.profiles/"wireguard"/"g"/"b.conf"
+        a.write_text("[Peer]\nEndpoint = first.invalid:51820\n")
+        b.write_text("[Peer]\nEndpoint = second.invalid:51821\n")
+        entries=cli.profiles()
+        kind,source=entries["combo"]
+        expected=cli.profile_digest(cli.capture_profile(kind,source,entries))
+        seen=[]
+        def resolve(host):
+            seen.append(host)
+            if host=="first.invalid":
+                b.write_text("[Peer]\nEndpoint = mutated.invalid:51821\n")
+            return "192.0.2.1"
+        from check_control import CheckCancellation
+        with patch.object(cli,"resolve_ipv4",side_effect=resolve), \
+             patch.object(CheckCancellation,"foreground",return_value=0) as ping:
+            self.assertEqual(self.invoke("check","--ping-server","combo")[0],0)
+        self.assertEqual(seen,["first.invalid","second.invalid"])
+        self.assertEqual(ping.call_count,2)
+        row=self.store.read("icmp")["combo"]
+        self.assertEqual((row["kind"],row["digest"]),("composite",expected))
+        self.assertEqual(self.invoke("list","--ping-server","--stale","--output","tsv")[1],"combo\tcomposite\n")
+
+    def test_manual_group_captures_later_member_at_check_time(self):
+        b=self.profiles/"wireguard"/"g"/"b.conf"
+        observed={}
+        @contextlib.contextmanager
+        def tunnel(name,kind,snapshot,owner,**kwargs):
+            observed[name]=cli.profile_digest(snapshot)
+            if name=="g/a":
+                b.write_text("[Peer]\nEndpoint = changed.invalid:51820\n")
+            yield {"namespace":"fixture"}
+        with patch.object(cli,"tunnel_session",side_effect=tunnel), \
+             patch.object(cli,"isolated_registration",return_value=contextlib.nullcontext()), \
+             patch.object(cli,"session_alive",return_value=True), \
+             patch.object(cli,"run_user_application",return_value=0):
+            self.assertEqual(self.invoke("check","g")[0],0)
+        self.assertEqual(observed["g/b"],cli.profile_digest(cli.capture_bytes(b)))
+        self.assertEqual({name:r["digest"] for name,r in self.store.read("vpn").items()},observed)
+
+    def test_actual_icmp_child_cancel(self):
+        # Substitute only ping executable; production CheckCancellation owns
+        # the actual child and the CLI executes the real endpoint/snapshot path.
+        real_popen=subprocess.Popen
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            with self.subTest(sig=sig):
+                active=self.root/"ping-active"
+                active.unlink(missing_ok=True)
+                children=[]
+                def spawn(argv,**kwargs):
+                    self.assertEqual(argv[0],"ping")
+                    code="import pathlib,time; pathlib.Path("+repr(str(active))+").touch(); time.sleep(30)"
+                    proc=real_popen([sys.executable,"-c",code],**kwargs)
+                    children.append(proc)
+                    return proc
+                stop=threading.Event()
+                def interrupt():
+                    until=time.monotonic()+5
+                    while not stop.is_set() and time.monotonic()<until:
+                        if active.exists():
+                            os.kill(os.getpid(),sig)
+                            return
+                        stop.wait(.01)
+                sender=threading.Thread(target=interrupt,daemon=True)
+                sender.start()
+                try:
+                    with patch.object(cli,"resolve_ipv4",return_value="192.0.2.1"), \
+                         patch.object(cli.subprocess,"Popen",side_effect=spawn):
+                        result=self.invoke("check","--ping-server","g")
+                    self.assertEqual(result[0],128+sig)
+                    self.assertIn("Check interrupted",result[2])
+                    self.assertEqual(len(children),1)
+                    self.assertIsNotNone(children[0].poll())
+                    self.assertEqual(self.store.read("icmp"),{})
+                finally:
+                    stop.set()
+                    sender.join(3)
+                    for proc in children:
+                        if proc.poll() is None:
+                            proc.kill()
+                        proc.wait()
