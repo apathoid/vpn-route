@@ -8,7 +8,7 @@ from rich.text import Text
 
 from check_display import (COLORS, console_for, mark, pair, rule, segments,
                            styled, unicode_ok, check_type_label, display_geometry, human_print,
-                           terminal, compact_counters)
+                           is_tty, compact_counters)
 
 STATUSES = ("PASS","FAIL","UNCHECKED","STALE")
 TITLES = {"PASS":"Passed","FAIL":"Failed","UNCHECKED":"Unchecked","STALE":"Stale"}
@@ -124,7 +124,7 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
     dot = " · " if unicode else " | "
     dash = "—" if unicode else "-"
     now = now or datetime.now(timezone.utc)
-    interactive = terminal(stream)
+    interactive = is_tty(stream)
     def emit(value=None):
         if interactive:
             human_print(console,value,interactive=True)
@@ -195,8 +195,14 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
             info.extend(f"{c[s]} {TITLES[s].lower()}" for s in STATUSES if c[s])
         name = group_name(key)
         stats = dot.join(info)
-        emit(Text(name,style="bold",overflow="fold"))
-        emit(Text(stats,overflow="fold"))
+        # Keep both full strings with at least two separating cells.
+        heading = Text(name,style="bold",overflow="fold")
+        statistics = Text(stats,overflow="fold")
+        if heading.cell_len+statistics.cell_len+2<=width:
+            emit(pair(heading,statistics,unicode=unicode))
+        else:
+            emit(heading)
+            emit(statistics)
         table=Table(box=None,expand=True,padding=(0,1))
         table.add_column("Profile",ratio=3,overflow="fold")
         table.add_column("Type",ratio=2,overflow="fold")
