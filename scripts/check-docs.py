@@ -51,7 +51,11 @@ class ExplicitAnchors(HTMLParser):
 
 
 def slug(heading):
-    heading = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', heading)
+    inline_spans = [(m.start(), m.end()) for m in INLINE.finditer(heading)]
+    heading = re.sub(r'\[([^\]]+)\]\([^)]+\)',
+                     lambda m: m[0] if any(start <= m.start() < end
+                                           for start, end in inline_spans) else m[1],
+                     heading)
     # Remove HTML markup only outside inline code: code text contributes
     # to the heading slug even when it resembles HTML.
     parts, offset = [], 0

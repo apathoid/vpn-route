@@ -73,14 +73,14 @@ For GUI applications, verify that the actual network process is in the selected 
 
 ## Optional composite profile
 
-Only after a standalone profile works, add a second, distinct trusted WireGuard export as wireguard/personal.conf (use the same sample structure if helpful, but use the second connection's real settings). The resulting logical names are work and personal. The existing [composite template](../examples/work-personal.json) initially references wrk and mullvad/uk; adapt a private copy rather than modifying the example in the checkout:
+Only after a standalone profile works, add a second, distinct trusted WireGuard export as wireguard/personal.conf (use the same sample structure if helpful, but use the second connection's real settings, a distinct endpoint (IPv4/port pair) and non-overlapping interface network). The resulting logical names are work and personal. The existing [composite template](../examples/work-personal.json) initially references wrk and mullvad/uk; adapt a private copy rather than modifying the example in the checkout:
 
 ```bash
 install -d -m 700 "$profile_dir/routes"
 install -m 600 examples/work-personal.json "$profile_dir/routes/work-personal.json"
 ```
 
-In that copy, set the connections object to:
+In that copy, replace the connections field with the following excerpt (not a complete JSON document):
 
 ```json
 {

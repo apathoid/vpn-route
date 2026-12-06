@@ -106,6 +106,7 @@ class DocsTests(unittest.TestCase):
         self.assertEqual(check.anchors('# Run \x60--shared\x60\n# Run \x60--shared\x60\n'),
                          {'run---shared', 'run---shared-1'})
         self.assertEqual(check.anchors('# Literal \x60<tag>\x60\n'), {'literal-tag'})
+        self.assertEqual(check.anchors('# Literal \x60[x](y)\x60\n'), {'literal-xy'})
 
     def test_empty_regression_fails(self):
         (self.root / 'tests/test_fixture.py').unlink()

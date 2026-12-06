@@ -1,4 +1,4 @@
-# STATUS — C03 review candidate
+# STATUS — C03R.1 review remediation
 
 ## Current revision and product state
 
@@ -19,12 +19,14 @@ Verified C03 implementation candidate: `cb8517b68f87ccb6549cfa38f58895818b57ce9c
 
 The entire previous STATUS is retained byte-for-byte in [STATUS_HISTORY](STATUS_HISTORY.md) (baseline blob `e8faff7b008c91cbe140e53126ccfffd8569fc33`). Its earlier pending-checkpoint wording remains historical; the merge CI evidence above supersedes it only for the engineering properties actually checked.
 
+Remediation baseline: `2c2e7fdae6457914555cf53d3e0e8d2c0e6c0576` (independent review: five PARTIAL criteria). C03R.1 diagnostic checkpoint `e4dd68da2c94d3e639511cc8487121f5f445a1ca`: [static](https://github.com/apathoid/vpn-route/actions/runs/47646491692), [regression](https://github.com/apathoid/vpn-route/actions/runs/47646491735), [distribution](https://github.com/apathoid/vpn-route/actions/runs/47646491670). Eight engineering tests and 270 product tests PASS; Nix mandatory checks and full aggregate PASS. Actual optional benchmark executed with package-selected sing-box 1.14.4: native validation PASS at 20/100/500/1000; five-by-200 catalog passed. Lock intact. See [implementation record](C03_IMPLEMENTATION_RECORD.md) for precise evidence and metrics. Temporary diagnostic steps removed; final normal workflow verification pending.
+
 ## Open obligations and limits
 
 Real NixOS/native VPN connectivity and egress, WireGuard/AWG/sing-box including REALITY, composite routing and DNS/DoH, real TTY/GUI, firewall failure and cleanup, actual privileges/independent security audit remain UNVERIFIED or PARTIAL in applicable scope (A09–A14, A25–A27, A30). Specific native AWG teardown timing/cause remains unverified. Rootless fixtures and actual packaged schema checks are not native tunnel acceptance. Preserve all detailed prior evidence, R01–R59 and unresolved obligations. Branch-protection read previously returned HTTP 403; required-check migration must be checked before merge if applicable.
 
 ## Current work
 
-C03.0–C03.8 implementation candidate is available on `feature/repository-organization`. See [active plan](IMPLEMENTATION_PLAN.md) and [authorized plan](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md). All engineering criteria assessed by executor; independent review and owner acceptance pending. No runtime/dependency/privilege change and no master merge. Branch-protection migration, if applicable, must be resolved by maintainer before merge.
+C03R.1 addresses independent review findings P1.1–P2.4 (R01–R07) on `feature/repository-organization`. Corrected documentation, validators and engineering fixtures; full aggregate and benchmark observed. Final normal CI and protected-file comparison must be checked on the final candidate. No runtime/dependency/privilege change and no master merge. Branch-protection migration, if applicable, must be resolved by maintainer before merge.
 
-Next agreed action: independent review of the branch against baseline, including semantic preservation, engineering checks and outstanding obligations; do not mark C03 accepted before review.
+Next agreed action: final independent review and owner acceptance after verification; do not mark C03 accepted before review.

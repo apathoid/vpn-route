@@ -111,3 +111,43 @@ Static/Regression/Distribution created together at 11:25:15; job completion 11:2
 | C03-E22 | PASS (reporting) | Native limitations, branch-protection access restriction and independent review remain explicit. |
 
 All C03 criteria assessed; PASS by inspection/composition is not an independently executed local test. C03 is a review candidate, not owner-accepted. Any later evidence-only commit has a distinct SHA; candidate PASS must not be attributed to it without actual CI. No master merge or repository settings changes. Maintainer: inspect Settings > Branches and Rules > Rulesets, select actual emitted GitHub check names for the three new jobs, replace obsolete regression/nix required contexts when applicable, confirm PR/fork checks and merge gate before merge. The integration could not read classic branch protection (403); empty listed rulesets do not establish lack of protection.
+
+## C03R.1 — Documentation & Engineering Validation Remediation
+
+Remediation baseline: `2c2e7fdae6457914555cf53d3e0e8d2c0e6c0576` (independent review found 17 PASS and five PARTIAL engineering criteria; no runtime or coverage regression). Baseline runs [static 47644318475](https://github.com/apathoid/vpn-route/actions/runs/47644318475), [regression 47644318644](https://github.com/apathoid/vpn-route/actions/runs/47644318644), [distribution 47644318532](https://github.com/apathoid/vpn-route/actions/runs/47644318532) all SUCCESS. Original implementation evidence above remains historical.
+
+### Changes and observed verification
+
+| Scope / review finding | Resolution |
+|---|---|
+| R01 / P1.1 | SECURITY explicitly distinguishes host NSS/resolver bypass when composite NSS isolation is disabled, application-owned DNS/DoH bypass of suffix policy, and the need to verify resolver use. CLI, CONFIGURATION, CAPABILITIES and DIAGNOSTICS checked for consistency. No new security guarantee. |
+| R02 / P1.2 | Matrix IDs, duplicate checks and test mappings use the same rows extracted from prose(), excluding both backtick and tilde fenced examples. Fixtures cover missing A30, fenced-only A30, legitimate A30 plus fenced duplicate, real duplicate and missing test mapping. |
+| R03 / P2.1 | Standard-library HTMLParser reads actual id/name attributes on a elements after masking inline code; no data-id/data-name, composite attribute names, quoted attribute-value false matches, comments or fenced examples. Heading slugs retain inline code text; Unicode and repeated headings retained. Positive and negative validate() link fixtures included. Scope remains a documented small Markdown subset, not a GFM renderer. |
+| R04 / P2.2 | Getting Started uses the existing WG sample with explicit private target wireguard/work.conf and logical name work. README uses the same standalone sequence. Optional composite uses a second private WG profile personal and explicitly adapts the existing template's connections references. Placeholders, actual routing/DNS policy and required backend constraints remain explicit. No example fixtures modified. |
+| R05 / P2.3 | CAPABILITIES and SECURITY separate application DNS bypass within a namespace from GUI/IPC reuse that delegates network operations to a process in a different network environment. Getting Started and DIAGNOSTICS advise verifying actual network-process location. No promise of IPC isolation. |
+| R06 / P2.4 | Actual benchmark and full aggregate executed at diagnostic checkpoint (below). No further benchmark code change needed; no permanent benchmark gate. |
+| R07 | Final normal three-workflow verification and comparison to both baselines required; see final verification subsection. |
+
+### One-off diagnostic checkpoint
+
+SHA `e4dd68da2c94d3e639511cc8487121f5f445a1ca`. Temporarily inserted two steps in the existing Distribution workflow after locked package build and app help: bash scripts/check.sh and the documented benchmark using VPN_ROUTE_SINGBOX_BIN from nix eval --raw .#packages.x86_64-linux.vpn-route.singBox.outPath plus /bin/sing-box. PYTHONDONTWRITEBYTECODE=1; backend version printed. No real credentials, VPN connections, sudo tunnel execution, threshold or permanent additional workflow. Checkout and Nix are unavailable locally (GitHub DNS failure and no nix command), so executed on the GitHub-hosted Linux runner.
+
+- [Static 47646491692 / 146072525627](https://github.com/apathoid/vpn-route/actions/runs/47646491692/job/146072525627): SUCCESS, 8/8 engineering tests (five existing + three new methods, including multiple subtests); 36 tracked Markdown files, two historical source exceptions, AST/JSON/Bash PASS.
+- [Regression 47646491735 / 146072525870](https://github.com/apathoid/vpn-route/actions/runs/47646491735/job/146072525870): SUCCESS, 270 tests in 33.531 s.
+- [Distribution 47646491670 / 146072525529](https://github.com/apathoid/vpn-route/actions/runs/47646491670/job/146072525529): mandatory flake check, all five checks including 270/270 Nix tests in 59.273 s, locked build, app help, temporary aggregate (8/8 engineering and 270/270 product tests in 31.954 s), benchmark and lock integrity steps all SUCCESS. Native sing-box 1.14.4, equivalent 454 URI update: 421 unchanged, 33 unsupported, zero added/updated/removed. Original baseline and remediation baseline ordinary/Nix test ID sets match checkpoint ordinary and combined Distribution product ID set (270 each, zero missing/extra/skips).
+
+Actual benchmark log (seconds for stage times; RSS in KiB):
+
+| Profiles | Convert | Identity | Native validation | Processes / result | Publish | Discover | Complete | Self / child peak RSS |
+|---:|---:|---:|---:|---|---:|---:|---:|---|
+| 20 | 0.0014 | 0.0005 | 0.0657 | 1 / PASS | 0.0042 | 0.0040 | 0.0035 | 33668 / 77488 |
+| 100 | 0.0053 | 0.0063 | 0.1389 | 2 / PASS | 0.0098 | 0.0102 | 0.0101 | 33668 / 77912 |
+| 500 | 0.0234 | 0.0659 | 0.5446 | 8 / PASS | 0.0367 | 0.0994 | 0.0993 | 33792 / 78344 |
+| 1000 | 0.0487 | 0.2695 | 1.0904 | 16 / PASS | 0.0896 | 0.3236 | 0.3250 | 36152 / 78504 |
+| 5 × 200 | — | — | not measured in this catalog case | — | — | 0.1269 | 0.1255 | 36152 / not reported |
+
+Every single-load native validation explicitly PASS, none FAILED_OR_TIMEOUT; successful publication using STATE_VERSION=2, exact discovered counts and completion assertion, successful exit, temporary synthetic state and unchanged lock. Multi-subscription case measures discovery/completion rather than another native schema workload. Completion benchmark asserts nonempty suggestions, not exhaustive completion semantics; existing product tests are unchanged. These are one-run diagnostics, not performance thresholds, handshake or egress evidence. This closes the execution gap in C03-E14 and C03-E18 at the checkpoint. Temporary workflow steps are removed by the next commit; final CI configuration is byte-identical to remediation baseline.
+
+### Scope preservation
+
+At diagnostic SHA, compared complete Git trees against C03 baseline b1bcec560ca71a3e0366331c7f3c06c106dea44f and remediation baseline: 54/54 protected blobs and modes identical, zero new protected paths. Exact archived STATUS and C02 plan unchanged. No runtime, privilege, dependency, flake, matrix or example-data change. Final candidate must repeat the comparison after restoring the workflow. No branch protection changes or master merge. Native VPN and adversarial acceptance remain outstanding.
