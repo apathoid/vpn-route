@@ -14,7 +14,7 @@ C03 reorganizes documentation and engineering checks without changing product be
 
 ## C03R.1 — review remediation
 
-Remediation baseline: `2c2e7fdae6457914555cf53d3e0e8d2c0e6c0576`. Scope R01–R07: documentation consistency, acceptance-row and explicit-anchor validation, Getting Started and GUI boundaries, actual optional benchmark and final verification. See [STATUS](STATUS.md) and [implementation record](C03_IMPLEMENTATION_RECORD.md) for results. No runtime, dependency, privilege or permanent CI architecture changes. Final independent review and owner acceptance remain pending.
+Remediation baseline: `2c2e7fdae6457914555cf53d3e0e8d2c0e6c0576`. Scope R01–R07: documentation consistency, acceptance-row and explicit-anchor validation, Getting Started and GUI boundaries, actual optional benchmark and final verification. See [STATUS](STATUS.md) and [implementation record](C03_IMPLEMENTATION_RECORD.md) for results. No runtime, dependency, privilege or permanent CI architecture changes. Final implementation candidate `44597c6c2406d1c2217d28c8a7edc0a61d463e59` passed all three normal workflows; final independent review and owner acceptance remain pending.
 
 ## Deferred work (not authorized by C03)
 

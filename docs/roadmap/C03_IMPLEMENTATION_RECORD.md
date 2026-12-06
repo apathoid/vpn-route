@@ -151,3 +151,32 @@ Every single-load native validation explicitly PASS, none FAILED_OR_TIMEOUT; suc
 ### Scope preservation
 
 At diagnostic SHA, compared complete Git trees against C03 baseline b1bcec560ca71a3e0366331c7f3c06c106dea44f and remediation baseline: 54/54 protected blobs and modes identical, zero new protected paths. Exact archived STATUS and C02 plan unchanged. No runtime, privilege, dependency, flake, matrix or example-data change. Final candidate must repeat the comparison after restoring the workflow. No branch protection changes or master merge. Native VPN and adversarial acceptance remain outstanding.
+
+### Final normal workflow verification
+
+Verified implementation candidate: `44597c6c2406d1c2217d28c8a7edc0a61d463e59`. The temporary diagnostic steps have been removed, and all three workflow blobs and modes match the remediation baseline. Final candidate added one literal link-shaped inline-code heading fixture assertion and clarified the distinct endpoints/non-overlapping interface-network constraint of the optional composite tutorial.
+
+| Workflow | Run / job | Observed result |
+|---|---|---|
+| Static checks | [47647007387 / 146074129972](https://github.com/apathoid/vpn-route/actions/runs/47647007387/job/146074129972) | SUCCESS, 8/8 engineering tests, 36 Markdown files and two historical exceptions, AST/JSON/Bash PASS |
+| Regression | [47647007294 / 146074129526](https://github.com/apathoid/vpn-route/actions/runs/47647007294/job/146074129526) | SUCCESS, 270/270 (33.380 s) |
+| Distribution | [47647007271 / 146074129392](https://github.com/apathoid/vpn-route/actions/runs/47647007271/job/146074129392) | SUCCESS, all five Nix checks, 270/270 (53.232 s), native schema/startup fixture and 454-URI workload, package build, public app help and lock integrity |
+
+All runs on the exact candidate SHA; all mandatory job steps succeeded. Compared fully qualified unittest IDs from all six ordinary/Nix logs (original baseline, remediation baseline, final candidate): all sets contain exactly the same 270 IDs, zero missing/extra and no skipped-test markers. Native selected backend remains 1.14.4; equivalent 454-URI update unchanged=421, unsupported=33, added/updated/removed=0.
+
+Git trees: all 54 protected non-Markdown blobs and modes identical to both baselines; no new protected paths. Original historical STATUS and C02 plan identical. Final diff vs remediation baseline: 12 modified documentation/engineering files, no additions, no workflow or flake changes. No product test, fixture, runtime, Nix lock, package, privilege, dependency or license changes. Master observed unchanged at original baseline. Full aggregate and benchmark execution evidence is at the diagnostic checkpoint above, not claimed as separate final-candidate steps; final ordinary and Nix constituent checks passed.
+
+| Remediation criterion | Executor assessment |
+|---|---|
+| C03R-E01 | PASS — corrected split DNS/NSS/DoH contract, inspected consistent subject docs |
+| C03R-E02 | PASS — common prose-only matrix rows, backtick/tilde fixtures |
+| C03R-E03 | PASS — actual HTML attributes, inline/fenced code and false attribute fixtures |
+| C03R-E04 | PASS — 8 engineering tests, positive and negative subtests, literal inline code retained |
+| C03R-E05 | PASS by inspection — sample/target/logical names and composite reference edits align with source discovery and schema; real VPN not run |
+| C03R-E06 | PASS by inspection — distinct DNS and GUI/IPC reuse boundaries |
+| C03R-E07 | PASS — executed all five benchmark workloads on packaged sing-box in one-off checkpoint, all four measured schema results PASS |
+| C03R-E08 | PASS — all six baseline/candidate test ID sets equal, five Nix checks and native workload preserved |
+| C03R-E09 | PASS — all three normal workflow runs successful on exact implementation candidate |
+| C03R-E10 | PASS — protected comparison, restored CI bytes, updated evidence; no merge or settings change |
+
+The five previously PARTIAL C03 criteria (E03, E05, E13, E18, E21) have been addressed by R01–R06 and final verification. C03-E14 additionally has actual aggregate execution evidence. Executor assessment only; independent final review and owner acceptance remain pending. No new performance comparison requested or inferred. Native VPN/egress/privileged audit obligations and branch-protection migration remain open. Markdown checker deliberately does not validate all GFM/rendering or external links; benchmark completion measures nonempty suggestions, not exhaustive semantics. This evidence-only update has a distinct SHA from the tested implementation candidate: consult its own workflow runs, do not transfer the PASS implicitly.
