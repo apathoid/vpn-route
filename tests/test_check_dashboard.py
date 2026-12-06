@@ -1,0 +1,197 @@
+"""C04 end-to-end rootless CLI and actual PTY fixtures."""
+import contextlib
+import errno
+import fcntl
+import io
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import sys
+import tempfile
+import termios
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
+import cli
+from check_state import CheckStore, CheckStateError
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        self.profiles=self.root/"profiles"
+        folder=self.profiles/"wireguard"/"g"
+        folder.mkdir(parents=True)
+        for name in ("a","b","c"):
+            (folder/(name+".conf")).write_text("[Peer]\nEndpoint = example.invalid:51820\n")
+        self.runtime=self.root/"runtime"
+        self.runtime.mkdir(mode=0o700)
+        env=patch.dict(os.environ,{"VPN_ROUTE_PROFILE_DIR":str(self.profiles),
+                 "XDG_STATE_HOME":str(self.root/"state"),"XDG_RUNTIME_DIR":str(self.runtime),
+                 "VPN_ROUTE_PRIVILEGED_BIN":"/fixture/privileged","TERM":"xterm-256color",
+                 "VPN_ROUTE_DEBUG_TIMING":"0","C04_FIXTURE_ROOT":str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.store=CheckStore(self.profiles)
+
+    def invoke(self,*args):
+        with contextlib.redirect_stdout(io.StringIO()) as out,contextlib.redirect_stderr(io.StringIO()) as err:
+            status=cli.main(list(args))
+        return status,out.getvalue(),err.getvalue()
+
+    def fake_run(self, argv, *, entries, diagnostic):
+        name=argv[1]
+        kind,source=entries[name]
+        diagnostic["digest"]=cli.profile_digest(cli.capture_profile(kind,source,entries))
+        return 0 if name!="g/b" else 22
+
+    def test_exact_snapshot_and_offline_filters(self):
+        path=self.profiles/"wireguard"/"g"/"a.conf"
+        original=cli.profile_digest(cli.capture_bytes(path))
+
+        @contextlib.contextmanager
+        def tunnel(name,kind,snapshot,owner,**kwargs):
+            self.assertEqual(cli.profile_digest(snapshot),original)
+            path.write_text("[Peer]\nEndpoint = changed.invalid:51820\n")
+            yield {"namespace":"fixture"}
+
+        with patch.object(cli,"tunnel_session",side_effect=tunnel), \
+             patch.object(cli,"isolated_registration",return_value=contextlib.nullcontext()), \
+             patch.object(cli,"session_alive",return_value=True), \
+             patch.object(cli,"run_user_application",return_value=0):
+            self.assertEqual(self.invoke("check","g/a")[0],0)
+        self.assertEqual(self.store.read("vpn")["g/a"]["digest"],original)
+        with patch.object(cli,"resolve_ipv4",side_effect=AssertionError("DNS")), \
+             patch.object(cli,"run",side_effect=AssertionError("network")):
+            self.assertEqual(self.invoke("list","--output","tsv","--stale")[1],"g/a\twireguard\n")
+            self.assertEqual(self.invoke("list","--output","tsv","--unchecked")[1],"g/b\twireguard\ng/c\twireguard\n")
+            self.assertEqual(self.invoke("list","--output","tsv","--ping-server","--unchecked")[1],
+                             "g/a\twireguard\ng/b\twireguard\ng/c\twireguard\n")
+            self.assertIn("STALE",self.invoke("list","--output","table")[1])
+
+    def test_no_save_and_unfiltered_tsv_bypass_corrupt_state(self):
+        with patch.object(cli,"run",side_effect=self.fake_run):
+            self.assertEqual(self.invoke("check","g/a")[0],0)
+        db=self.root/"state"/"vpn-route"/"checks"/self.store.scope/"results.sqlite3"
+        db.write_bytes(b"corrupt")
+        with patch.object(cli,"run",side_effect=self.fake_run) as probe:
+            self.assertEqual(self.invoke("check","g/a")[0],1)
+            probe.assert_not_called()
+            result=self.invoke("check","--no-save","g/a")
+            self.assertEqual(result[0],0)
+            self.assertIn("Results not saved",result[2])
+            self.assertEqual(db.read_bytes(),b"corrupt")
+        self.assertEqual(self.invoke("list","--output","tsv","--group","g")[0],0)
+        self.assertEqual(self.invoke("list","--output","tsv","--passed")[0],1)
+        self.assertEqual(self.invoke("list","--summary")[0],1)
+        self.assertIn("unavailable",self.invoke("list","--output","table")[1].lower())
+
+    def test_check_incremental_commit_and_cancel(self):
+        seen=[]
+        def run(argv,*,entries,diagnostic):
+            name=argv[1]
+            seen.append(name)
+            if name=="g/a":
+                self.assertEqual(self.store.read("vpn"),{})
+                return self.fake_run(argv,entries=entries,diagnostic=diagnostic)
+            self.assertEqual(set(self.store.read("vpn")),{"g/a"})
+            signal.raise_signal(signal.SIGINT)
+            self.fail("check continued")
+        with patch.object(cli,"run",side_effect=run):
+            status,_,output=self.invoke("check","g")
+        self.assertEqual(status,130)
+        self.assertEqual(seen,["g/a","g/b"])
+        self.assertEqual(set(self.store.read("vpn")),{"g/a"})
+        self.assertIn("Check interrupted",output)
+        self.assertNotIn("FAIL g/b",output)
+
+    def test_save_failure_and_supersession_are_not_network_failures(self):
+        with patch.object(cli,"run",side_effect=self.fake_run), \
+             patch.object(CheckStore,"save",side_effect=CheckStateError("private")):
+            result=self.invoke("check","g/a")
+            self.assertEqual(result[0],1)
+            self.assertIn("PASS",result[2])
+            self.assertIn("save errors",result[2])
+            self.assertNotIn("private",result[2])
+            self.assertEqual(self.invoke("check","g/b")[0],22)
+        with patch.object(cli,"run",side_effect=self.fake_run),patch.object(CheckStore,"save",return_value=False):
+            result=self.invoke("check","g/a")
+            self.assertEqual(result[0],0)
+            self.assertIn("superseded",result[2])
+
+    def test_list_selection_and_completion(self):
+        (self.profiles/"wireguard"/"g.conf").write_text("fixture")
+        self.assertEqual(self.invoke("list","g")[1],"g\twireguard\n")
+        self.assertEqual(self.invoke("list","g","--group")[1],"g/a\twireguard\ng/b\twireguard\ng/c\twireguard\n")
+        with self.assertRaises(ValueError):
+            self.invoke("list","--group")
+        with self.assertRaises(ValueError):
+            self.invoke("list","--output","tsv","--verbose")
+        self.assertEqual([x[1] for x in cli.completion_suggestions(["list","--output"])],
+                         ["auto","table","plain","tsv"])
+
+    def _pty_cancel(self, sig):
+        fixture=Path(__file__).with_name("check_pty_fixture.py")
+        pid,master=pty.fork()
+        if pid==0:
+            os.execv(sys.executable,[sys.executable,str(fixture)])
+        output=bytearray()
+        status=None
+        def drain(wait):
+            if select.select([master],[],[],wait)[0]:
+                try:
+                    output.extend(os.read(master,65536))
+                except OSError as exc:
+                    if exc.errno!=errno.EIO:
+                        raise
+        try:
+            fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack("HHHH",30,120,0,0))
+            deadline=time.monotonic()+12
+            while not (self.root/"active").exists() and time.monotonic()<deadline:
+                drain(.1)
+            self.assertTrue((self.root/"active").exists(),output[-3000:].decode(errors="replace"))
+            for _ in range(5):
+                drain(.1)
+            fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack("HHHH",12,40,0,0))
+            for _ in range(5):
+                drain(.1)
+            if sig==signal.SIGINT:
+                os.write(master,b"\x03")
+            else:
+                os.kill(pid,sig)
+            deadline=time.monotonic()+12
+            while time.monotonic()<deadline:
+                drain(.1)
+                done,value=os.waitpid(pid,os.WNOHANG)
+                if done:
+                    status=value
+                    break
+            self.assertIsNotNone(status,output[-3000:].decode(errors="replace"))
+            self.assertEqual(os.waitstatus_to_exitcode(status),128+sig,output[-3000:].decode(errors="replace"))
+            self.assertIn(b"\x1b[?25l",output)
+            self.assertIn(b"\x1b[?25h",output)
+            self.assertIn(b"Check interrupted",output)
+            self.assertNotIn(b"SYNTHETIC-PRIVATE",output)
+            self.assertEqual(set(self.store.read("vpn")),{"g/a"})
+            self.assertEqual((self.root/"cleanup").read_text().splitlines(),["g/a","g/b"])
+        finally:
+            os.close(master)
+            if status is None:
+                try:
+                    os.kill(pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid,0)
+
+    def test_actual_pty_foreground_ctrl_c_and_resize(self):
+        self._pty_cancel(signal.SIGINT)
+
+    def test_actual_pty_foreground_sigterm(self):
+        self._pty_cancel(signal.SIGTERM)
