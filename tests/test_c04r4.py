@@ -122,6 +122,7 @@ class CompilerTests(unittest.TestCase):
         self.assertIn("3 passed",output)
         self.assertIn("1 failed",output)
         self.assertNotIn("synthetic-private-fixture",output)
+        self.assertNotIn("Traceback",output)
         rows=self.store.read("vpn")
         self.assertEqual(set(rows),{"g/a","g/b-composite","g/c","g/d"})
         row=rows["g/b-composite"]
@@ -135,6 +136,78 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.policy["routing"]["default"]=value
                 self.save()
+                self.assert_failed_group()
+
+    def test_invalid_dns_rule_via_group_continues(self):
+        for value in ([], {}, None, 7, True, "nonexistent"):
+            with self.subTest(value=value):
+                self.policy["dns"]["rules"][0]["via"]=value
+                self.save()
+                self.assert_failed_group()
+
+    def test_dns_rule_via_compiler_reason_and_valid_policy(self):
+        # Use the same real compiler and captured dependencies as tunnel_session.
+        def compile_captured(work):
+            entries=cli.profiles()
+            captured=cli.capture_profile(*entries["g/b-composite"],entries)
+            return cli.composite_module().compile_policy(
+                captured,captured.dependencies,work,self.resolve,
+                adapters={"proxy":cli.compile_composite_proxy})
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            work=Path(directory)
+            for value in ([], {}, None, 7, True, "nonexistent"):
+                with self.subTest(value=value):
+                    self.policy["dns"]["rules"][0]["via"]=value
+                    self.save()
+                    with self.assertRaisesRegex(ValueError,r"^Composite profile: invalid DNS rule$"):
+                        compile_captured(work)
+                    self.assertFalse((work/"composite.json").exists())
+            self.policy["dns"]["rules"][0]["via"]="work"
+            self.save()
+            path,manifest=compile_captured(work)
+            self.assertTrue(path.is_file())
+            self.assertEqual(manifest["dns"],self.policy["dns"])
+            self.assertEqual(manifest["default"],"personal")
+            self.assertEqual(manifest["split"],"work")
+            # Independently exercise the exact DNS contract loaded by root.
+            import composite_privileged
+            config=json.loads(Path(manifest["connections"]["personal"]["config"]).read_text())
+            normalize=composite_privileged.dns_contract_module().normalize_policy
+            args=(manifest["connections"],manifest["default"],manifest["split"],manifest["routes"])
+            for value in ([], {}, None, 7, True, "nonexistent"):
+                with self.subTest(root_contract_via=value):
+                    invalid=json.loads(json.dumps(manifest["dns"]))
+                    invalid["rules"][0]["via"]=value
+                    with self.assertRaisesRegex(ValueError,r"^invalid DNS rule$"):
+                        normalize(invalid,*args,proxy_configs={"personal":config})
+            normalized,paths=normalize(manifest["dns"],*args,proxy_configs={"personal":config})
+            self.assertEqual(normalized,manifest["dns"])
+            self.assertEqual(paths,{"1.1.1.1":"personal","10.20.0.53":"work"})
+
+    def test_adjacent_composite_validation_shapes_group_continues(self):
+        original=json.dumps(self.policy)
+        for section,field,values in (
+            ("routing","rules",([],{},None,[{"via":"work","destinations":[[]]}])),
+            ("dns","default_servers",([[]],[{}],[{"transport":"doh","url":[],"bootstrap_ip":"1.1.1.1"}])),
+            ("dns","rules",([[]],[{"via":"work","suffixes":[{}],"servers":["10.20.0.53"]}],
+                            [{"via":"work","suffixes":["company.internal"],"servers":[None]}])),
+        ):
+            for value in values:
+                with self.subTest(section=section,field=field,value=value):
+                    self.policy=json.loads(original)
+                    self.policy[section][field]=value
+                    self.save()
+                    self.assert_failed_group()
+        self.policy=json.loads(original)
+        self.save()
+        for changes in (
+            {"network":[[]]}, {"_vpn_route":{"endpoint_network":{}}},
+            {"tls":{"enabled":True,"utls":[]}}, {"transport":{"type":[]}},
+            {"transport":{"type":"ws","headers":{"Host":[{}]}}},
+            {"multiplex":{"brutal":[]}},
+        ):
+            with self.subTest(changes=changes):
+                self.dependency.write_text(json.dumps(dict(self.valid_proxy,**changes)))
                 self.assert_failed_group()
 
     def test_proxy_json_errors_and_parser_recursion(self):
