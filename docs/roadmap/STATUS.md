@@ -153,6 +153,14 @@ Running/final frame costs remain bounded and effectively constant in catalog siz
 
 C04R4-E01–E15: scoped implementation, actual compiler and presentation regressions; E16: comparative benchmark (single-run variance as noted); E17: all baseline IDs and 14 new tests pass; E18: exact implementation CI, captures and updated documentation. This documentation-only follow-up records the prior tested SHA, not transfer of PASS to its own SHA. No independent acceptance or merge.
 
+### C04R.4 final composite DNS validation fix
+
+Remediation baseline `538871e0df4f319e88a220894fc770b581927bb4`: [Static](https://github.com/apathoid/vpn-route/actions/runs/47675086989), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47675087043), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47675087005) SUCCESS; 354/354 in 43.097 s, 354 distinct test IDs. Starting branch matched baseline.
+
+Final independent review reopened E03 for unhashable DNS rule roles. Test-only revision `9b527bb8127ce986742d6913ad1ead63ee85ba04`: [Regression 47681216702](https://github.com/apathoid/vpn-route/actions/runs/47681216702), 357 tests in 42.916 s, six subtest errors (list/dict roles at group, compiler, shared DNS contract boundaries). Adjacent shape regression passed; valid DNS policy remained valid. Fix the string type before membership in the existing common DNS contract, preserve the fixed ValueError reason and allow only the corresponding fixed diagnostics through the existing safe filter. No global catch, additional validator, schema or UI change.
+
+Bounded audit of composite.py, composite_dns_contract.py and proxy_composite_contract.py: raw JSON object keys are strings; existing structure/type checks precede key-set operations, lookup and string methods on the composite compiler paths, except the now-corrected DNS role membership. Routing roles and proxy networks passed to the DNS contract are already validated by the compiler and native runtime callers. The standalone runtime-config log lookup is outside composite compilation and its malformed-shape AttributeError is already handled by the standalone privileged entrypoint. No additional escaping type errors found in the examined compiler paths; adjacent malformed nesting is exercised by the new regression. This is not a complete adversarial audit of the privileged executor. Existing cancellation/internal error propagation tests retained. Dynamic resize limitation in TERM=dumb left unchanged; no new visual or comparative performance matrix required.
+
 ## Next action
 
-Submit repeat independent review of C04 through R4, including visual approval. Preserve prior criteria and native obligations. Verify documentation-only follow-up CI separately.
+Verify final implementation SHA, all 354 baseline IDs and three new tests, existing Static/Regression/Distribution workflows. Record verified E03 and F01–F08 evidence. Independent acceptance remains separate; do not merge.

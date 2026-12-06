@@ -133,3 +133,5 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Restore single-row grouped list headings when full names and statistics fit. Keep TTY padding and width cap with TERM=dumb plain fallback, preserving machine and native output.
 - Retain distinguishing suffixes in long dashboard previews, align own safe warnings and sample geometry once per frame. Preserve unified dashboard, SQLite and native runtime contracts.
 - Extend compiler, real PTY, rendering, capture and comparison evidence using the existing CI.
+
+- Reject non-string composite DNS rule roles through the common compiler/privileged DNS contract, preserving the fixed invalid-rule diagnostic and continuing independent group checks. Add focused compiler and adjacent input-shape regressions; no UI, lifecycle, storage, privilege or routing changes.

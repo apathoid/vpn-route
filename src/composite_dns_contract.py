@@ -112,7 +112,8 @@ def normalize_policy(dns, connections, default, split, split_routes, *, proxy_co
     rules, seen_suffixes = [], set()
     for rule in dns['rules']:
         if (not isinstance(rule, dict) or set(rule) != {'via', 'suffixes', 'servers'}
-                or rule['via'] not in roles or not isinstance(rule['suffixes'], list)
+                or not isinstance(rule['via'], str) or rule['via'] not in roles
+                or not isinstance(rule['suffixes'], list)
                 or not 1 <= len(rule['suffixes']) <= MAX_RULES
                 or not isinstance(rule['servers'], list)
                 or not 1 <= len(rule['servers']) <= MAX_UPSTREAMS):

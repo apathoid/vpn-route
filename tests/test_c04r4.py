@@ -130,6 +130,7 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(row["exit_code"],1)
         for name in ("g/a","g/c","g/d"):
             self.assertEqual(rows[name]["outcome"],"PASS")
+        return output
 
     def test_invalid_default_types_group_continues(self):
         for value in ([],{},7,None,"nonexistent"):
@@ -143,7 +144,8 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.policy["dns"]["rules"][0]["via"]=value
                 self.save()
-                self.assert_failed_group()
+                output=self.assert_failed_group()
+                self.assertIn("g/b-composite: Composite profile: invalid DNS rule",output)
 
     def test_dns_rule_via_compiler_reason_and_valid_policy(self):
         # Use the same real compiler and captured dependencies as tunnel_session.
