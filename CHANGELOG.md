@@ -119,3 +119,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Preserve unclassified failures using the same check-state columns (v2 row constraint; v1 readable and atomically upgraded on write). No new backend, history or journal mode.
 - Make long-name ASCII rendering safe; retain complete nested group paths and print a durable final summary if Live cannot fit essential outcomes. Publish isolated registry entries atomically without overwriting foreign entries, and clean up only the owned inode.
 - Add strict encoding/PTY, snapshot, parsing, migration and ownership regressions; extend actual visual evidence without additional CI workflows.
+
+## Unreleased — C04R.3 CLI ergonomics and unified dashboard
+
+- Add consistent short CLI aliases, native argparse combinations for check/list, help and alias-aware shell completion. Preserve long forms and both explicit/implicit run application argv.
+- Keep running, completed and interrupted dashboard composition unified: final Passed/Failed previews retain the last ten current outcomes without reloading saved results; cancelled active checks remain Unchecked. Show accurate hidden counts, frozen elapsed and safe short list hints.
+- Use compact left-aligned counters, concise ICMP labels, no redundant VPN headings, one top row and adaptive left-aligned 160-cell interactive container. Preserve ASCII/monochrome, complete nested group names, redirected plain/TSV and native application/diagnostic output.
+- Extend actual strict-encoder/PTY, visual and performance evidence. SQLite, runtime, cancellation and existing CI workflow architecture unchanged.
