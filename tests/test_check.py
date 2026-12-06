@@ -706,8 +706,9 @@ while True:
     time.sleep(.01)
 if phase=='teardown':
     gate.touch()
-    while not released.exists():
-        time.sleep(.01)
+# Both phases hold the child until the second signal has been delivered.
+while not released.exists():
+    time.sleep(.01)
 (work/'privileged.log').write_text('private-sentinel\\nvpn-route: namespace egress closure unconfirmed\\nvpn-route: scoped forwarding cleanup failed\\n')
 os.close(fd)
 done.touch()
