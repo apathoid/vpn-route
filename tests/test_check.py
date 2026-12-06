@@ -336,7 +336,7 @@ for value in sys.argv[2:]:
                 app.assert_not_called()
                 message = output.getvalue()
                 self.assertIn("Namespace guardian did not become ready", message)
-                self.assertNotIn("native diagnostic tail", message)
+                self.assertIn("native diagnostic tail", message)
                 self.assertNotIn("outside-secret", message)
                 self.assertLessEqual(len(message), 6100)
 
