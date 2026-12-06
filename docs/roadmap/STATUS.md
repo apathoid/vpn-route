@@ -1,4 +1,4 @@
-# STATUS — C03 implementation in progress
+# STATUS — C03 review candidate
 
 ## Current revision and product state
 
@@ -11,6 +11,12 @@ Observed on baseline only: [CI 47640248300](https://github.com/apathoid/vpn-rout
 - [nix](https://github.com/apathoid/vpn-route/actions/runs/47640248300/job/146052755128): 270 tests, OK (41.699 s); locked package, module evaluation, smoke, public app/build, lock diff and actual packaged sing-box 1.14.4 schema/startup fixture and 454 URI workload PASS (421 unchanged, 33 unsupported on equivalent update).
 - Results do not transfer to later SHAs. C03 planning changes are not implementation or acceptance evidence.
 
+Verified C03 implementation candidate: `cb8517b68f87ccb6549cfa38f58895818b57ce9c`.
+- [Static checks 47643719851](https://github.com/apathoid/vpn-route/actions/runs/47643719851): SUCCESS, 5 engineering fixtures and 36 Markdown files (two historical source exceptions).
+- [Regression 47643719861](https://github.com/apathoid/vpn-route/actions/runs/47643719861): SUCCESS, 270/270 (32.731 s).
+- [Distribution 47643719928](https://github.com/apathoid/vpn-route/actions/runs/47643719928): SUCCESS, five Nix checks, 270/270 (50.289 s), native packaged schema/workload, build/app/lock integrity. All 270 baseline IDs match in both environments without skips; all 54 protected blobs/modes unchanged.
+- Local full aggregate and optional benchmark not separately executed: local checkout/Nix unavailable. All actual constituent rootless checks ran in CI. Full evidence, timings, intermediate failures and C03-E01–E22 executor assessment in the [implementation record](C03_IMPLEMENTATION_RECORD.md). This evidence-only update is distinct from the tested SHA; inspect its own CI separately.
+
 The entire previous STATUS is retained byte-for-byte in [STATUS_HISTORY](STATUS_HISTORY.md) (baseline blob `e8faff7b008c91cbe140e53126ccfffd8569fc33`). Its earlier pending-checkpoint wording remains historical; the merge CI evidence above supersedes it only for the engineering properties actually checked.
 
 ## Open obligations and limits
@@ -19,6 +25,6 @@ Real NixOS/native VPN connectivity and egress, WireGuard/AWG/sing-box including 
 
 ## Current work
 
-C03 planned on `feature/repository-organization`, baseline above. See [active plan](IMPLEMENTATION_PLAN.md) and [detailed authorized plan](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md). No runtime/dependency/privilege change authorized. Engineering entrypoints and split CI were committed at `41f46d0a11b22912168390446ca5d28d32b81e10`. English public/agent guides and history navigation follow. C03 is not accepted; subject consolidation and candidate verification remain outstanding. See the [implementation record](C03_IMPLEMENTATION_RECORD.md).
+C03.0–C03.8 implementation candidate is available on `feature/repository-organization`. See [active plan](IMPLEMENTATION_PLAN.md) and [authorized plan](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md). All engineering criteria assessed by executor; independent review and owner acceptance pending. No runtime/dependency/privilege change and no master merge. Branch-protection migration, if applicable, must be resolved by maintainer before merge.
 
-Next agreed action: finish C03.0–C03.8, verify C03-E01–C03-E22 on the candidate and submit for independent review before master merge.
+Next agreed action: independent review of the branch against baseline, including semantic preservation, engineering checks and outstanding obligations; do not mark C03 accepted before review.
