@@ -22,8 +22,18 @@ out.mkdir(parents=True, exist_ok=True)
 options = SimpleNamespace(color="always", output="plain", verbose=False, no_save=False)
 now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
 
+class CaptureTTY(io.StringIO):
+    def isatty(self):
+        return True
+
+
+class AsciiTTY(io.TextIOWrapper):
+    def isatty(self):
+        return True
+
+
 def capture(name, draw, width=120, height=30, *, color=True, ascii=False):
-    stream = io.TextIOWrapper(io.BytesIO(),encoding="ascii",errors="strict") if ascii else io.StringIO()
+    stream = AsciiTTY(io.BytesIO(),encoding="ascii",errors="strict") if ascii else CaptureTTY()
     console = Console(file=stream, width=width, height=height, record=True,
                       force_terminal=True, color_system="truecolor" if color else None, no_color=not color, markup=False,
                       highlight=False)
@@ -35,22 +45,30 @@ def capture(name, draw, width=120, height=30, *, color=True, ascii=False):
         stream.buffer.getvalue().decode("ascii")
         stream.close()
 
-targets = tuple(f"xeovo/node-{i:03d}" for i in range(420))
+last_pass=("spain-01","spain-02","sweden-01","sweden-02","sweden-03",
+           "switzerland-01","uk-01","uk-02","uk-03","uk-04")
+last_fail=("norway-04","poland-04","portugal-02","spain-04","sweden-04",
+           "sweden-05","switzerland-03","uk-05","uk-06","uk-07")
+targets = tuple(sorted([f"xeovo/node-{i:03d}" for i in range(400)]
+                       + ["xeovo/"+name for name in (*last_pass,*last_fail)]))
 running = Snapshot(completed=144, passed=126, failed=18, active=targets[144],
                    active_since=152.2, recent_pass=tuple(f"node-{i:03d}" for i in range(134,144)),
                    recent_fail=tuple(f"node-{i:03d}" for i in range(10,20)), saved=144)
 
 def dashboard(console, stream, snapshot, names=targets, name="xeovo", group=True, opts=options):
     d = CheckDisplay(stream, name, names, group, opts, console=console,
-                     clock=lambda:154.0, hint="vpn-route list "+name)
+                     clock=lambda:522.0 if snapshot.final else 154.0, hint="vpn-route list "+("-pP " if getattr(opts,"ping_server",False) else "-P ")+name)
     d.started=0
     d.snapshot=snapshot
     console.print(d.render())
 
-for width,height in ((160,40),(120,30),(80,24),(60,20),(40,12),(30,8)):
+completed = Snapshot(completed=420,passed=356,failed=64,saved=420,final=True,ended_at=522.0,
+                     recent_pass=last_pass,recent_fail=last_fail)
+interrupted=replace(running,active=None,interrupted=True,final=True,ended_at=154.0)
+for width,height in ((160,40),(120,30),(80,24),(60,20),(40,12),(30,8),(200,40),(240,50),(320,60)):
     capture(f"running-{width}x{height}", lambda c,s:dashboard(c,s,running),width,height)
 for width,height in ((40,12),(30,8)):
-    capture(f"completed-{width}x{height}", lambda c,s:dashboard(c,s,Snapshot(completed=420,passed=402,failed=18,saved=420,final=True)),width,height)
+    capture(f"completed-{width}x{height}", lambda c,s:dashboard(c,s,completed),width,height)
     capture(f"interrupted-{width}x{height}",lambda c,s:dashboard(c,s,replace(running,active=None,interrupted=True,final=True)),width,height)
     capture(f"save-errors-{width}x{height}",lambda c,s:dashboard(c,s,replace(running,active=None,final=True,interrupted=True,saved=140,superseded=2,errors=2)),width,height)
 capture("running-monochrome",lambda c,s:dashboard(c,s,running),color=False)
@@ -58,7 +76,7 @@ capture("running-ascii",lambda c,s:dashboard(c,s,running),color=False,ascii=True
 capture("running-icmp",lambda c,s:dashboard(c,s,running,opts=SimpleNamespace(**vars(options),ping_server=True)))
 capture("single", lambda c,s:dashboard(c,s,Snapshot(active="germany-reality",active_since=152.2),
                                        ("germany-reality",),"germany-reality",False))
-capture("completed",lambda c,s:dashboard(c,s,Snapshot(completed=420,passed=402,failed=18,saved=420,final=True)))
+capture("completed",lambda c,s:dashboard(c,s,completed))
 capture("interrupted",lambda c,s:dashboard(c,s,replace(running,active=None,interrupted=True,final=True)))
 capture("no-save",lambda c,s:dashboard(c,s,replace(running,saved=0),opts=SimpleNamespace(**{**vars(options),"no_save":True})))
 capture("save-errors",lambda c,s:dashboard(c,s,replace(running,saved=140,superseded=2,errors=2)))
@@ -163,4 +181,24 @@ def verbose_check(c,s):
                     raise RuntimeError("verbose fixture failed")
 
 capture("check-verbose",verbose_check)
+# Required C04R.3 visual evidence; use the actual shared render paths.
+capture("dashboard-running-120x30",lambda c,s:dashboard(c,s,running))
+capture("dashboard-completed-120x30",lambda c,s:dashboard(c,s,completed))
+capture("dashboard-interrupted-120x30",lambda c,s:dashboard(c,s,interrupted))
+capture("dashboard-completed-no-save",lambda c,s:dashboard(c,s,replace(completed,saved=0),
+        opts=SimpleNamespace(**{**vars(options),"no_save":True})))
+capture("dashboard-completed-save-errors",lambda c,s:dashboard(c,s,replace(completed,saved=418,errors=2)))
+capture("dashboard-completed-superseded",lambda c,s:dashboard(c,s,replace(completed,saved=418,superseded=2)))
+capture("dashboard-completed-compact",lambda c,s:dashboard(c,s,completed),60,20)
+capture("dashboard-wide-240x50",lambda c,s:dashboard(c,s,running),240,50)
+capture("dashboard-completed-wide-320x60",lambda c,s:dashboard(c,s,completed),320,60)
+capture("dashboard-ascii",lambda c,s:dashboard(c,s,completed),80,24,color=False,ascii=True)
+capture("dashboard-monochrome",lambda c,s:dashboard(c,s,completed),color=False)
+capture("dashboard-icmp",lambda c,s:dashboard(c,s,completed,
+        opts=SimpleNamespace(**vars(options),ping_server=True)))
+for summary,ping,verbose,label,w,h in (
+        (False,False,False,"list-grouped",120,30),(False,False,False,"list-wide-240x50",240,50),
+        (True,False,False,"list-summary",120,30),(False,True,False,"list-icmp",120,30)):
+    opts=SimpleNamespace(color="always",summary=summary,verbose=verbose,ping_server=ping)
+    capture(label,lambda c,s:render(icmp_rows if ping else rows,opts,s,now=now,console=c),w,h)
 print(f"C04 captures: {out}")
