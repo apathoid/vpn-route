@@ -222,13 +222,13 @@ def parser():
     sub = p.add_subparsers(dest="action", required=True, parser_class=SubscriptionParser)
     add = sub.add_parser("add", help="Register and synchronize")
     add.add_argument("name")
-    add.add_argument("--url-stdin", action="store_true", help="Read URL from standard input")
-    add.add_argument("--user-agent", help="Optional HTTP User-Agent")
+    add.add_argument("-U", "--url-stdin", action="store_true", help="Read URL from standard input")
+    add.add_argument("-A", "--user-agent", help="Optional HTTP User-Agent")
     sub.add_parser("list", help="List local subscriptions")
     update = sub.add_parser("update", help="Synchronize existing subscriptions")
     group = update.add_mutually_exclusive_group(required=True)
     group.add_argument("name", nargs="?")
-    group.add_argument("--all", action="store_true")
+    group.add_argument("-a", "--all", action="store_true")
     sub.add_parser("remove", help="Remove local subscription").add_argument("name")
     return p
 
@@ -322,17 +322,50 @@ def main(args, profile_dir, manual_names, contract):
 
 
 def completion(store, words):
-    options = {"add": ["--url-stdin", "--user-agent", "--help"], "update": ["--all", "--help"],
-               "remove": ["--help"], "list": ["--help"]}
+    options = {"add": [("-U","--url-stdin"),("-A","--user-agent")],
+               "update": [("-a","--all")], "remove": [], "list": []}
     if not words:
         return [("word", x, "Subscription command") for x in options]
     action, *rest = words
     if action not in options:
         return []
-    if rest and rest[-1] == "--user-agent":
+    pairs = options[action] + [("-h","--help")]
+    used, positional, pending, ended = set(), [], False, False
+    for token in rest:
+        if pending:
+            pending = False
+            continue
+        if ended:
+            positional.append(token)
+            continue
+        if token == "--":
+            ended = True
+            continue
+        flag, sep, _ = token.partition("=")
+        if flag.startswith("--"):
+            matches = [pair for pair in pairs if pair[1].startswith(flag)]
+            if len(matches) == 1:
+                pair = matches[0]
+                used.add(pair)
+                pending = pair[1] == "--user-agent" and not sep
+            else:
+                positional.append(token)
+        elif token.startswith("-") and len(token)>1:
+            for index in range(1,len(token)):
+                pair = next((p for p in pairs if p[0] == "-"+token[index]),None)
+                if pair is None:
+                    positional.append(token)
+                    break
+                used.add(pair)
+                if pair[1] == "--user-agent":
+                    pending = index == len(token)-1
+                    break
+        else:
+            positional.append(token)
+    if pending:
         return [("argument", "", "User-Agent")]
-    result = [("word", x, "Subscription option") for x in options[action] if x not in rest]
-    if action in ("update", "remove") and not rest:
+    result = [] if ended else [("word", x, "Subscription option") for pair in pairs if pair not in used for x in pair]
+    if action in ("update", "remove") and not positional and ("-a","--all") not in used:
         try:
             result += [("word", x, "Subscription") for x in store.names()]
         except (StateError, OSError):
