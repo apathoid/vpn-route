@@ -226,8 +226,11 @@ class CheckDisplay:
         percent = 100*s.completed/self.total if self.total else 0
         title = f"vpn-route{self.dot}Checking {self.name if self.group else self.name.rpartition(chr(47))[2]}"
         if width < 76 or height < 18:
+            heading = Text(f"Checking {self.name}", overflow="ellipsis", no_wrap=True)
+            heading.truncate(max(1,width-len(elapsed)-len(self.dot)),overflow="ellipsis")
+            heading.append(self.dot+elapsed)
             lines = [
-                Text(f"Checking {self.name}{self.dot}{elapsed}", overflow="ellipsis", no_wrap=True),
+                heading,
                 Text(self.type_label, overflow="ellipsis", no_wrap=True),
                 Text(f"{s.completed}/{self.total} ({percent:.1f}%)"),
                 Text.assemble(styled(f"{'▶' if self.unicode else '>'} Checking {int(s.active is not None)}", "CHECKING"),
@@ -241,6 +244,7 @@ class CheckDisplay:
                 lines = [lines[0], lines[1], lines[2],
                          Text(f"Checking {int(s.active is not None)} / Wait {waiting}"),
                          Text(f"Pass {s.passed} / Fail {s.failed}"),
+                         lines[5],
                          Text(f"Saved {s.saved} / Err {s.errors}" if not self.options.no_save else "Results not saved"),
                          Text(f"Superseded {s.superseded}" if s.superseded else "Ctrl+C to stop")]
             if height < len(lines):
