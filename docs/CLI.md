@@ -98,7 +98,7 @@ vpn-route list --output tsv
 vpn-route check --no-save --output plain provider
 ```
 
-Check supports --output auto/dashboard/plain, --verbose (plain diagnostics) and --no-save (no result database access). Results are last observations, not live health or runtime admission policy. Interactive list defaults to a grouped table; redirected list defaults to the legacy name/type TSV unless summary or verbose is requested. Explicit --output table/plain/tsv, --group, mutually exclusive --passed/--failed/--unchecked/--stale, --summary, --verbose, --ping-server and color controls are supported. TSV is incompatible with summary/verbose. List is offline; exact selection wins unless --group. See [diagnostics](DIAGNOSTICS.md) for state and outcomes.
+Check supports --output auto/dashboard/plain, --verbose (plain diagnostics) and --no-save (no result database access). Results are last observations, not live health or runtime admission policy. Interactive list defaults to a grouped table; redirected list defaults to the legacy name/type TSV unless summary or verbose is requested. Explicit --output table/plain/tsv, --group, mutually exclusive --passed/--failed/--unchecked/--stale, --summary, --verbose, --ping-server and color controls are supported. TSV is incompatible with summary/verbose. Table uses the grouped Rich presentation; plain uses compact, untruncated text independent of console width, including summary and verbose details. Both label VPN vs ICMP; verbose explains computed STALE causes. TSV is unchanged. List is offline; exact selection wins unless --group. See [diagnostics](DIAGNOSTICS.md) for state and outcomes.
 
 ## Subscriptions
 
