@@ -61,3 +61,5 @@ A19/A20/A21: exact endpoint-aware identity, repeated labels across host/port/pro
 C02R.8 regression extensions (R50–R55): `test_session` exercises real rootless Bash child termination and mocked AWG link inventories; `test_check` verifies one catalog, group reuse and continuation, cleanup failure after context exit, ordinary run status, shared attachment disconnect and opt-in timing. Native performance, network cleanup and security acceptance require the existing VM/user-environment checks.
 
 Additional C02R.8 fixtures cover stopped job control, independent jobs, termination signal failure, malformed/failed AWG recheck, partial initialization, the real CLI tunnel context using a synthetic guardian and FIFO, and group managed/composite snapshot consistency across subscription update and remove.
+
+C02R.8 timing substage fixture verifies default silence, explicit standalone flag forwarding, fixed numeric teardown substage output and rejection of unrelated/native log lines. Composite and shared teardown ownership unchanged.

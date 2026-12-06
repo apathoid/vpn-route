@@ -19,6 +19,8 @@ class SessionTests(unittest.TestCase):
                 ("completed", "(exit 0) & child=$!; command sleep .1", "fast"),
                 ("stopped", "command sleep 20 & child=$!; kill -STOP \"$child\"; command sleep .1", "any"),
                 ("job_control_stopped", "set -m; command sleep 20 & child=$!; kill -STOP \"$child\"; command sleep .1", "any"),
+                ("delayed", "bash -c 'finish() { sleep .25; touch \"$DONE\"; exit 0; }; trap finish TERM; touch \"$READY\"; while :; do sleep .02; done' & child=$!\n"
+                            "while [[ ! -f \"$READY\" ]]; do command sleep .02; done", "delayed"),
                 ("ignores_term", "bash -c 'trap \"\" TERM; touch \"$1\"; exec sleep 20' _ \"$READY\" & child=$!\n"
                                  "while [[ ! -f \"$READY\" ]]; do command sleep .02; done", "grace"),
                 ("unowned", "child=$$", "unowned")):
@@ -33,10 +35,11 @@ else
   if kill -0 "$child" 2>/dev/null; then exit 1; fi
   if [[ "$EXPECTED" == fast ]]; then [[ "$ticks" -lt 30 ]]; fi
   if [[ "$EXPECTED" == grace ]]; then [[ "$ticks" == 30 ]]; fi
+  if [[ "$EXPECTED" == delayed ]]; then [[ -f "$DONE" && "$ticks" -lt 30 ]]; fi
 fi
 """
                 result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body],
-                    env=dict(os.environ, READY=str(Path(tmp)/"ready"), EXPECTED=expected),
+                    env=dict(os.environ, READY=str(Path(tmp)/"ready"), DONE=str(Path(tmp)/"done"), EXPECTED=expected),
                     capture_output=True, text=True, timeout=12)
                 self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
 
@@ -142,6 +145,41 @@ cleanup
             self.assertEqual(trace.read_text().splitlines(),
                              ["revoke", "drop", "forwarding", "child", "inventory"])
 
+    def test_standalone_cleanup_stage_timing_is_opt_in(self):
+        source = SCRIPT.with_name("privileged.sh").read_text()
+        functions = source[source.index("stop_child() {"):source.index("\ntrap cleanup EXIT")]
+        body = functions + r"""
+debug_timing="$TIMING"
+guard_installed=true
+workdir=/unused
+SUDO_UID=1000
+sudo_gid=1000
+wan_iface=veth0
+sing_pid=''
+awg_pid=123
+awg_iface=awgabcdef
+rule_tag=vpn-route:fixture
+root_proxy_dir=''
+mock_setpriv() { :; }
+mock_nft() { :; }
+cleanup_by_tag() { :; }
+stop_child() { :; }
+cleanup_awg_interface() { :; }
+VPN_ROUTE_SETPRIV=mock_setpriv
+VPN_ROUTE_NFT=mock_nft
+VPN_ROUTE_IP=false
+cleanup
+"""
+        for enabled in ("false", "true"):
+            with self.subTest(enabled=enabled):
+                result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body],
+                    env=dict(os.environ, TIMING=enabled), capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for stage in ("forwarding", "backend", "interface"):
+                    self.assertEqual(f"timing teardown/{stage} " in result.stderr, enabled == "true")
+                    if enabled == "true":
+                        self.assertRegex(result.stderr, rf"timing teardown/{stage} [0-9]+\.[0-9]{{2}}s")
+
     def test_guardian_stays_alive_until_owner_closes_fifo(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -151,6 +189,7 @@ cleanup
             os.mkfifo(stop, 0o600)
             helper = root / 'helper'
             helper.write_text('#!' + shutil.which('bash') + '\nset -eu\n'
+                              '[[ "$#" == 6 && "$6" == --timing ]]\n'
                               'touch "$(dirname "$2")/helper-ready"\n'
                               'cat >/dev/null\n'
                               'touch "$(dirname "$2")/helper-ended"\n')
@@ -161,7 +200,7 @@ cleanup
             session = root / 'session-test.sh'
             session.write_text(SCRIPT.read_text().replace('/run/wrappers/bin/sudo', str(sudo)))
             proc = subprocess.Popen(['bash', str(session), 'wireguard', str(conf),
-                                     '192.0.2.1', '443', 'udp', '', str(stop), str(os.getpid()), 'hold'],
+                                     '192.0.2.1', '443', 'udp', '', str(stop), str(os.getpid()), 'hold', '--timing'],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE,
                                     env=dict(os.environ, VPN_ROUTE_PRIVILEGED_BIN=str(helper)))

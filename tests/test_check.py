@@ -118,6 +118,7 @@ class CheckTests(unittest.TestCase):
                     # Fake only the external guardian; execute the actual
                     # tunnel_session lifecycle, FIFO and runtime outcome path.
                     args = shlex.split(argv[-1])
+                    self.assertEqual(args[-2:], ["hold", "--timing"])
                     work = Path(args[2]).parent
                     fd = os.open(args[7], os.O_RDONLY | os.O_NONBLOCK)
                     readers.add(fd)
@@ -126,6 +127,13 @@ class CheckTests(unittest.TestCase):
 
                     def finish():
                         self.assertEqual(os.read(fd, 64), b"stop\n")
+                        (work / "privileged.log").write_text(
+                            "secret-native-log\n"
+                            "vpn-route: timing teardown/forwarding 0.02s\n"
+                            "vpn-route: timing teardown/backend 0.13s\n"
+                            "vpn-route: timing teardown/interface 0.01s\n"
+                            "vpn-route: timing teardown/unknown 0.02s\n"
+                            "vpn-route: timing teardown/backend secret\n")
                         os.close(fd)
                         readers.remove(fd)
                         return guardian_status
@@ -152,6 +160,9 @@ class CheckTests(unittest.TestCase):
                     for stage in ("profile/discovery", "profile/capture", "prepare/resolve",
                                   "namespace/firewall/startup", "application", "teardown", "total"):
                         self.assertRegex(output, rf"timing {stage} [0-9]+\.[0-9]{{3}}s")
+                    for stage in ("forwarding", "backend", "interface"):
+                        self.assertRegex(output, rf"timing teardown/{stage} [0-9]+\.[0-9]{{2}}s")
+                    self.assertNotIn("timing teardown/unknown", output)
                     self.assertEqual("Tunnel cleanup failed" in output, bool(guardian_status))
                     self.assertEqual("HTTP check failed" in output, bool(app_status))
                     self.assertNotIn("secret", output)

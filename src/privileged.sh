@@ -155,8 +155,11 @@ if [[ "${1:-}" == composite ]]; then
   gc_stale
   exec "$VPN_ROUTE_PYTHON" "$VPN_ROUTE_COMPOSITE_HELPER" "$@"
 fi
-if (( $# != 5 )); then
-  echo 'Usage: privileged wireguard|amneziawg|proxy CONFIG IPv4 PORT tcp|udp|both' >&2
+debug_timing=false
+if (( $# == 6 )) && [[ "$6" == --timing ]]; then
+  debug_timing=true
+elif (( $# != 5 )); then
+  echo 'Usage: privileged wireguard|amneziawg|proxy CONFIG IPv4 PORT tcp|udp|both [--timing]' >&2
   exit 2
 fi
 kind="$1"; config="$2"; server_ip="$3"; server_port="$4"; network="$5"
@@ -352,8 +355,29 @@ cleanup_awg_interface() {
   return 1
 }
 
+# Linux /proc/uptime is a monotonic boot-time clock. Read it with a builtin,
+# only for explicitly requested diagnostics; no extra root tool/dependency.
+teardown_clock() {
+  local uptime
+  if read -r uptime _ 2>/dev/null </proc/uptime &&
+      [[ "$uptime" =~ ^([0-9]+)\.([0-9]{2})$ ]]; then
+    printf '%d\n' "$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))" || true
+  fi
+  return 0
+}
+
+teardown_timing() {
+  local stage="$1" started="$2" finished elapsed
+  [[ -n "$started" ]] || return 0
+  finished="$(teardown_clock)"
+  [[ -n "$finished" ]] && (( finished >= started )) || return 0
+  elapsed=$((finished-started))
+  printf 'vpn-route: timing teardown/%s %d.%02ds\n' "$stage" \
+    "$((elapsed/100))" "$((elapsed%100))" >&2 || true
+}
+
 cleanup() {
-  local result=$?
+  local result=$? started=''
   trap - EXIT
   trap '' INT TERM
   # The guard is privileged; the caller-owned marker is not.
@@ -373,16 +397,26 @@ cleanup() {
   fi
   # Revoke pinned host exceptions even if both namespace operations failed.
   # Never remove the original guard. Do not wait on a child before this step.
+  if [[ "${debug_timing:-false}" == true ]]; then started="$(teardown_clock)"; fi
   if ! cleanup_by_tag "$rule_tag"; then
     echo 'vpn-route: scoped forwarding cleanup failed' >&2
     result=1
   fi
-  if [[ -n "$sing_pid" ]]; then
-    stop_child "$sing_pid" || result=1
+  teardown_timing forwarding "$started"
+  if [[ -n "$sing_pid" || -n "$awg_pid" ]]; then
+    if [[ "${debug_timing:-false}" == true ]]; then started="$(teardown_clock)"; fi
+    if [[ -n "$sing_pid" ]]; then
+      stop_child "$sing_pid" || result=1
+    fi
+    if [[ -n "$awg_pid" ]]; then
+      stop_child "$awg_pid" || result=1
+    fi
+    teardown_timing backend "$started"
   fi
   if [[ -n "$awg_pid" ]]; then
-    stop_child "$awg_pid" || result=1
+    if [[ "${debug_timing:-false}" == true ]]; then started="$(teardown_clock)"; fi
     cleanup_awg_interface "$awg_iface" || result=1
+    teardown_timing interface "$started"
   fi
   if [[ -n "$root_proxy_dir" ]]; then
     rm -f -- "$root_proxy_dir/config.json" "$root_proxy_dir/backend-started" || result=1

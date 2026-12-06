@@ -794,6 +794,27 @@ def timing_end(stage, started_at):
             pass
 
 
+def emit_teardown_timings(path):
+    if os.environ.get("VPN_ROUTE_DEBUG_TIMING") != "1":
+        return
+    # The existing private helper log may contain native output. Never
+    # replay it: accept only the fixed stage names and numeric durations.
+    # A caller-replaced FIFO or symlink must not hold up diagnostics.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return
+            end = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, end - 16384))
+            data = stream.read(16384)
+        for line in data.splitlines():
+            if re.fullmatch(rb"vpn-route: timing teardown/(?:forwarding|backend|interface) [0-9]{1,12}\.[0-9]{2}s", line):
+                print(line.decode("ascii"), file=sys.stderr)
+    except OSError:
+        pass
+
+
 @contextlib.contextmanager
 def timing_stage(stage):
     started_at = timing_start()
@@ -845,6 +866,8 @@ def tunnel_session(name, kind, src, owner_pid):
         os.mkfifo(stop_fifo, 0o600)
         cmd = [os.environ["VPN_ROUTE_SESSION_BIN"], kind, str(conf), ip, str(port), network,
                probe_url, str(stop_fifo), str(owner_pid), "hold"]
+        if started_at is not None and kind != "composite":
+            cmd.append("--timing")
         vopono = [os.environ["VPN_ROUTE_VOPONO_BIN"], "exec", "--firewall", "nftables",
                   "--disable-ipv6", "--custom-netns-name", namespace]
         if kind == "wireguard":
@@ -968,6 +991,7 @@ def tunnel_session(name, kind, src, owner_pid):
                             session_metadata["guardian_cleanup_failed"] = True
                         reason = safe_startup_reason([work / "privileged.log", vopono_log])
                         print("vpn-route: " + (reason or "Namespace guardian cleanup failed"), file=sys.stderr)
+                    emit_teardown_timings(work / "privileged.log")
                 finally:
                     for sig, handler in cleanup_signals.items():
                         signal.signal(sig, handler)

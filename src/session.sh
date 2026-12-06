@@ -2,11 +2,16 @@
 # It never runs the user's application, never touches the user's TTY,
 # and retains the VPN/firewall until the parent CLI closes the control FIFO.
 set -euo pipefail
-if (( $# != 9 )) || [[ "$9" != hold ]]; then
-  echo 'Usage: session KIND CONFIG IP PORT NETWORK PROBE_URL CONTROL_FIFO OWNER_PID hold' >&2
+if (( $# != 9 && $# != 10 )) || [[ "$9" != hold ]] ||
+    { (( $# == 10 )) && [[ "${10}" != --timing ]]; }; then
+  echo 'Usage: session KIND CONFIG IP PORT NETWORK PROBE_URL CONTROL_FIFO OWNER_PID hold [--timing]' >&2
   exit 2
 fi
 kind="$1"; config="$2"; ip="$3"; port="$4"; network="$5"; probe="$6"; stop_fifo="$7"; owner_pid="$8"
+helper_args=("$kind" "$config" "$ip" "$port" "$network")
+if [[ "${10:-}" == --timing && "$kind" != composite ]]; then
+  helper_args+=(--timing)
+fi
 umask 077
 runtime_dir="$(dirname -- "$config")"
 log="$runtime_dir/privileged.log"
@@ -46,8 +51,7 @@ trap 'exit 143' TERM
   exec <&"$helper_read_fd"
   exec {helper_read_fd}<&-
   exec >> "$log" 2>&1
-  exec /run/wrappers/bin/sudo -n "$VPN_ROUTE_PRIVILEGED_BIN" \
-    "$kind" "$config" "$ip" "$port" "$network"
+  exec /run/wrappers/bin/sudo -n "$VPN_ROUTE_PRIVILEGED_BIN" "${helper_args[@]}"
 ) &
 helper_pid=$!
 exec {helper_read_fd}<&-

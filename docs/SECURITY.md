@@ -57,3 +57,5 @@ Both state versions are independently structurally validated; version-specific l
 ## C02R.8: Scoped cleanup
 
 Standalone backend termination selects active (running or stopped) Bash jobs and signals the associated jobspec, retaining the existing 30 × 100 ms grace and wait. Completed job records do not trigger extra waits. AWG deletion is idempotent only when a successful link inventory confirms the expected interface is absent; query errors and surviving interfaces remain failures. No changes to readiness withdrawal, egress guard, forwarding revocation, sudo policy, or cleanup ownership. Native network and adversarial process-race verification remain separate.
+
+The optional internal `--timing` argument is accepted only at the existing standalone helper entry after exact arity/flag validation. It does not authorize anything or affect validation, forwarding, readiness or teardown. No caller environment is trusted by root, no sudo rule or dependency changed; only fixed timing lines are emitted to the existing log and allowlisted by the unprivileged CLI.
