@@ -388,8 +388,12 @@ def compile_composite_proxy(src, target, resolver):
     if src.stat().st_size > 1024 * 1024:
         fail('Proxy profile too large')
     module = proxy_contract_module()
-    outbound, endpoint, port, network = module.prepare_outbound(
-        module.strict_json(src.read_bytes()), resolver)
+    try:
+        document = module.strict_json(src.read_bytes())
+    except (ValueError, RecursionError):
+        # Expected input decoding/parsing errors; do not disclose raw JSON.
+        raise ValueError("Invalid or unsupported proxy profile") from None
+    outbound, endpoint, port, network = module.prepare_outbound(document, resolver)
     index = int(target.stem.rsplit('-', 1)[1])
     config, iface, address = module.tunnel_config(outbound, index)
     target.write_text(json.dumps(config, ensure_ascii=False, sort_keys=True) + "\n", encoding='utf-8')
