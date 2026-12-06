@@ -103,6 +103,12 @@ class CompletionTests(unittest.TestCase):
         self.assertIn('xeovo-de', execute('vpn-route run --isolated xe'))
         self.assertIn('python', execute('vpn-route run wrk -- py'))
         self.assertIn('--isolated', execute('vpn-route run --is'))
+        self.assertIn('-i', execute('vpn-route run -i'))
+        self.assertIn('xeovo-de', execute('vpn-route run -i xe'))
+        self.assertIn('xeovo-de', execute('vpn-route -i xe'))
+        self.assertIn('tsv', execute('vpn-route list -o t'))
+        self.assertIn('never', execute('vpn-route list -c n'))
+        self.assertNotIn('--passed', execute('vpn-route list -P --pa'))
 
 
 if __name__ == '__main__':
