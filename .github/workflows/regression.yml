@@ -21,3 +21,22 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install rich==14.2.0
       - run: bash scripts/check-regression.sh
+      - name: Capture C04 terminal fixtures
+        run: python scripts/capture-check-ui.py c04-artifacts
+      - name: Checkout comparison baseline
+        if: github.ref == 'refs/heads/feature/check-dashboard'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 2516cf54e96e4dccbaa4d8e0e700398acd165f81
+          path: c04-baseline
+          persist-credentials: false
+      - name: Measure rootless catalog and check overhead
+        if: github.ref == 'refs/heads/feature/check-dashboard'
+        run: |
+          python scripts/benchmark-check.py c04-baseline | tee c04-artifacts/baseline.json
+          python scripts/benchmark-check.py . | tee c04-artifacts/candidate.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: c04-ui-evidence
+          path: c04-artifacts/
+          if-no-files-found: error
