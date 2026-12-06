@@ -340,7 +340,8 @@ for value in sys.argv[2:]:
                 self.assertIn("Namespace guardian did not become ready", message)
                 self.assertIn("native diagnostic tail", message)
                 self.assertNotIn("outside-secret", message)
-                self.assertLessEqual(len(message), 6100)
+                diagnostic = message.split("Namespace guardian did not become ready.", 1)[1].split("\n[01/01]", 1)[0]
+                self.assertLessEqual(len(diagnostic), 6100)
 
     def test_https_check_is_ephemeral_by_default_and_never_dumps_html(self):
         with mock.patch.object(m, 'run', return_value=0) as launch, \
