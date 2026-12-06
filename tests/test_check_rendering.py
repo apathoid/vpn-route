@@ -48,7 +48,9 @@ class RenderTests(unittest.TestCase):
     def test_wide_layout_and_preview_contract(self):
         d,c=self.fixture()
         result=self.frame(d,c)
-        self.assertIn("VPN connectivity",result)
+        self.assertNotIn("VPN connectivity",result)
+        self.assertIn("Checking g",result)
+        self.assertNotIn("vpn-route · Checking",result)
         self.assertIn("02m 34s",result)
         self.assertIn("144 / 420 · 34.3%",result)
         self.assertIn("Checking · 1.8s",result)
@@ -101,8 +103,9 @@ class RenderTests(unittest.TestCase):
                         self.assertIn("error",result.lower())
                     if mode=="superseded":
                         self.assertIn("superseded",result.lower())
-                    if width>=40:
-                        self.assertIn("ICMP endpoint reachability",result)
+                    if width>=30:
+                        self.assertIn("ICMP",result)
+                        self.assertNotIn("ICMP endpoint reachability",result)
                     if mode=="completed":
                         self.assertIn("402",result)
                         self.assertIn("18",result)
