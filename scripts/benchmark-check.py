@@ -19,11 +19,16 @@ candidate=(source/"src"/"check_state.py").exists()
 REPEATS=3
 
 
-def measure(fn, repeats=REPEATS):
+class TTYString(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def measure(fn, repeats=REPEATS, *, interactive=False):
     values=[]
     for _ in range(repeats):
         start=time.perf_counter()
-        with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(TTYString() if interactive else io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
             result=fn()
         if isinstance(result,int) and result:
             raise RuntimeError(f"Unexpected exit {result}")
@@ -114,6 +119,9 @@ for name,manual,managed,composite in workloads:
                                  ("list_summary_ms",["--summary"]),
                                  ("list_verbose_ms",["--verbose"])):
                     row[key]=measure(lambda:cli.main(["list",*args]))
+                with patch.dict(os.environ,{"TERM":"xterm-256color","COLUMNS":"120","LINES":"30","NO_COLOR":"1"}):
+                    row["list_interactive_table_ms"]=measure(lambda:cli.main(["list","--output","table"]),interactive=True)
+                    row["list_interactive_summary_ms"]=measure(lambda:cli.main(["list","--summary","--output","table"]),interactive=True)
             results.append(row)
 frames={str(n):dashboard_frame(n) for n in (420,1200)} if candidate else {}
 wide={f"{n}-{w}x{h}":dashboard_frame(n,w,h) for n in (420,1200)
