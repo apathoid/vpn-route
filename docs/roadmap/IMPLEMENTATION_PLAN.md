@@ -24,6 +24,13 @@ Implement only the agreed C04 scope: check dashboard/plain/verbose, optional --n
 - Address explicit URL parsing; per-profile discovery fault isolation and expected composite parse errors; strict ASCII and full group paths; small final persistence status; isolated registry ownership; actual visual evidence and comparison benchmark. No new runtime backend, network behavior, scheduler, workflow or privileged authority.
 - Implementation candidate; repeat independent review and native obligations remain separate. Exact evidence: [STATUS](STATUS.md).
 
+## C04R.3 — CLI Ergonomics & Unified Dashboard (UX REMEDIATION CANDIDATE)
+
+- Implementation baseline: `836a1c8dc58eca18a56eed889bbd9186c250b1d4` (325 regression IDs).
+- Scope C04R.3.0–C04R.3.8, acceptance C04R3-E01–E26. Supplement the original C04/C04R.1/C04R.2 criteria; the agreed R3 visual refinements supersede the corresponding earlier visual-only assertions.
+- Add native short aliases, help/completion, preserve application argv; use a shared adaptive Rich container (160 cells including padding), left-aligned counters, unified running/completed/interrupted dashboard with bounded recent outcomes and concise ICMP labels. Authoritative public contracts: [CLI](../CLI.md) and [diagnostics](../DIAGNOSTICS.md).
+- No changes to SQLite, snapshots/freshness, cancellation, native lifecycle, privileged authority or machine-readable formats. Extend existing rootless/PTY/rendering and performance evidence only. Independent review, exact revision evidence and native obligations: [STATUS](STATUS.md).
+
 ## Previous work
 
 C03 merged in [PR #2](https://github.com/apathoid/vpn-route/pull/2). Its plan and remediations are historical: [C03](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md), [implementation record](C03_IMPLEMENTATION_RECORD.md), [previous active plan at merge](https://github.com/apathoid/vpn-route/blob/2516cf54e96e4dccbaa4d8e0e700398acd165f81/docs/roadmap/IMPLEMENTATION_PLAN.md). C02 [plan](C02_PROXY_SUBSCRIPTION_MANAGEMENT.md) and prior evidence remain historical, not execution authority.
