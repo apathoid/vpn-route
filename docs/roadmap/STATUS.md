@@ -1,4 +1,4 @@
-# STATUS — C04R.3 UX remediation candidate (NOT ACCEPTED)
+# STATUS — C04R.4 remediation candidate (NOT ACCEPTED)
 
 ## Current revision and product state
 
@@ -115,6 +115,14 @@ Running frame cost remains effectively constant. Completed now renders full prev
 
 C04R3-E01–E24: scoped implementation and regression evidence at the exact checkpoint above; E25: actual captures and comparison; E26: exact checkpoint CI and all baseline IDs verified, documentation updated. This documentation-only follow-up records the prior verified SHA and does not transfer PASS to its own SHA. No independent acceptance claimed. Native privileged and real-provider obligations unchanged.
 
+## C04R.4 implementation and pre-fix evidence
+
+Remediation baseline `e654d29d27cdd421dd1c8a52020f72a7e4e00aec`: [Static](https://github.com/apathoid/vpn-route/actions/runs/47669088979), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47669088999), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47669089046) SUCCESS. 340/340 in 46.201 s, 340 distinct test IDs. [Baseline captures](https://github.com/apathoid/vpn-route/actions/runs/47669088999/artifacts/15994979307). Actual starting HEAD matched.
+
+Pre-fix test-only revision `b627a65e3df10733f2d6c2959524d87ebe07599f`: [Regression 47674098021](https://github.com/apathoid/vpn-route/actions/runs/47674098021), 351 tests in 47.608 s, 26 failures / 8 errors. Reproduced list/dict routing.default TypeError, list/dict proxy type TypeError, malformed WS headers list/null TypeError, deterministic strict JSON/deepcopy RecursionError, dumb PTY missing geometry, separate group headers despite fit, indistinguishable long previews, warning geometry and two frame geometry reads. Earlier fixture-only attempts lacked a bwrap/NSS environment dependency; corrected by isolating unrelated app argument construction and asserting actual compiler entry. Malformed JSON syntax, other default types and cancellation/internal exception propagation already behaved correctly before changes.
+
+R4 addresses input types at existing compiler/validator boundaries, parser and deepcopy recursion only, no broad _check_vpn catch. The shared pure proxy contract adds type guards to prevent invalid objects reaching existing operations; no privilege or routing-policy change. TTY geometry independent of Live, long preview middle abbreviation, pair when both header strings fit, wrapped safe own warnings and one geometry per frame. No SQLite, snapshot, cancellation, runtime, machine format or CLI parser changes. No new workflow. Existing stopped-child timeout unchanged.
+
 ## Next action
 
-Submit repeat independent review of C04 through R3, including visual approval. Verify any documentation-only follow-up CI separately. Preserve prior acceptance criteria and native obligations; do not merge or claim acceptance.
+Verify exact R4 candidate workflows, compare against remediation baseline using the existing benchmark, inspect actual captures and submit repeat independent review. No native acceptance or merge implied.
