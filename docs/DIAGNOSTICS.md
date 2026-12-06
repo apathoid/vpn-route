@@ -28,19 +28,11 @@ HTTP success demonstrates reachability of one URL under selected policy, not cor
 
 Group name is common logical prefix under wireguard/, amneziawg/, proxy/ or routes/, including managed subscription prefix. Groups combine backends and arbitrary nested paths. Slash and space forms equivalent. Exact profile wins on collision unless --group; empty/nonexistent groups rejected. --ping-server cannot combine with --url or --shared. Ordinary HTTPS group check creates an isolated namespace per profile; shared mode may create a shared session per profile.
 
-Members run sequentially in name order; failure does not interrupt later members. Each prints PASS/FAIL, final N/M passed and PASSED then FAILED lists with exit codes:
+Members run sequentially in name order. Failure does not interrupt later members. Interactive check defaults to a Rich dashboard with progress, current profile, bounded recent outcomes and waiting preview. Non-TTY, --verbose or timing mode uses compact plain output; --output plain/dashboard/auto selects presentation, with fallback when the terminal is unsuitable. Plain has one line per completed profile and a final summary. --color=always forces colors; --no-color/--color=never disables, NO_COLOR and CLICOLOR=0 disable automatic colors. No cursor control in plain. Verbose preserves technical context with safe diagnostics.
 
-```text
-vpn-route: group provider: 3/4 passed, 1 failed
-  PASSED (3):
-    provider/de
-    provider/fr
-    provider/uk
-  FAILED (1):
-    provider/nl (exit 22)
-```
+Results are stored in a private SQLite database under XDG_STATE_HOME (default ~/.local/state), scoped by canonical profile directory. VPN and host ICMP have separate last-result rows. A validated check resets its selected keys atomically, then commits each finalized result before the next probe. Latest committed reset owns overlapping keys; a superseded commit is reported separately. Ctrl+C/SIGTERM cancels remaining checks, preserves committed rows and does not record cancellation as a network failure. --no-save bypasses the result database entirely. Initialization failure aborts before probing; save failures are reported separately and may make an otherwise successful command nonzero.
 
-Terminal success green, failure red (including individual endpoint ICMP); redirected/non-TTY output has no ANSI by default. --color=always forces; --no-color/--color=never disables, NO_COLOR and CLICOLOR=0 disable automatic colors. Individual checks also report PASS/FAIL. Exit zero only when all checks succeed. Managed catalog captured once per invocation; updates/removal do not replace captured bytes or cancel group checks, even for later profiles. See [subscriptions](SUBSCRIPTIONS.md).
+List reads saved observations offline. A changed or unconfirmed captured configuration is STALE; missing results are unchecked; unavailable storage is not unchecked. A successful old result does not establish current connectivity. Managed catalog captured once per invocation; updates/removal do not replace captured bytes or cancel group checks, even for later profiles. See [subscriptions](SUBSCRIPTIONS.md).
 
 ## Terminal and readiness checks
 
