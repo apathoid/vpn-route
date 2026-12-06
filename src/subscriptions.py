@@ -325,7 +325,7 @@ def completion(store, words):
     options = {"add": [("-U","--url-stdin"),("-A","--user-agent")],
                "update": [("-a","--all")], "remove": [], "list": []}
     if not words:
-        return [("word", x, "Subscription command") for x in options]
+        return [("word", x, "Subscription command") for x in options] + [("word",flag,"Show help") for flag in ("-h","--help")]
     action, *rest = words
     if action not in options:
         return []
