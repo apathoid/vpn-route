@@ -43,6 +43,10 @@ Standalone termination selects active running/stopped Bash jobs and signals asso
 
 Internal optional --timing is accepted only at existing standalone helper entry with exact arity/flag validation. It does not authorize or change validation, forwarding, readiness or teardown. Root does not trust caller environment; only fixed timing lines in existing log replayed by CLI. Stop reply acknowledges request, not completion; application exit remains independent.
 
+## Check state
+
+Check-result state is separate from subscription credentials. Its private directory/database and sidecars are checked before SQLite access. Rows contain logical names, kind, digest, outcome, duration, UTC completion time and minimal check context, not raw configs, credential material, complete target URLs or native logs. --no-save does not access the check database. The result store has no privileged authority and does not authorize or deny tunnel admission. No new sudo rules are introduced.
+
 ## Secrets and operation
 
 Store real .conf/.json and subscription files outside project and /nix/store with 0600/0700 restrictions. Do not import secrets through Nix path literals, builtins.readFile or environment.etc.*.source. Temporary files/logs and diagnostics may contain endpoints/DNS or other sensitive material; never publish private logs. Only synthetic fixtures and placeholders in Git. Raw native proxy/composite logs are not exposed by CLI.
