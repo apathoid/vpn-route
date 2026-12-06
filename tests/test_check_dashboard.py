@@ -210,9 +210,10 @@ class DashboardTests(unittest.TestCase):
         self.assertNotEqual(plain,table)
         self.assertIn("Configuration changed",plain)
         self.assertIn("Previous: PASS",plain)
-        self.assertIn("Last check: VPN connectivity",plain)
+        self.assertNotIn("Last check: VPN connectivity",plain)
+        self.assertIn("3 profiles",plain)
         self.assertNotIn("\x1b[",plain)
-        self.assertIn("ICMP endpoint reachability",self.invoke("list","--summary","--ping-server")[1])
+        self.assertIn("Summary · ICMP",self.invoke("list","--summary","--ping-server")[1])
 
     def test_icmp_composite_snapshot_survives_dependency_change(self):
         routes=self.profiles/"routes"
