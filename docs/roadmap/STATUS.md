@@ -1,4 +1,4 @@
-# STATUS — C04R.2 review remediation candidate (NOT ACCEPTED)
+# STATUS — C04R.3 UX remediation candidate (NOT ACCEPTED)
 
 ## Current revision and product state
 
@@ -75,6 +75,14 @@ Dashboard median 30 draws: 420 = 3.498 / 3.514 ms, 1200 = 3.498 / 3.520 ms. Manu
 
 C04R2-E01–E15 and E18–E19: implementation and rootless regressions support scoped requirements; E16: actual six requested captures included; E17: comparative benchmark above; E20: exact checkpoint evidence above. No automatic acceptance: independent review of C04/C04R.1/C04R.2 and visual agreement remains open. This documentation-only follow-up records the verified implementation SHA, not a transfer of PASS to its own SHA. Local clone unavailable (DNS), Nix checks executed in CI. Native privileged VPN/packet-level acceptance remains unverified.
 
+## C04R.3 implementation and evidence
+
+Exact R3 implementation baseline `836a1c8dc58eca18a56eed889bbd9186c250b1d4`: [Static](https://github.com/apathoid/vpn-route/actions/runs/47664911568), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47664911487), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47664911533) all SUCCESS. 325/325 in 40.567 s, 325 distinct IDs; [baseline captures](https://github.com/apathoid/vpn-route/actions/runs/47664911487/artifacts/15994003183) reviewed. Baseline matches starting branch. Previous R2 results retained as historical exact-SHA evidence.
+
+Intermediate candidate `c1816fca5c02574fcbc3c65b600f0de4552192e9`: [Static](https://github.com/apathoid/vpn-route/actions/runs/47667856737) and [Regression](https://github.com/apathoid/vpn-route/actions/runs/47667856766) SUCCESS; 340/340 in 46.563 s. [Actual captures](https://github.com/apathoid/vpn-route/actions/runs/47667856766/artifacts/15995033675). Prior [visual checkpoint](https://github.com/apathoid/vpn-route/actions/runs/47667651238/artifacts/15995089155) inspected: running 144/420, completed 356 PASS/64 FAIL with the specified last ten and +346/+54, interrupted 276 Unchecked, 320-column terminal capped at 160 cells, strict ASCII and grouped list. Further help completion and PTY assertions after intermediate SHA must be verified separately.
+
+R3 changes restricted to CLI options/completion, Rich presentation and evidence. Geometry uses Rich Padding/Constrain with current terminal dimensions; bounded recent outcomes from existing Snapshot/deques, frozen elapsed, no store read. No changes to SQLite schema or state access, snapshot/cancellation/lifecycle, backend/privileged code, machine output or CI workflows. Actual PTY and rootless fixtures are not packet-level or real-provider evidence. No local Nix environment; use existing Distribution CI. Exact candidate comparison and independent visual approval required.
+
 ## Next action
 
-Verify exact C04R.2 candidate CI and comparison artifacts, consolidate evidence, submit repeat independent review. Preserve C04/C04R.1 criteria and native obligations. No acceptance or merge implied. No automatic acceptance or merge.
+Verify exact R3 candidate workflows, compare against R3 implementation baseline using the existing optional benchmark, inspect actual final artifacts and submit repeat independent review. Preserve prior criteria and native obligations; do not merge or claim acceptance.
