@@ -180,3 +180,47 @@ Git trees: all 54 protected non-Markdown blobs and modes identical to both basel
 | C03R-E10 | PASS — protected comparison, restored CI bytes, updated evidence; no merge or settings change |
 
 The five previously PARTIAL C03 criteria (E03, E05, E13, E18, E21) have been addressed by R01–R06 and final verification. C03-E14 additionally has actual aggregate execution evidence. Executor assessment only; independent final review and owner acceptance remain pending. No new performance comparison requested or inferred. Native VPN/egress/privileged audit obligations and branch-protection migration remain open. Markdown checker deliberately does not validate all GFM/rendering or external links; benchmark completion measures nonempty suggestions, not exhaustive semantics. This evidence-only update has a distinct SHA from the tested implementation candidate: consult its own workflow runs, do not transfer the PASS implicitly.
+
+
+## C03R.2 — Safe Profile Initialization & Documentation Validation
+
+Remediation baseline: `cb886c365308f159c1e8aa2e2e6c49df043edaa3`. Independent C03R.1 review confirmed all three workflows on that SHA and 19/22 original C03 criteria PASS; E03, E13 and E21 remained PARTIAL. C03R2-E01–E10 are engineering criteria only. The authorized scope is R01 (safe documentation examples), R02 (HTML comment filtering) and R03 (verification). No new installer, parser dependency, runtime or CI layer.
+
+### R01 — safe tutorial profile creation (P1.1)
+
+Getting Started now uses a subshell with umask 077, mkdir -p, GNU cp -T --update=none-fail, and chmod 600 only after successful creation. The chained operations print an edit/adaptation message only on success. Existing destinations are refused, including dangling symlinks and directories; existing directory modes are preserved. The tutorial explicitly requires a GNU coreutils version supporting the option, a trusted writable profile directory, and stopping on failure. Users may retain an existing profile or select another logical name and adjust the subsequent commands. Standalone and composite sample paths/references, placeholder and routing/DNS warnings are preserved.
+
+Observed shell verification: GNU coreutils 9.7, Bash 5.2.37, unprivileged UID 1000. Ran the two exact published Bash blocks, replacing only the external profileDir assignment with a temporary directory, from a synthetic example checkout (sample contents non-secret). For each destination, verified absence/new directory and file modes (0700/0600), existing parent/subdirectory modes 0750 and 0700, existing regular file content/SHA256/mode, existing symlink target content/SHA256/mode and link identity, dangling symlink with no target creation, existing directory contents/mode, FIFO rejection, unwritable parent and missing sample failures. Three successful creation cases per destination were each repeated; repeat failed without modifying content/SHA256/mode. Failures returned nonzero with no edit/adaptation success message. **26/26 checks PASS** (13 per destination, including three repeats). Temporary files removed. A preliminary cp-only probe used the isolated container's default UID 0; the actual published-command tests ran as UID 1000, without sudo, real profile data, host changes or VPN operations. The examples are not a security boundary against concurrent malicious parent-directory changes; nonstandard inherited filesystem ACLs were not tested.
+
+### R02 — Markdown comment filtering (P2.1)
+
+One shared prose filter now excludes HTML comments and fenced examples. It tracks comment and fence state and retains supported single-line inline code tokens and visible text outside comments. All existing row/mapping, acceptance reference, link and heading/explicit-anchor consumers share this filter. Three new test methods cover hidden/missing/duplicate matrix rows, hidden unknown references and invalid mappings, actual invalid mappings, visible rows after comment closure, hidden heading/HTML anchors/links, visible links and anchors after comment closure, fence delimiters in comments, unclosed comment markers in code fences and literal inline markers. Existing eight engineering tests remain unchanged. The checker remains repository-specific, not a CommonMark/GFM renderer; complex HTML, multiline inline code and rendering equivalence remain outside scope.
+
+### R03 — exact implementation candidate evidence
+
+Verified implementation candidate: `2b6dbc7e394cc187a3d9426961822735b10c3526`.
+
+| Workflow | Run / job | Observed result |
+|---|---|---|
+| Static checks | [47648990208 / 146080443850](https://github.com/apathoid/vpn-route/actions/runs/47648990208/job/146080443850) | SUCCESS, 11/11 engineering tests (8 previous + 3 new), 36 tracked Markdown files, two historical exceptions, AST/JSON/Bash PASS |
+| Regression | [47648990205 / 146080443831](https://github.com/apathoid/vpn-route/actions/runs/47648990205/job/146080443831) | SUCCESS, 270/270 (33.165 s) |
+| Distribution | [47648990204 / 146080443887](https://github.com/apathoid/vpn-route/actions/runs/47648990204/job/146080443887) | SUCCESS, 270/270 Nix regression (55.093 s), source-only checks, package/regression/module/proxySchema/smoke, explicit build, public app help and lock integrity |
+
+All jobs and required steps succeeded on this SHA. Native packaged sing-box 1.14.4 schema/startup fixture PASS; equivalent 454-URI update added=0 updated=0 unchanged=421 removed=0 unsupported=33. Compared six product test ID sets from baseline jobs 146052755374/146052755128, remediation baseline jobs 146075491715/146075491753 and candidate jobs 146080443831/146080443887: all 270 exact, no skips. Full local checkout unavailable (GitHub DNS resolution fails in container; connector used for Git data); Nix unavailable locally. Static, regression and source-only commands executed in CI. Full aggregate was not separately repeated; its unchanged implementation runs the two verified constituent commands and was executed at the C03R.1 diagnostic checkpoint. Optional benchmark not repeated per scope; retain the earlier evidence on e4dd68da2c94 and run 47646491670, not this candidate.
+
+Compared complete Git trees with original C03 baseline b1bcec560ca7 and C03R.2 baseline cb886c365308: all 54 protected files identical in blob SHA and Git mode, no additions. Candidate diff against remediation baseline contains only four files (Getting Started, check-docs.py, test_check_docs.py and scripts README). All three workflows, flake.nix, lock, LICENSE, benchmark, product acceptance matrix, archived STATUS and C02 plan are byte-identical to remediation baseline. No runtime, privilege, dependency or backend changes. Master observed unchanged. Branch protection unchanged/not independently readable. Native privileged VPN acceptance not performed.
+
+| Criterion | Executor assessment |
+|---|---|
+| C03R2-E01 | PASS — standalone actual commands, no overwrite |
+| C03R2-E02 | PASS — composite actual commands, no overwrite |
+| C03R2-E03 | PASS — verified existing and newly created permissions on synthetic filesystem |
+| C03R2-E04 | PASS — 26/26 actual command checks |
+| C03R2-E05 | PASS — hidden matrix rows/references/mappings ignored, visible failures detected |
+| C03R2-E06 | PASS — hidden headings/anchors/links/references ignored, invalid visible references detected |
+| C03R2-E07 | PASS — existing and new syntax fixtures |
+| C03R2-E08 | PASS — 11/11 engineering tests, static checks |
+| C03R2-E09 | PASS — exact candidate, three workflows and five Nix checks, all 270 IDs unchanged |
+| C03R2-E10 | PASS — scope comparison, evidence recorded; no merge or settings change |
+
+C03-E03, E13 and E21 addressed by R01/R02 and verified by R03; the other 19 criteria remain supported by prior/current evidence within unchanged scope. Executor assessment only; C03 is not accepted until independent final review and owner decision. This evidence-only update has a distinct SHA from the tested implementation candidate; inspect its own CI separately, without transferring results automatically.

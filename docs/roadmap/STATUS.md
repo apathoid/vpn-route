@@ -1,4 +1,4 @@
-# STATUS — C03R.1 final review candidate
+# STATUS — C03R.2 final review candidate
 
 ## Current revision and product state
 
@@ -26,12 +26,17 @@ Verified normal C03R.1 implementation candidate: `44597c6c2406d1c2217d28c8a7edc0
 - [Regression 47647007294](https://github.com/apathoid/vpn-route/actions/runs/47647007294): SUCCESS, 270/270.
 - [Distribution 47647007271](https://github.com/apathoid/vpn-route/actions/runs/47647007271): SUCCESS, 270/270 Nix regression, five Nix checks, native 454-URI workload, build/app/lock integrity. All six baseline/candidate product-test ID sets match, no skips. All 54 protected files and three workflow blobs/modes unchanged. C03R-E01–E10 assessed PASS by executor with inspection/execution distinctions in the implementation record. The evidence-only update has a distinct SHA; check its own CI separately.
 
+Verified C03R.2 implementation candidate: `2b6dbc7e394cc187a3d9426961822735b10c3526` (remediation baseline `cb886c365308f159c1e8aa2e2e6c49df043edaa3`).
+- [Static checks 47648990208](https://github.com/apathoid/vpn-route/actions/runs/47648990208): SUCCESS, 11/11 engineering tests, 36 Markdown files.
+- [Regression 47648990205](https://github.com/apathoid/vpn-route/actions/runs/47648990205): SUCCESS, 270/270.
+- [Distribution 47648990204](https://github.com/apathoid/vpn-route/actions/runs/47648990204): SUCCESS, 270/270 Nix regression, five Nix checks, native 454-URI workload, build/app/lock integrity. All six baseline/candidate product-test ID sets match without skips; all 54 protected files and three workflow blobs/modes unchanged. Actual published tutorial commands: 26/26 synthetic checks passed, including repeated creation, permissions, symlink/dangling symlink, directory/FIFO and errors. C03R2-E01–E10 assessed PASS by executor; E03/E13/E21 addressed. See [implementation record](C03_IMPLEMENTATION_RECORD.md). Benchmark and aggregate execution evidence remain at the earlier C03R.1 checkpoint; neither was separately repeated. This evidence-only update has a distinct SHA; inspect its own CI separately.
+
 ## Open obligations and limits
 
 Real NixOS/native VPN connectivity and egress, WireGuard/AWG/sing-box including REALITY, composite routing and DNS/DoH, real TTY/GUI, firewall failure and cleanup, actual privileges/independent security audit remain UNVERIFIED or PARTIAL in applicable scope (A09–A14, A25–A27, A30). Specific native AWG teardown timing/cause remains unverified. Rootless fixtures and actual packaged schema checks are not native tunnel acceptance. Preserve all detailed prior evidence, R01–R59 and unresolved obligations. Branch-protection read previously returned HTTP 403; required-check migration must be checked before merge if applicable.
 
 ## Current work
 
-C03R.1 addresses independent review findings P1.1–P2.4 (R01–R07) on `feature/repository-organization`. Corrected documentation, validators and engineering fixtures; full aggregate and benchmark observed. Final normal CI and protected-file comparison completed on the candidate above. No runtime/dependency/privilege change and no master merge. Branch-protection migration, if applicable, must be resolved by maintainer before merge.
+C03R.1 addressed the initial review findings. C03R.2 addresses the final two findings from independent C03R.1 review on `feature/repository-organization`: safe standalone/composite sample creation and shared Markdown HTML comment filtering. Actual shell checks, all three normal CI workflows and protected-file comparison completed on the C03R.2 candidate above. No runtime/dependency/privilege change and no master merge. Branch-protection migration, if applicable, must be resolved by maintainer before merge.
 
 Next agreed action: final independent review and owner acceptance after verification; do not mark C03 accepted before review.
