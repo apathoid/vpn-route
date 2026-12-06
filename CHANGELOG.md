@@ -104,3 +104,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Store scoped VPN/ICMP last results with atomic resets and conditional incremental commits; cancel active checks without recording a false failure.
 - Add offline grouped list, filters, summary and snapshot freshness; preserve legacy redirected TSV.
 - Package Rich for the CLI only; extend existing regression CI with rootless state, PTY, render captures and timing fixtures. Independent review and native acceptance remain outstanding.
+
+## Unreleased — C04R.1 review remediation
+
+- Make shared admission lock and greeting cancellation interruptible; bind warm/cold runtime to expected kind and digest and keep cancellation scoped to owned resources.
+- Restore existing bounded WG/AWG verbose/timing diagnostics, retain fixed critical cleanup warnings, and report actual failure codes when no concise reason is known. Cancel host ICMP using the same diagnostic child ownership boundary.
+- Provide actual compact plain list/summary, VPN/ICMP labels, computed STALE explanations, semantic marker/counter colors, distinguishable monochrome/ASCII bars and compact final frames.
+- Validate persisted result semantics; use SQLite native crash recovery without changing schema or journaling. Add rootless lifecycle, snapshot, crash and rendering fixtures and mixed-catalog comparison. Make CI comparison optional without branch-specific logic.
