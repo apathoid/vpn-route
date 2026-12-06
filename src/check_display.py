@@ -292,10 +292,13 @@ class CheckDisplay:
             parts.insert(0, "Check interrupted" if s.interrupted else "Check completed")
         if self.type_label:
             parts.append(self.type_label)
-        if self.interactive:
+        if s.interrupted:
+            parts.append(f"{self.total-s.completed} profiles remain unchecked")
+        if self.interactive and explicit_title:
             # Individual fields survive a tiny terminal without truncation.
             for part in parts:
-                self.emit(Text(part,overflow="fold"))
+                for field in part.split(self.dot):
+                    self.emit(Text(field,overflow="fold"))
         else:
             self.emit(Text(self.dot.join(parts)))
         if self.unknown_failure and not self.options.verbose:
@@ -350,20 +353,24 @@ class CheckDisplay:
         fields.extend((("Passed","PASS",s.passed,s.recent_pass),("Failed","FAIL",s.failed,s.recent_fail)))
         return fields
 
-    def previews(self,s,rows):
+    def previews(self,s,rows,width):
         fields=self.preview_fields(s)
         table=Table.grid(expand=True,padding=(0,1))
         for _ in fields:
             table.add_column(ratio=1,overflow=self.overflow,no_wrap=True)
         table.add_row(*(styled(f"{label} ({count})",status) for label,status,count,_ in fields))
         columns=[]
+        column_width=max(1,(width-2*len(fields))//len(fields))
         for label,status,count,items in fields:
             items=items[:rows] if status in ("WAITING","UNCHECKED") else items[-rows:] if rows else ()
             column=[profile_marker(status,n,self.unicode) for n in items]
             if not count:
                 column=[Text("—" if self.unicode else "-")]
             if count > len(items):
-                column.append(styled(("└ … " if self.unicode else "... ")+f"+{count-len(items)} more","UNCHECKED"))
+                hidden=f"+{count-len(items)}"
+                verbose=("└ … " if self.unicode else "... ")+hidden+" more"
+                short=hidden+" more"
+                column.append(styled(verbose if len(verbose)<=column_width else short if len(short)<=column_width else hidden,"UNCHECKED"))
             columns.append(column)
         for index in range(max(map(len,columns))):
             table.add_row(*(col[index] if index<len(col) else Text("") for col in columns))
@@ -409,7 +416,7 @@ class CheckDisplay:
         footer=self.footer(s,width)
         # A natural-width counter row is possible without forcing equal ratios.
         counter_width=sum(max(len(label),len(str(self.total))) for label,_,_ in fields)+2*len(fields)
-        if width>=counter_width and height>=14:
+        if width>=counter_width and height>=14 and all(line.cell_len<=width for line in self.persistence_lines(s)):
             base=[heading,pair(Text("Progress"),Text(f"{s.completed} / {self.total}{self.dot}{percent:.1f}%"),
                               unicode=self.unicode),bar,compact_counters(fields,self.total),
                   rule(width,self.unicode),active,rule(width,self.unicode)]
@@ -419,7 +426,7 @@ class CheckDisplay:
             if s.final and self.unknown_failure and not self.options.verbose and width>=42 and height>=24:
                 extra=[Text("Use --verbose for technical diagnostics.")]
             rows=min(10,max(0,height-11-len(footer)-len(extra)))
-            return Group(*base,self.previews(s,rows),rule(width,self.unicode),*footer,*extra)
+            return Group(*base,self.previews(s,rows,width),rule(width,self.unicode),*footer,*extra)
 
         # Compact view uses the same snapshot and categories, with essential
         # counters/persistence first. Drop decoration before reducing previews.
@@ -441,7 +448,7 @@ class CheckDisplay:
             lines=lines[:max(1,height-len(compact_footer))]
         room=height-len(lines)-len(compact_footer)
         if room>=3 and width>=36:
-            lines.append(self.previews(s,min(10,room-2)))
+            lines.append(self.previews(s,min(10,room-2),width))
         elif room>=1 and not s.final:
             lines.append(bar)
         if room>=1 and s.final and not (s.errors or s.superseded or self.options.no_save) and self.hint and width>=len(self.hint):
