@@ -343,3 +343,37 @@ assert cli.main(['list','--output','tsv'])==0
         # profiles must still work without touching the result DB.
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(invalid.read_text(),"unchanged")
+
+
+    def test_vpn_snapshot_binding_for_all_manual_backends(self):
+        for kind,suffix,original,changed in (
+            ("wireguard",".conf","[Peer]\nEndpoint = example.invalid:51820\n","[Peer]\nEndpoint = other.invalid:51820\n"),
+            ("amneziawg",".conf","[Peer]\nEndpoint = example.invalid:51820\n","[Peer]\nEndpoint = other.invalid:51820\n"),
+            ("proxy",".json",json.dumps({"type":"trojan","server":"example.invalid","server_port":443,"password":"synthetic"}),json.dumps({"type":"trojan","server":"other.invalid","server_port":443,"password":"synthetic"})),
+            ("composite",".json",json.dumps({"version":1,"connections":{"work":"g/a","personal":"g/b"}}),None)):
+            with self.subTest(kind=kind):
+                folder=self.profiles/({"composite":"routes"}.get(kind,kind))
+                folder.mkdir(exist_ok=True)
+                name="snapshot-"+kind
+                path=folder/(name+suffix)
+                path.write_text(original)
+                entries=cli.profiles()
+                expected=cli.profile_digest(cli.capture_profile(kind,entries[name][1],entries))
+                @contextlib.contextmanager
+                def tunnel(logical,actual_kind,snapshot,owner,**kwargs):
+                    self.assertEqual((logical,actual_kind),(name,kind))
+                    self.assertEqual(cli.profile_digest(snapshot),expected)
+                    if changed is None:
+                        (self.profiles/"wireguard"/"g"/"b.conf").write_text("[Peer]\nEndpoint = changed.invalid:51820\n")
+                    else:
+                        path.write_text(changed)
+                    yield {"namespace":"fixture"}
+                with patch.object(cli,"tunnel_session",side_effect=tunnel), \
+                     patch.object(cli,"app_command",side_effect=lambda app,*args,**kwargs:app), \
+                     patch.object(cli,"isolated_registration",return_value=contextlib.nullcontext()), \
+                     patch.object(cli,"session_alive",return_value=True), \
+                     patch.object(cli,"run_user_application",return_value=0):
+                    self.assertEqual(self.invoke("check",name)[0],0)
+                row=self.store.read("vpn")[name]
+                self.assertEqual((row["kind"],row["digest"],row["outcome"]),(kind,expected,"PASS"))
+                self.assertEqual(self.invoke("list",name,"--stale","--output","tsv")[1],f"{name}\t{kind}\n")
