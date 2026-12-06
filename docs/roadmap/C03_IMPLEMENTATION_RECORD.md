@@ -26,3 +26,7 @@ Action pins resolved from upstream v4/v5/v31 tags on 2026-12-06 (checkout 11d596
 ## Implementation state
 
 Engineering entrypoints and CI reorganization in progress. Benchmark state version corrected to use the current constant; this is an engineering-script fix only. New validators and candidate CI have not yet been verified. Documentation consolidation, full acceptance mapping, timing comparison and independent review remain open; no native acceptance claim. See [STATUS](STATUS.md).
+
+## Intermediate CI failure and correction
+
+Initial split `41f46d0a11b22912168390446ca5d28d32b81e10`: [static](https://github.com/apathoid/vpn-route/actions/runs/47642169999) PASS, [regression](https://github.com/apathoid/vpn-route/actions/runs/47642169919) and [distribution](https://github.com/apathoid/vpn-route/actions/runs/47642169942) FAIL. Same failure at public-doc checkpoint `0f58a7dfbd81148adbf943cd58fbbda435831544`: [regression](https://github.com/apathoid/vpn-route/actions/runs/47642512866), [distribution](https://github.com/apathoid/vpn-route/actions/runs/47642512836); static PASS. Both environments discover 270 tests but the real multiprocessing spawn fixture fails because the newly introduced Python stdin launcher cannot be reimported as a file. Corrected by moving the runner to scripts/run-regression.py with a __main__ guard, retaining empty-suite rejection. No changes to product tests. Lock integrity step ran and passed despite distribution failure. Candidate results still required.
