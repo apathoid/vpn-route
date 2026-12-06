@@ -1,4 +1,4 @@
-# STATUS — C04 implementation candidate (NOT ACCEPTED)
+# STATUS — C04R.1 review remediation candidate (NOT ACCEPTED)
 
 ## Current revision and product state
 
@@ -23,6 +23,28 @@ Real NixOS/native VPN connectivity and egress, WireGuard/AWG/sing-box including 
 - E26–E36: rootless freshness, offline filters, legacy TSV, existing subscription/composite snapshots and completion regressions. Independent review of all VPN/ICMP/composite freshness and selection edge cases remains open.
 - E37–E40: original three CI workflows retained; Rich packaged only for unprivileged CLI; actual comparative benchmark and render captures exist. Mixed/composite benchmark and render-refresh cost measurement not yet evidenced; complete exact-HEAD Distribution and independent criterion-by-criterion verification remain outstanding. C04 is not accepted.
 
+## C04R.1 observed evidence and remaining obligations
+
+Remediation baseline `15afaf964fb68f932801ee2d2b2103cb221384f2`: [Static](https://github.com/apathoid/vpn-route/actions/runs/47657004120), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47657004051), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47657004210) all SUCCESS; 285/285 in 36.822 s. Review P1.1–P1.3, P2.1–P2.14 and P3.1–P3.2 addressed by localized implementation and expanded fixtures; P3.3 intentionally retained (reuse small existing safe path helper).
+
+Observed on `cfc933d847fab72e118db1c400551b258f9dd6b6`: [Static](https://github.com/apathoid/vpn-route/actions/runs/47659579248), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47659579191), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47659579225) all SUCCESS. 299/299 in 36.290 s; all 285 baseline test IDs retained, 14 new. [Actual SVG/text and benchmark JSON](https://github.com/apathoid/vpn-route/actions/runs/47659579191/artifacts/15991004837). Benchmark original C04 implementation baseline vs candidate, medians of 3 in same runner (ms):
+
+| Workload | TSV baseline/candidate | Check baseline/no-save/persistent |
+|---|---:|---:|
+| Manual 420 | 17.950 / 18.079 | 33.939 / 61.955 / 630.402 |
+| Manual 1200 | 52.193 / 51.626 | 96.978 / 170.496 / 1852.966 |
+| Managed 420 | 15.942 / 16.422 | 21.265 / 45.680 / 587.432 |
+| Managed 1200 | 45.427 / 45.966 | 58.235 / 129.034 / 1551.297 |
+| Mixed 420 | 17.286 / 17.870 | 27.004 / 55.899 / 512.470 |
+| Mixed 1200 | 47.628 / 53.008 | 75.336 / 160.320 / 1577.018 |
+| Composite 120 (60 routes) | 4.497 / 5.080 | 9.873 / 20.055 / 175.668 |
+
+Frame medians (30 draws): 420 = 2.966 ms, 1200 = 3.001 ms. Real subscription state generated locally from synthetic URI feed; fetch/native validation/network mocked. Per-result commit adds about 1.2–1.4 ms/profile at 1200 relative to no-save; no change to SQLite journal or caching warranted by these results alone. This is not a native VPN latency benchmark.
+
+Subsequent code adds repeated-signal handling and explicit critical notices across owned logs, and tests for actual isolated guardian startup/teardown FIFO, signal during commit, fresh-process no-save import bypass. Initial fixture failure was caused by the second signal arriving after check returned; barrier corrected at `ca3934486e576de70e4dbef002891d59afd7341c`. Subsequent CI must verify these changes; no transfer of PASS from cfc933d8.
+
+C04R1-E01–E05, E06–E08, E10–E17, E18, E21–E22, E24: supported by implementation and regression/benchmark on cfc933d8; inspect exact current HEAD and independently review edge cases. E09/E19/E20/E25/E26 require latest CI, with lifecycle matrix additional coverage above. E23 requires latest exact-HEAD captures and independent visual approval. Remaining limits: exhaustive phase races and all snapshot/backend variations not claimed; rootless fixtures are not real VPN/privileged security acceptance. Local clone unavailable (DNS), Nix unavailable locally; CI used instead.
+
 ## Next action
 
-Verify latest CI, inspect actual UI and comparative timing artifacts, assess every C04 delivery criterion and submit independent review. No automatic acceptance or merge.
+Verify latest CI, inspect exact-HEAD UI artifacts, compare against agreed references, assess C04 and C04R.1 delivery criteria, then submit repeat independent review. No automatic acceptance or merge.
