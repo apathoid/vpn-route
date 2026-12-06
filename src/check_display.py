@@ -96,6 +96,7 @@ class CheckDisplay:
         self.stream, self.name, self.targets, self.group = stream, name, tuple(targets), group
         self.options, self.clock, self.hint = options, clock, hint
         self.total = len(targets)
+        self.name_width = min(40, max((len(self.display_name(n)) for n in self.targets), default=0))
         self.started = clock()
         self.unicode = unicode_ok(stream)
         self.dot = " · " if self.unicode else " | "
@@ -148,10 +149,10 @@ class CheckDisplay:
                                  s.saved+int(saved), s.superseded+int(superseded),
                                  s.errors+int(error))
         if not self.dashboard:
-            size = len(str(self.total))
+            size = max(2, len(str(self.total)))
             line = Text(f"[{s.completed+1:0{size}d}/{self.total:0{size}d}] ")
             line.append(f"{mark(status,self.unicode)} {status}", COLORS[status])
-            line.append(f" {self.display_name(name)}  {elapsed:.2f}s")
+            line.append(f" {self.display_name(name):<{self.name_width}}  {elapsed:.2f}s")
             if code and self.options.verbose:
                 line.append(f" (exit {code})")
             if reason:
@@ -169,6 +170,13 @@ class CheckDisplay:
         if s.errors:
             parts.append(f"{s.errors} save errors")
         return self.dot.join(parts)
+
+    def saved_label(self, s):
+        label = Text()
+        if s.saved and not s.errors and not s.superseded:
+            label.append(mark("PASS", self.unicode)+" ", COLORS["PASS"])
+        label.append(self.saved_text(s))
+        return label
 
     def end(self, interrupted=False):
         from dataclasses import replace
@@ -190,7 +198,7 @@ class CheckDisplay:
             return self.final(s, width, height, elapsed)
         waiting = self.total-s.completed-int(s.active is not None)
         percent = 100*s.completed/self.total if self.total else 0
-        title = f"vpn-route{self.dot}Checking {self.name}"
+        title = f"vpn-route{self.dot}Checking {self.name if self.group else self.name.rpartition(chr(47))[2]}"
         if width < 76 or height < 18:
             lines = [
                 Text(f"Checking {self.name}{self.dot}{elapsed}", overflow="ellipsis", no_wrap=True),
@@ -241,7 +249,7 @@ class CheckDisplay:
                      segments((s.passed,s.failed,self.total-s.completed),("PASS","FAIL","RULE"),width,self.unicode),
                      counters,rule(width,self.unicode),active,rule(width,self.unicode),
                      previews,rule(width,self.unicode),
-                     pair(Text(self.saved_text(s)),Text("Ctrl+C to stop")))
+                     pair(self.saved_label(s),Text("Ctrl+C to stop")))
 
     def final(self, s, width, height, elapsed):
         title = ("Check interrupted" if s.interrupted else "Check completed")+self.dot+self.name
@@ -259,11 +267,11 @@ class CheckDisplay:
                              for label,count,_ in fields))
         lines = [pair(Text(title),Text(elapsed)),Text(""),counts]
         if s.interrupted:
-            lines += [Text(self.saved_text(s)),Text(f"{self.total-s.completed} profiles remain unchecked")]
+            lines += [self.saved_label(s),Text(f"{self.total-s.completed} profiles remain unchecked")]
         else:
             lines += [segments((s.passed,s.failed),("PASS","FAIL"),width,self.unicode),
                       Text(f"{100*s.completed/self.total:.0f}% checked" if self.total else "0% checked"),
-                      Text((mark("PASS",self.unicode)+" " if s.saved and not s.errors and not s.superseded else "")+self.saved_text(s))]
+                      self.saved_label(s)]
         if self.hint and not self.options.no_save and not (s.errors or s.superseded):
             lines.append(Text("View results: "+self.hint if s.interrupted else "View full results: "+self.hint))
         if height < 8:
