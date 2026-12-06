@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from rich.table import Table
+from rich.box import Box
 from rich.text import Text
 
 from check_display import (COLORS, console_for, mark, pair, rule, segments,
@@ -71,7 +72,7 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None):
     width = console.width
     if options.summary:
         console.print(Text("VPN profiles"+dot+"Summary"))
-        table = Table(box=None, expand=True, padding=(0,1))
+        table = Table(box=Box("    \n    \n    \n    \n────\n    \n    \n    ") if unicode else Box("    \n    \n    \n    \n----\n    \n    \n    "), show_edge=False, expand=True, padding=(0,1))
         table.add_column("Group", ratio=2)
         for label in ("Total","Pass","Fail","Unknown","Stale"):
             table.add_column(label,justify="right",ratio=1)
