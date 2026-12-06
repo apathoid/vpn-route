@@ -17,6 +17,8 @@ MODULE = (Path(__file__).resolve().parents[1] / "src") / 'cli.py'
 spec = importlib.util.spec_from_file_location('vpnroute_check', MODULE)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+m.check_modules_path()
+from check_control import CheckCancellation
 
 
 class CheckTests(unittest.TestCase):
@@ -401,7 +403,7 @@ for value in sys.argv[2:]:
         for name, ip in [('wrk', '192.0.2.1'), ('awg', '192.0.2.2'), ('prox', '192.0.2.3')]:
             with self.subTest(name=name), \
                  mock.patch.object(m, 'resolve_ipv4', side_effect=lambda host: mapping[host]), \
-                 mock.patch.object(m.subprocess, 'run', return_value=fake) as ping, \
+                 mock.patch.object(CheckCancellation, 'foreground', return_value=fake.returncode) as ping, \
                  mock.patch.object(m, 'run') as launch, \
                  contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(m.main(['check', '--verbose', '--ping-server', name]), 0)
@@ -417,7 +419,7 @@ for value in sys.argv[2:]:
         mapping = {'work.example': '192.0.2.1', 'proxy.example': '192.0.2.3'}
         replies = [mock.Mock(returncode=0), mock.Mock(returncode=1)]
         with mock.patch.object(m, 'resolve_ipv4', side_effect=lambda host: mapping[host]), \
-             mock.patch.object(m.subprocess, 'run', side_effect=replies) as ping, \
+             mock.patch.object(CheckCancellation, 'foreground', side_effect=[r.returncode for r in replies]) as ping, \
              mock.patch.object(m, 'run') as launch, \
              contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(m.main(['check', '--verbose', '--ping-server', 'combo']), 1)
@@ -473,7 +475,7 @@ for value in sys.argv[2:]:
         mapping = {'de.proxy.example': '192.0.2.1', 'uk.proxy.example': '192.0.2.2',
                    'work.example': '192.0.2.3', 'awg.example': '192.0.2.4'}
         with mock.patch.object(m, 'resolve_ipv4', side_effect=lambda host: mapping[host]), \
-             mock.patch.object(m.subprocess, 'run', return_value=mock.Mock(returncode=0)) as ping, \
+             mock.patch.object(CheckCancellation, 'foreground', return_value=0) as ping, \
              mock.patch.object(m, 'run') as launch, \
              contextlib.redirect_stderr(io.StringIO()) as log, \
              contextlib.redirect_stdout(io.StringIO()) as output:
@@ -512,7 +514,7 @@ for value in sys.argv[2:]:
         mapping = {'uk.proxy.example': '192.0.2.2', 'work.example': '192.0.2.3',
                    'awg.example': '192.0.2.4'}
         with mock.patch.object(m, 'resolve_ipv4', side_effect=lambda host: mapping[host]), \
-             mock.patch.object(m.subprocess, 'run', side_effect=[mock.Mock(returncode=1)] * 5) as ping, \
+             mock.patch.object(CheckCancellation, 'foreground', side_effect=[1] * 5) as ping, \
              contextlib.redirect_stderr(io.StringIO()) as log, \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(m.main(['check', '--ping-server', '--group', 'xeovo']), 1)
@@ -645,7 +647,7 @@ for value in sys.argv[2:]:
 
     def test_ping_endpoint_results_use_same_color_policy(self):
         with mock.patch.object(m, 'resolve_ipv4', return_value='192.0.2.5'), \
-             mock.patch.object(m.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
+             mock.patch.object(CheckCancellation, 'foreground', return_value=0), \
              contextlib.redirect_stdout(io.StringIO()) as output, \
              contextlib.redirect_stderr(io.StringIO()) as log:
             self.assertEqual(m.main(['check', '--verbose', '--color=always', '--ping-server', 'prox']), 0)
