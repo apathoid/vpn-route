@@ -380,6 +380,41 @@ with patch.object(cli,'run',side_effect=fake_run),patch.object(CheckStore,'save'
                 os.close(slave)
 
 
+    def test_icmp_uses_original_standalone_snapshot_when_source_changes(self):
+        path=self.folder/"a.conf"
+        original=cli.profile_digest(cli.capture_bytes(path))
+        observed=[]
+        def resolve(host):
+            observed.append(host)
+            path.write_text("[Peer]\nEndpoint=changed.invalid:51821\n")
+            return "192.0.2.1"
+        with patch.object(cli,"resolve_ipv4",side_effect=resolve), \
+             patch.object(CheckCancellation,"foreground",return_value=0) as ping:
+            self.assertEqual(self.invoke("check","--ping-server","g/a")[0],0)
+        self.assertEqual(observed,["example.invalid"])
+        self.assertEqual(ping.call_args.args[0][-1],"192.0.2.1")
+        row=self.store.read("icmp")["g/a"]
+        self.assertEqual((row["kind"],row["digest"],row["outcome"]),("wireguard",original,"PASS"))
+        self.assertEqual(self.invoke("list","--ping-server","--stale")[1],"g/a\twireguard\n")
+
+    def test_symlink_exclusion_and_replacement_before_capture(self):
+        target=self.folder/"a.conf"
+        (self.folder/"link.conf").symlink_to(target)
+        catalog=cli.profiles()
+        self.assertNotIn("g/link",catalog)
+        target.unlink()
+        target.symlink_to(self.folder/"b.conf")
+        with patch.object(cli,"tunnel_session") as tunnel,self.assertRaises(OSError):
+            cli.run(["--isolated","g/a","--","true"],entries=catalog)
+        tunnel.assert_not_called()
+        self.assertNotIn("g/a",cli.profiles())
+
+    def test_discovery_does_not_swallow_unexpected_classification_errors(self):
+        with patch.object(cli,"is_amneziawg",side_effect=ValueError("internal classification error")):
+            with self.assertRaisesRegex(ValueError,"internal classification error"):
+                cli.profiles()
+
+
 class EncodingTests(unittest.TestCase):
     def fixture(self,width,height,*,ascii=True):
         buffer=io.BytesIO()
