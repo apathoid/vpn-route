@@ -163,6 +163,8 @@ class CliAliasTests(unittest.TestCase):
         self.assertEqual(cli.completion_suggestions(["subscription","add","-A"])[0][0],"argument")
         self.assertNotIn("--url-stdin",values("subscription","add","-U"))
         self.assertNotIn("--all",values("subscription","update","-a"))
+        for cmd in ("gc","stop","subscription"):
+            self.assertTrue({"-h","--help"}<=set(values(cmd)))
 
     def test_subscription_update_and_add_alias_effects(self):
         with patch.object(subscriptions.SubscriptionStore,"names",return_value=["one","two"]), \
@@ -454,8 +456,13 @@ with CheckCancellation() as cancel:
                     result=data.decode(encoding)
                     self.assertIn("Check interrupted" if sig else "Check completed",result)
                     self.assertIn("Results not saved",result)
-                    self.assertIn("\x1b[?25l",result)
-                    self.assertIn("\x1b[?25h",result)
+                    self.assertEqual(result.count("\x1b[?25l"),1)
+                    self.assertEqual(result.count("\x1b[?25h"),1)
+                    self.assertNotIn("Check completed" if sig else "Check interrupted",result)
+                    self.assertNotIn("results saved",result)
+                    # No second final plain summary after cursor restoration.
+                    tail=result.split("\x1b[?25h",1)[1]
+                    self.assertNotIn("Check interrupted" if sig else "Check completed",tail)
                     self.assertNotIn("Traceback",result)
                     self.assertNotIn("VPN connectivity",result)
                     # Final visible composition includes both categories on
