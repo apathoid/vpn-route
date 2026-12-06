@@ -454,6 +454,12 @@ SAFE_STARTUP_REASONS = (
     "refusing namespace not owned by invoking user",
     "namespace entry must start on host",
     "namespace not found",
+    "Shared tunnel is unavailable or shutting down; retry startup",
+    "Invalid composite connection reference",
+    "Invalid composite connection references",
+    "Invalid composite dependencies",
+    "Invalid or unresolved proxy endpoint",
+    "Profile too large",
 )
 
 
@@ -799,11 +805,13 @@ def run_user_application(namespace, app, *, diagnostic=None):
                 # application/PTY relay or pipe: bound what we inspect, and
                 # discard the private file together with the existing env.
                 log_path = Path(tmp) / "check-stderr"
-                with log_path.open("wb") as log:
-                    status = cancel.foreground(enter, stdout=subprocess.DEVNULL, stderr=log)
-                reason = safe_startup_reason([log_path])
-                if reason:
-                    check_warning(reason, diagnostic)
+                try:
+                    with log_path.open("wb") as log:
+                        status = cancel.foreground(enter, stdout=subprocess.DEVNULL, stderr=log)
+                finally:
+                    reason = safe_startup_reason([log_path])
+                    if reason:
+                        check_warning(reason, diagnostic)
                 return status
             return cancel.foreground(enter)
         previous = signal.getsignal(signal.SIGINT)
@@ -953,7 +961,7 @@ def tunnel_session(name, kind, src, owner_pid, *, diagnostic=None):
                 time.sleep(0.1)
             if (stop_fd is None or guardian.poll() is not None or not ready_file.is_file()
                     or not (work / "helper-ready").is_file()):
-                if diagnostic is not None or kind in ("proxy", "composite"):
+                if quiet or kind in ("proxy", "composite"):
                     reason = safe_startup_reason([work / "privileged.log", vopono_log])
                     fail("Namespace guardian did not become ready" + (": " + reason if reason else ""))
                 diagnostics = []
@@ -1095,21 +1103,45 @@ def ensure_manager(name, kind, src, *, diagnostic=None):
     digest = profile_digest(src)
     # The per-profile lock covers failed startup cancellation/cleanup too.
     with lock_path.open("a+b") as lock:
+        # A check has an interrupting signal handler while it owns no child.
+        # Do not defer across flock or wait for another invocation's cleanup.
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if cancel:
+            cancel.check()
         identity = socket_identity(socket_path)
+        conn = None
         try:
-            conn, data = connect_manager(socket_path)
-            if data["digest"] != digest:
-                conn.close()
+            # Protect only greeting ownership transfer. The greeting uses the
+            # existing socket timeout, not the shared startup/lock deadline.
+            with (cancel.defer() if cancel else contextlib.nullcontext()):
+                conn, data = connect_manager(socket_path)
+                if cancel:
+                    diagnostic["attachment"] = conn
+            if cancel:
+                cancel.check()
+            if data.get("digest") != digest or data.get("kind") != kind:
                 fail(f"Profile {name} changed while shared tunnel is active; close its apps and wait, or use --isolated")
             return conn, data
         except (FileNotFoundError, ConnectionRefusedError):
+            if cancel:
+                cancel.check()
             unlink_owned_socket(socket_path, identity)
         except (ConnectionError, OSError):
+            if cancel:
+                cancel.check()
             # A live manager may be withdrawing readiness. Do not unlink a
             # socket merely because a greeting timed out or was refused.
             fail("Shared tunnel is unavailable or shutting down; retry startup")
+        except BaseException:
+            if conn is not None:
+                with (cancel.defer() if cancel else contextlib.nullcontext()):
+                    conn.close()
+                    if cancel:
+                        diagnostic.pop("attachment", None)
+            raise
 
+        if cancel:
+            cancel.check()
         proc = None
         attached = None
         handed_off = False
@@ -1130,8 +1162,10 @@ def ensure_manager(name, kind, src, *, diagnostic=None):
             deadline = time.monotonic() + SHARED_STARTUP_SECONDS
             with log_path.open("ab") as log:
                 start_offset = log.seek(0, os.SEEK_END)
+                if cancel:
+                    cancel.check()
                 proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
-                                         "_manager", name, digest], stdin=subprocess.DEVNULL,
+                                         "_manager", name, digest, kind], stdin=subprocess.DEVNULL,
                                         stdout=log, stderr=subprocess.STDOUT,
                                         start_new_session=True, close_fds=True)
             while not cancelled and time.monotonic() < deadline:
@@ -1141,17 +1175,21 @@ def ensure_manager(name, kind, src, *, diagnostic=None):
                     try:
                         attached, data = connect_manager(socket_path, expected_pid=proc.pid,
                                                          timeout=min(1.0, max(0.01, deadline-time.monotonic())))
-                        if data.get("digest") != digest:
+                        if data.get("digest") != digest or data.get("kind") != kind:
                             fail("Profile changed during tunnel startup")
                         if cancelled:
                             break
                         # A valid greeting from our child wins the deadline race.
+                        if cancel:
+                            diagnostic["attachment"] = attached
                         handed_off = True
                         return attached, data
                     except (ConnectionError, OSError):
                         pass
                 time.sleep(0.1)
             if cancelled:
+                if cancel:
+                    cancel.check()
                 fail("Shared tunnel startup cancelled")
             reason = safe_startup_reason([log_path], offset=start_offset)
             fail(f"Shared tunnel {name} failed to start" + (": " + reason if reason else ""))
@@ -1166,18 +1204,22 @@ def ensure_manager(name, kind, src, *, diagnostic=None):
                         # Never release the startup lock while this child can
                         # still publish a socket. Native cleanup may delay return.
                         proc.wait()
+                    if proc is not None:
+                        reason = safe_startup_reason([log_path], offset=start_offset)
+                        if reason:
+                            check_warning(reason, diagnostic)
             finally:
                 for sig, handler in previous.items():
                     signal.signal(sig, handler)
 
 
-def manager_main(name, expected_digest):
+def manager_main(name, expected_digest, expected_kind=None):
     entries = profiles()
     if name not in entries:
         fail("Profile disappeared during tunnel startup")
     kind, src = entries[name]
     src = capture_profile(kind, src, entries)
-    if profile_digest(src) != expected_digest:
+    if (expected_kind is not None and kind != expected_kind) or profile_digest(src) != expected_digest:
         fail("Profile changed during tunnel startup")
     socket_path, _, _ = session_paths(name)
     with tunnel_session(name, kind, src, os.getpid()) as metadata:
@@ -1386,7 +1428,7 @@ def run(argv, *, entries=None, diagnostic=None):
     if shared:
         conn = None
         try:
-            with (check["cancel"].defer() if check else contextlib.nullcontext()), timing_stage("shared/admission"):
+            with timing_stage("shared/admission"):
                 conn, session = ensure_manager(name, kind, src, **kwargs)
             if check:
                 check["cancel"].check()
@@ -1408,8 +1450,15 @@ def run(argv, *, entries=None, diagnostic=None):
                     diagnostic["runtime_failed"] = True
             return result
         finally:
-            if conn is not None:
-                conn.close()
+            # The greeting can be returned just as a signal arrives, before
+            # the caller's tuple assignment. Keep an owned attachment until
+            # this boundary, then release only this connection.
+            with (check["cancel"].defer() if check else contextlib.nullcontext()):
+                pending = check.pop("attachment", None) if check else None
+                if conn is not None:
+                    conn.close()
+                elif pending is not None:
+                    pending.close()
     with tunnel_session(name, kind, src, os.getpid(), **kwargs) as session:
         with isolated_registration(session):
             with timing_stage("application"):
@@ -1665,6 +1714,16 @@ def _check_vpn(argv):
                             # Do not expose arbitrary configuration/native log text.
                             message = next((r for r in SAFE_STARTUP_REASONS if str(exc)==r
                                             or str(exc).endswith(": "+r)), None)
+                            if not quiet and isinstance(exc, ValueError):
+                                # Preserve the previously permitted WG/AWG
+                                # diagnostic tail. Proxy/composite remain on
+                                # the exact safe diagnostic boundary.
+                                if entries[target][0] in ("wireguard", "amneziawg") and not isinstance(exc, json.JSONDecodeError):
+                                    message = str(exc)
+                            if isinstance(exc, FileNotFoundError):
+                                message = "Required executable or profile file not found"
+                            elif isinstance(exc, PermissionError):
+                                message = "Permission denied"
                             display.warn(f"{target}: {message or 'Unable to complete check'}")
                             diagnostic["reason"] = "unknown"
                             status = 1
@@ -1746,15 +1805,22 @@ def list_profiles(argv):
         result = results.get(name)
         captured = None
         status = "UNAVAILABLE" if unavailable else "UNCHECKED"
+        stale_reason = None
         if result is not None:
             status = "STALE"
-            if result["kind"] == kind and result["digest"]:
+            if result["kind"] != kind:
+                stale_reason = "Profile kind changed"
+            elif not result["digest"]:
+                stale_reason = "Original fingerprint unavailable"
+            else:
                 try:
                     captured = capture_profile(kind, source, entries)
                     if profile_digest(captured) == result["digest"]:
                         status = result["outcome"]
+                    else:
+                        stale_reason = "Configuration changed"
                 except (ValueError,OSError,TypeError,KeyError,RecursionError):
-                    pass
+                    stale_reason = "Current configuration unavailable"
         if options.status_filter and status != options.status_filter:
             continue
         if output == "tsv":
@@ -1768,10 +1834,10 @@ def list_profiles(argv):
                     label = proxy_labels.get(data.get("type"),label)
             except (ValueError,OSError,TypeError,RecursionError):
                 pass
-        rows.append({"name":name,"type":label,"status":status,"result":result})
+        rows.append({"name":name,"type":label,"status":status,"result":result,"stale_reason":stale_reason})
     if output != "tsv":
         from list_display import render
-        render(rows, options, sys.stdout, unavailable=unavailable)
+        render(rows, options, sys.stdout, unavailable=unavailable, output=output)
     return 0
 
 
@@ -2106,7 +2172,7 @@ def main(argv=None):
             fail("Usage: vpn-route help [run|list|status|check|stop|gc|subscription]")
         return 0
     if args[0] == "_manager":
-        if len(args) != 3:
+        if len(args) not in (3, 4):
             fail("Invalid manager invocation")
         # Only the detached manager owns this signal handler. SIGTERM unwinds
         # existing context managers rather than killing a live namespace owner.
@@ -2115,7 +2181,7 @@ def main(argv=None):
             raise SystemExit(143)
         previous = signal.signal(signal.SIGTERM, cancel_manager)
         try:
-            return manager_main(args[1], args[2])
+            return manager_main(args[1], args[2], *args[3:])
         finally:
             signal.signal(signal.SIGTERM, previous)
     command = args[0]
