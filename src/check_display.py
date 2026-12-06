@@ -330,7 +330,10 @@ class CheckDisplay:
     def final_needs_plain(self):
         s=self.snapshot
         _,_,width,height=display_geometry(self.console)
-        essential = [Text("Check interrupted" if s.interrupted else "Check completed"),
+        state = "Check interrupted" if s.interrupted else "Check completed"
+        if self.type_label:
+            state += self.dot+self.type_label
+        essential = [Text(state),
                      Text(f"{s.completed}/{self.total} checked"),
                      Text(f"Pass {s.passed} / Fail {s.failed}"), *self.persistence_lines(s)]
         if s.interrupted:
@@ -445,13 +448,16 @@ class CheckDisplay:
         if len(lines)+len(compact_footer)>height:
             lines=lines[:max(1,height-len(compact_footer))]
         room=height-len(lines)-len(compact_footer)
-        if room>=3 and width>=36:
-            lines.append(self.previews(s,min(10,room-2),width))
-        elif room>=1 and not s.final:
+        preview_width=26 if s.final and not s.interrupted else 36
+        if room>=4 and not s.final and width>=preview_width:
             lines.append(bar)
-        if room>=1 and s.final and not (s.errors or s.superseded or self.options.no_save) and self.hint and width>=len(self.hint):
-            # Hint only when there is an unused row (avoid double final screen).
-            if room<3 or width<36:
+            room-=1
+        if room>=3 and width>=preview_width:
+            lines.append(self.previews(s,min(10,room-2),width))
+        else:
+            if room>=1 and not s.final:
+                lines.append(bar)
+            elif room>=1 and s.final and not (s.errors or s.superseded or self.options.no_save) and self.hint and width>=len(self.hint):
                 compact_footer=compact_footer+[Text(self.hint)]
         lines+=compact_footer
         result=[]
