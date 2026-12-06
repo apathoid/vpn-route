@@ -55,11 +55,16 @@ let
     { name = "subscription_converter.py"; path = ../src/subscription_converter.py; }
     { name = "subscription_http.py"; path = ../src/subscription_http.py; }
     { name = "subscriptions.py"; path = ../src/subscriptions.py; }
+    { name = "check_state.py"; path = ../src/check_state.py; }
+    { name = "check_control.py"; path = ../src/check_control.py; }
+    { name = "check_display.py"; path = ../src/check_display.py; }
+    { name = "list_display.py"; path = ../src/list_display.py; }
   ];
+  cliPython = pkgs.python3.withPackages (ps: [ ps.rich ]);
   script = pkgs.writeText "vpn-route-cli.py" (builtins.readFile ../src/cli.py);
   launcher = pkgs.writeShellApplication {
     name = "vpn-route";
-    runtimeInputs = with pkgs; [ coreutils pkg-config python3 vopono bubblewrap curl iputils ] ++ [ singBox ];
+    runtimeInputs = with pkgs; [ coreutils pkg-config vopono bubblewrap curl iputils ] ++ [ singBox cliPython ];
     runtimeEnv = {
       VPN_ROUTE_PROFILE_DIR = profileDir;
       VPN_ROUTE_SUBSCRIPTION_MODULES = "${subscriptionModules}";
@@ -75,7 +80,7 @@ let
       VPN_ROUTE_COMPOSITE_RESOLV_CONF = "${compositeResolv}";
     };
     text = ''
-      exec ${pkgs.python3}/bin/python3 ${script} "$@"
+      exec ${cliPython}/bin/python3 ${script} "$@"
     '';
   };
 in

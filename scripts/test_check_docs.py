@@ -22,7 +22,7 @@ class DocsTests(unittest.TestCase):
                    '[other](AGENTS.md#entry) A01\n'
                    '\x60\x60\x60md\n[ignored](missing.md) A99\n\x60\x60\x60\n')
         self.write('AGENTS.md', '# Entry\n')
-        self.write(check.MATRIX, '\n'.join(f'| A{i:02} | Contract | \x60test_fixture\x60 |' for i in range(1,31)))
+        self.write(check.MATRIX, '\n'.join(f'| A{i:02} | Contract | \x60test_fixture\x60 |' for i in range(1,39)))
         (self.root / 'tests/test_fixture.py').write_text('')
         for p in check.HISTORICAL:
             self.write(p, '[historical](missing.md)\n')
@@ -59,7 +59,7 @@ class DocsTests(unittest.TestCase):
                 with self.subTest(fence=fence, complete=complete):
                     # An invalid mapping in an example is ignored too.
                     self.write(check.MATRIX, (full if complete else missing) +
-                               f'\n{fence}md\n| A30 | Example | \x60test_absent\x60 |\n{fence}\n')
+                               f'\n{fence}md\n| A38 | Example | \x60test_absent\x60 |\n{fence}\n')
                     errors = check.validate(self.root, self.paths)
                     if complete:
                         self.assertEqual(errors, [])
@@ -69,7 +69,7 @@ class DocsTests(unittest.TestCase):
         self.write(check.MATRIX, missing)
         self.assertTrue(any('exactly one row' in e
                             for e in check.validate(self.root, self.paths)))
-        self.write(check.MATRIX, full + '\n| A30 | Duplicate | \x60test_fixture\x60 |')
+        self.write(check.MATRIX, full + '\n| A38 | Duplicate | \x60test_fixture\x60 |')
         self.assertTrue(any('exactly one row' in e
                             for e in check.validate(self.root, self.paths)))
         self.write(check.MATRIX, full.replace('test_fixture', 'test_absent', 1))
@@ -79,7 +79,7 @@ class DocsTests(unittest.TestCase):
     def test_matrix_rows_ignore_html_comments(self):
         full = (self.root / check.MATRIX).read_text(encoding='utf-8')
         missing = '\n'.join(full.splitlines()[:-1])
-        hidden = '\n<!--\n| A30 | A99 | \x60test_absent\x60 |\n-->\n'
+        hidden = '\n<!--\n| A38 | A99 | \x60test_absent\x60 |\n-->\n'
         self.write(check.MATRIX, missing + hidden)
         errors = check.validate(self.root, self.paths)
         self.assertEqual(len(errors), 1)

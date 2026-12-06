@@ -97,3 +97,41 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Independent static, regression and distribution workflows; retain the full rootless and Nix product suites, five Nix checks, installed smoke, public package/app and lock integrity.
 - Split local engineering entrypoints, validate current Markdown links and acceptance references, preserve optional synthetic subscription benchmark with current state version.
 - Engineering-only change: no product runtime, privilege, packaging dependency, configuration or native-readiness change.
+
+## Unreleased — C04 check dashboard and persistent results
+
+- Add Rich sequential check dashboard, compact/plain output, verbose diagnostics and explicit no-save checks.
+- Store scoped VPN/ICMP last results with atomic resets and conditional incremental commits; cancel active checks without recording a false failure.
+- Add offline grouped list, filters, summary and snapshot freshness; preserve legacy redirected TSV.
+- Package Rich for the CLI only; extend existing regression CI with rootless state, PTY, render captures and timing fixtures. Independent review and native acceptance remain outstanding.
+
+## Unreleased — C04R.1 review remediation
+
+- Make shared admission lock and greeting cancellation interruptible; bind warm/cold runtime to expected kind and digest and keep cancellation scoped to owned resources.
+- Restore existing bounded WG/AWG verbose/timing diagnostics, retain fixed critical cleanup warnings, and report actual failure codes when no concise reason is known. Cancel host ICMP using the same diagnostic child ownership boundary.
+- Provide actual compact plain list/summary, VPN/ICMP labels, computed STALE explanations, semantic marker/counter colors, distinguishable monochrome/ASCII bars and compact final frames.
+- Validate persisted result semantics; use SQLite native crash recovery without changing schema or journaling. Add rootless lifecycle, snapshot, crash and rendering fixtures and mixed-catalog comparison. Make CI comparison optional without branch-specific logic.
+
+## Unreleased — C04R.2 CLI edge cases
+
+- Track explicit check URLs from parsed options, including abbreviations and explicitly supplied default URLs; reject empty URL and ICMP conflicts before effects.
+- Retain unavailable profile names without guessing a backend. Isolate bounded read/classification and expected composite parse failures; preserve collisions, symlink exclusion, later group checks and STALE semantics. TSV uses `unavailable` only for unavailable catalog entries.
+- Preserve unclassified failures using the same check-state columns (v2 row constraint; v1 readable and atomically upgraded on write). No new backend, history or journal mode.
+- Make long-name ASCII rendering safe; retain complete nested group paths and print a durable final summary if Live cannot fit essential outcomes. Publish isolated registry entries atomically without overwriting foreign entries, and clean up only the owned inode.
+- Add strict encoding/PTY, snapshot, parsing, migration and ownership regressions; extend actual visual evidence without additional CI workflows.
+
+## Unreleased — C04R.3 CLI ergonomics and unified dashboard
+
+- Add consistent short CLI aliases, native argparse combinations for check/list, help and alias-aware shell completion. Preserve long forms and both explicit/implicit run application argv.
+- Keep running, completed and interrupted dashboard composition unified: final Passed/Failed previews retain the last ten current outcomes without reloading saved results; cancelled active checks remain Unchecked. Show accurate hidden counts, frozen elapsed and safe short list hints.
+- Use compact left-aligned counters, concise ICMP labels, no redundant VPN headings, one top row and adaptive left-aligned 160-cell interactive container. Preserve ASCII/monochrome, complete nested group names, redirected plain/TSV and native application/diagnostic output.
+- Extend actual strict-encoder/PTY, visual and performance evidence. SQLite, runtime, cancellation and existing CI workflow architecture unchanged.
+
+## Unreleased — C04R.4 final correctness and presentation refinement
+
+- Reject invalid composite routing defaults and proxy dependency parse/shape/depth errors at their existing validation boundaries. Continue independent group checks without swallowing cancellation or unexpected runtime defects.
+- Restore single-row grouped list headings when full names and statistics fit. Keep TTY padding and width cap with TERM=dumb plain fallback, preserving machine and native output.
+- Retain distinguishing suffixes in long dashboard previews, align own safe warnings and sample geometry once per frame. Preserve unified dashboard, SQLite and native runtime contracts.
+- Extend compiler, real PTY, rendering, capture and comparison evidence using the existing CI.
+
+- Reject non-string composite DNS rule roles through the common compiler/privileged DNS contract, preserving the fixed invalid-rule diagnostic and continuing independent group checks. Add focused compiler and adjacent input-shape regressions; no UI, lifecycle, storage, privilege or routing changes.

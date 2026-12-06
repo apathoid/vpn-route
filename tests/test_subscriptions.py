@@ -991,7 +991,7 @@ H4 = 456789""").replace("wg.example","awg.example")
             self.assertEqual(file.read_bytes(),compiled)
             exited.append(True)
 
-        def application(namespace, argv):
+        def application(namespace, argv, **kwargs):
             self.assertEqual(self.invoke("remove","provider")[0],0)
             self.assertNotIn(name,cli.profiles())
             self.assertTrue(any(x["profile"]==name for x in cli.isolated_status()))
@@ -1022,7 +1022,7 @@ H4 = 456789""").replace("wg.example","awg.example")
         observed = []
 
         @contextlib.contextmanager
-        def tunnel(name, kind, captured, owner):
+        def tunnel(name, kind, captured, owner, **kwargs):
             self.assertEqual(cli.profile_digest(captured), expected[name])
             if kind == "composite":
                 self.assertEqual(set(captured.dependencies), {"provider/one", "provider/two"})
@@ -1031,7 +1031,7 @@ H4 = 456789""").replace("wg.example","awg.example")
             observed.append(name)
             yield {"namespace": "fixture"}
 
-        def application(namespace, argv):
+        def application(namespace, argv, **kwargs):
             if len(observed) == 1:
                 self.fetch.return_value = FEED.replace(b"synthetic-password", b"rotated-password")
                 self.assertEqual(self.invoke("update", "provider")[0], 0)
@@ -1047,6 +1047,12 @@ H4 = 456789""").replace("wg.example","awg.example")
             self.assertEqual(cli.main(["check", "--group", "provider"]), 0)
         discovery.assert_called_once_with()
         self.assertEqual(observed, targets)
+        from check_state import CheckStore
+        persisted=CheckStore(self.profiles).read("vpn")
+        self.assertEqual(set(persisted),set(targets))
+        for name in targets:
+            self.assertEqual(persisted[name]["digest"],expected[name])
+            self.assertEqual(persisted[name]["kind"],catalog[name][0])
         self.assertNotIn("provider/one", cli.profiles())
         self.assertNotIn("provider/two", cli.profiles())
 

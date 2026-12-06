@@ -159,7 +159,8 @@ def validate_plugin(outbound):
 
 
 def validate_outbound(outbound):
-    if not isinstance(outbound, dict) or outbound.get('type') not in PROTOCOLS:
+    if (not isinstance(outbound, dict) or not isinstance(outbound.get('type'), str)
+            or outbound['type'] not in PROTOCOLS):
         raise ValueError('unsupported proxy protocol')
     kind = outbound['type']
     extras = set(outbound) - COMMON - FIELDS[kind]
@@ -307,7 +308,12 @@ def validate_outbound(outbound):
 def prepare_outbound(original, resolver):
     if not isinstance(original, dict):
         raise ValueError('proxy profile must be a JSON object')
-    obj = copy.deepcopy(original)
+    try:
+        obj = copy.deepcopy(original)
+    except RecursionError:
+        # Deeply nested user JSON may exceed the copy recursion limit before
+        # reaching the existing explicit field/depth validator.
+        raise ValueError('proxy options too deeply nested') from None
     metadata = obj.pop('_vpn_route', {})
     if not isinstance(metadata, dict) or set(metadata) - {'endpoint_network'}:
         raise ValueError('invalid _vpn_route metadata')
@@ -353,8 +359,9 @@ def prepare_outbound(original, resolver):
         if isinstance(transport, dict):
             kind_transport = transport.get('type')
             headers = transport.get('headers', {})
-            has_host_header = (isinstance(headers, dict) and any(
-                isinstance(k, str) and k.lower() == 'host' for k in headers))
+            if not isinstance(headers, dict):
+                raise ValueError('invalid transport headers')
+            has_host_header = any(isinstance(k, str) and k.lower() == 'host' for k in headers)
             if kind_transport == 'ws' and not has_host_header:
                 transport.setdefault('headers', {})['Host'] = host
             elif kind_transport == 'httpupgrade' and not has_host_header and 'host' not in transport:

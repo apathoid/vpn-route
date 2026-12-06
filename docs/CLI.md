@@ -83,9 +83,65 @@ vpn-route run wrk -- ./scr<TAB>
 
 Discovery is dynamic at arbitrary depth under wireguard/, amneziawg/, proxy/ and routes/ and includes local managed profiles. No rebuild for new files/directories. The hidden read-only vpn-route __complete interface does not create namespaces, require sudo or perform DNS. After executable selection use ordinary file completion rather than forcing child argument handling.
 
+## Short options
+
+Short and long aliases have identical semantics; existing long forms remain supported.
+
+| Long | Short | Commands |
+|---|---|---|
+| `--help` | `-h` | all applicable |
+| `--group` | `-g` | check, list |
+| `--verbose` | `-v` | check, list |
+| `--output` | `-o` | check, list |
+| `--color` | `-c` | check, list |
+| `--no-color` | `-C` | check, list |
+| `--ping-server` | `-p` | check, list |
+| `--summary` | `-S` | list |
+| `--passed` | `-P` | list |
+| `--failed` | `-F` | list |
+| `--unchecked` | `-U` | list |
+| `--stale` | `-T` | list |
+| `--url` | `-u` | check |
+| `--timeout` | `-t` | check |
+| `--shared` | `-s` | check, run, status |
+| `--isolated` | `-i` | run, status |
+| `--no-save` | `-N` | check |
+| `--nss-isolate` | `-n` | run |
+| `--no-nss-isolate` | `-I` | run |
+| `--all` | `-a` | subscription update |
+| `--url-stdin` | `-U` | subscription add |
+| `--user-agent` | `-A` | subscription add |
+
+```bash
+vpn-route list -S
+vpn-route list -Fv
+vpn-route list -gP xeovo
+vpn-route check -t5 xeovo
+vpn-route check -pN xeovo
+vpn-route check -sv wrk
+vpn-route run -i wrk -- firefox -P personal
+vpn-route -i wrk firefox -P personal
+vpn-route subscription update -a
+```
+
+Check/list use native argparse boolean clusters and attached/separate option values. Incompatible options remain errors. Run supports individual short options only before the logical profile; everything after the profile (and optional `--`) belongs to the application. Legacy `--tty` and `--no-tty` have no short aliases. Completion uses both spellings and respects value-taking options and application boundaries.
+
 ## Check
 
-By default check performs a complete HTTP(S) GET via a new temporary isolated tunnel. --shared checks through an existing/new shared attachment. --ping-server instead sends host ICMP to endpoint(s), without VPN. --url, --timeout (1–60 seconds; default 10), --group, --color=auto/always/never and --no-color control checking. Host ICMP cannot be combined with --url or --shared. Exact profile wins over group unless --group. Group checks sequentially continue after failures; aggregate zero only if all pass. Isolated check owns runtime teardown and fails on cleanup failure; shared check observes its attachment without owning teardown. Managed group catalog is captured once; concurrent subscription changes do not replace captured bytes or cancel the check. See [diagnostics](DIAGNOSTICS.md) for precise exit, color and reporting semantics.
+By default check performs a complete HTTP(S) GET via a new temporary isolated tunnel. --shared checks through an existing/new shared attachment. --ping-server instead sends host ICMP to endpoint(s), without VPN. --url, --timeout (1–60 seconds; default 10), --group, --color=auto/always/never and --no-color control checking. Host ICMP cannot be combined with --url or --shared, including unambiguous argparse abbreviations. Explicit URL presence is taken from the parsed option; even an explicitly supplied default URL is custom, and an empty value is invalid. Exact profile wins over group unless --group. Group checks sequentially continue after failures; aggregate zero only if all pass. Isolated check owns runtime teardown and fails on cleanup failure; shared check observes its attachment without owning teardown. Managed group catalog is captured once; concurrent subscription changes do not replace captured bytes or cancel the check. See [diagnostics](DIAGNOSTICS.md) for precise exit, color and reporting semantics.
+
+## List and saved check results
+
+```bash
+vpn-route list
+vpn-route list --group provider --passed
+vpn-route list --failed --summary
+vpn-route list --ping-server --stale --verbose
+vpn-route list --output tsv
+vpn-route check --no-save --output plain provider
+```
+
+Check supports --output auto/dashboard/plain, --verbose (plain diagnostics) and --no-save (no result database access). Results are last observations, not live health or runtime admission policy. Interactive list defaults to a grouped table; redirected list defaults to the legacy name/type TSV unless summary or verbose is requested. Explicit --output table/plain/tsv, --group, mutually exclusive --passed/--failed/--unchecked/--stale, --summary, --verbose, --ping-server and color controls are supported. TSV is incompatible with summary/verbose. Table uses the grouped Rich presentation; interactive plain also wraps within the bounded terminal container, while redirected plain remains unpadded and untruncated. ICMP output is explicitly marked `ICMP` without redundant VPN headings; verbose explains computed STALE causes. See [diagnostics](DIAGNOSTICS.md) for dashboard composition and interactive geometry. For readable/classifiable profiles legacy TSV is unchanged (logical name, tab, backend kind). A discovered file whose classification or availability cannot be confirmed retains its logical name and uses `unavailable` as the second TSV field; this is a catalog status, not a backend. Group selection and completion retain such names; direct run/check cannot launch them. Verbose list explains unavailable configuration separately from the last check or an unavailable result store. Long group paths are never shortened in list/summary. Grouped table headers show the full group path and statistics on one row when both fit; otherwise they wrap without losing either. TTY geometry applies also with TERM=dumb (plain fallback rather than Live). List is offline; exact selection wins unless --group. See [diagnostics](DIAGNOSTICS.md) for state and outcomes.
 
 ## Subscriptions
 

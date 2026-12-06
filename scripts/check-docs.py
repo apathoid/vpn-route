@@ -14,7 +14,7 @@ HISTORICAL = {
     'docs/roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md',
 }
 MATRIX = 'tests/ACCEPTANCE_MATRIX.md'
-EXPECTED = {f'A{i:02}' for i in range(1, 31)}
+EXPECTED = {f'A{i:02}' for i in range(1, 39)}
 FENCE = re.compile(r'^ {0,3}(\x60{3,}|~{3,})(.*)$')
 INLINE = re.compile(r'(?<!\x60)(\x60+)(?!\x60).*?\1(?!\x60)')
 PROSE_TOKEN = re.compile(r'<!--|' + INLINE.pattern)
@@ -130,7 +130,7 @@ def validate(root, paths):
             if (match := MATRIX_ROW.match(line))]
     ids = [row_id for row_id, _ in rows]
     if set(ids) != EXPECTED or len(ids) != len(EXPECTED):
-        errors.append(f'{MATRIX}: expected exactly one row for each A01–A30')
+        errors.append(f'{MATRIX}: expected exactly one row for each A01–A38')
     for _, line in rows:
         for pattern in re.findall(r'\x60(test_[\w*]+)\x60', line):
             if not list((root / 'tests').glob(pattern + '.py')):

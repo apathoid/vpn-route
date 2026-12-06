@@ -105,3 +105,9 @@ See [C02](roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md), [SUBSCRIPTIONS](SUBSCRI
 
 
 D45 — C02R.8 (historical duplicate ID, retained as written; distinct from D45 state migration): reuse the captured invocation catalog, retain independent shared-manager digest checks, and distinguish check HTTP status from owned-runtime cleanup. Ordinary launcher status, shared idle lifetime, and critical teardown ordering are unchanged. Bash active job lookup and native jobspec signals replace polling completed job records; AWG absence is established only from a successful link inventory. No supervisor, cache, or additional dependency.
+
+## C04 / C04R.1 — last-check observations and presentation
+
+- Use private SQLite for one latest result per logical profile, canonical directory and check type; latest committed reset wins, individual conditional commits preserve partial progress. Retain native rollback recovery and read-only list; no WAL, history, cache or repair framework. The store is informational, never a runtime admission authority.
+- Keep native check/ordinary run ownership separate. Shared admission binds the existing greeting kind and digest; cold startup receives the expected kind in addition to the existing digest. Interrupt waits before ownership; release only the owned child/attachment. No scheduler, new fingerprint format or manager protocol.
+- Rich belongs only to the unprivileged CLI and test environment. Keep native diagnostics in verbose/timing within existing safety boundaries; compact output reports known reasons or actual codes. No generic relay. Rendering consumes bounded progress snapshots, not the runtime.
