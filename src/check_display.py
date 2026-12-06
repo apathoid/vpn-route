@@ -60,10 +60,30 @@ def duration(seconds):
     return f"{int(seconds)//60:02d}m {int(seconds)%60:02d}s"
 
 
-def pair(left, right):
+def overflow_mode(unicode):
+    # Rich's ellipsis is always U+2026, even with an ASCII Console.
+    return "ellipsis" if unicode else "crop"
+
+
+def truncate(text, width, unicode):
+    if unicode:
+        text.truncate(width, overflow="ellipsis")
+    elif text.cell_len > width:
+        marker = "." * min(3, width)
+        text.truncate(max(0, width-len(marker)), overflow="crop")
+        text.append(marker)
+    return text
+
+
+def safe_message(value, stream):
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    return value.encode(encoding, errors="backslashreplace").decode(encoding)
+
+
+def pair(left, right, *, unicode=True):
     table = Table.grid(expand=True)
-    table.add_column(ratio=1, overflow="ellipsis", no_wrap=True)
-    table.add_column(justify="right", overflow="ellipsis", no_wrap=True)
+    table.add_column(ratio=1, overflow=overflow_mode(unicode), no_wrap=True)
+    table.add_column(justify="right", overflow=overflow_mode(unicode), no_wrap=True)
     table.add_row(left, right)
     return table
 
@@ -117,6 +137,7 @@ class CheckDisplay:
         self.started = clock()
         self.unicode = unicode_ok(stream)
         self.dot = " · " if self.unicode else " | "
+        self.overflow = overflow_mode(self.unicode)
         self.console = console or console_for(stream, options.color)
         self.snapshot = Snapshot()
         self.type_label = check_type_label(options)
@@ -150,10 +171,18 @@ class CheckDisplay:
 
     def __exit__(self, typ, value, traceback):
         if self.live is not None:
+            # A small terminal must not hide a finalized outcome or a save
+            # failure. Finish Live, restore the cursor, and print durable text.
+            fallback = self.snapshot.final and self.final_needs_plain()
+            if fallback:
+                self.live.transient = True
             self.live.stop()
+            self.live = None
+            if fallback:
+                self.print_summary(explicit_title=True)
 
     def warn(self, message):
-        self.console.print(Text("vpn-route: " + message), soft_wrap=True)
+        self.console.print(Text("vpn-route: " + safe_message(message, self.stream)), soft_wrap=True)
 
     def begin(self, name):
         from dataclasses import replace
@@ -206,15 +235,38 @@ class CheckDisplay:
         from dataclasses import replace
         self.snapshot = replace(self.snapshot, active=None, final=True, interrupted=interrupted)
         if self.live is None:
-            s = self.snapshot
-            parts = [f"{s.passed} passed", f"{s.failed} failed",
-                     f"{s.completed}/{self.total} checked", f"{self.clock()-self.started:.2f}s",
-                     self.saved_text(s, final_label=False)]
-            if interrupted:
-                parts.insert(0, "Check interrupted")
-            self.console.print(Text(self.dot.join(parts)), soft_wrap=True)
-            if self.unknown_failure and not self.options.verbose:
-                self.console.print(Text("Use --verbose for technical diagnostics."), soft_wrap=True)
+            self.print_summary()
+
+    def print_summary(self, *, explicit_title=False):
+        s = self.snapshot
+        parts = [f"{s.passed} passed", f"{s.failed} failed",
+                 f"{s.completed}/{self.total} checked", f"{self.clock()-self.started:.2f}s",
+                 self.saved_text(s, final_label=False)]
+        if s.interrupted or explicit_title:
+            parts.insert(0, "Check interrupted" if s.interrupted else "Check completed")
+        if explicit_title:
+            parts.append(self.type_label)
+        self.console.print(Text(self.dot.join(parts)), soft_wrap=True)
+        if self.unknown_failure and not self.options.verbose:
+            self.console.print(Text("Use --verbose for technical diagnostics."), soft_wrap=True)
+
+    def persistence_lines(self, s):
+        if self.options.no_save:
+            return [Text("Results not saved")]
+        lines = [Text(f"Saved {s.saved}")]
+        if s.errors or s.superseded:
+            lines.append(Text(f"Errors {s.errors} / Superseded {s.superseded}"))
+        return lines
+
+    def final_needs_plain(self):
+        s = self.snapshot
+        width, height = self.console.size
+        essential = [Text("Check interrupted" if s.interrupted else "Check completed"),
+                     Text(f"{s.completed}/{self.total} checked"),
+                     Text(f"Pass {s.passed} / Fail {s.failed}"), *self.persistence_lines(s)]
+        if s.interrupted:
+            essential.append(Text(f"Unchecked {self.total-s.completed}"))
+        return height < 7 or any(line.cell_len > width for line in essential)
 
     def render(self):
         s = self.snapshot
@@ -226,20 +278,20 @@ class CheckDisplay:
         percent = 100*s.completed/self.total if self.total else 0
         title = f"vpn-route{self.dot}Checking {self.name if self.group else self.name.rpartition(chr(47))[2]}"
         if width < 76 or height < 18:
-            heading = Text(f"Checking {self.name}", overflow="ellipsis", no_wrap=True)
-            heading.truncate(max(1,width-len(elapsed)-len(self.dot)),overflow="ellipsis")
+            heading = Text(f"Checking {self.name}", overflow=self.overflow, no_wrap=True)
+            truncate(heading, max(1,width-len(elapsed)-len(self.dot)), self.unicode)
             heading.append(self.dot+elapsed)
             lines = [
                 heading,
-                Text(self.type_label, overflow="ellipsis", no_wrap=True),
+                Text(self.type_label, overflow=self.overflow, no_wrap=True),
                 Text(f"{s.completed}/{self.total} ({percent:.1f}%)"),
                 Text.assemble(styled(f"{'▶' if self.unicode else '>'} Checking {int(s.active is not None)}", "CHECKING"),
                               "    ", styled(f"{'Ⅱ ' if self.unicode else ''}Waiting {waiting}", "WAITING")),
                 Text.assemble(styled(f"{mark('PASS',self.unicode)} Passed {s.passed}", "PASS"),
                               "    ", styled(f"{mark('FAIL',self.unicode)} Failed {s.failed}", "FAIL")),
                 Text(f"{'▶' if self.unicode else '>'} {self.display_name(s.active)}" if s.active else "",
-                     overflow="ellipsis", no_wrap=True),
-                Text(self.saved_text(s)+self.dot+"Ctrl+C to stop", overflow="ellipsis", no_wrap=True)]
+                     overflow=self.overflow, no_wrap=True),
+                Text(self.saved_text(s)+self.dot+"Ctrl+C to stop", overflow=self.overflow, no_wrap=True)]
             if width < 40:
                 lines = [lines[0], lines[1], lines[2],
                          Text(f"Checking {int(s.active is not None)} / Wait {waiting}"),
@@ -247,12 +299,17 @@ class CheckDisplay:
                          lines[5],
                          Text(f"Saved {s.saved} / Err {s.errors}" if not self.options.no_save else "Results not saved"),
                          Text(f"Superseded {s.superseded}" if s.superseded else "Ctrl+C to stop")]
-            if height < len(lines):
-                lines = lines[2:5] + lines[-2:]
-            return Group(*(Text(line.plain, spans=line.spans, no_wrap=True, overflow="ellipsis") for line in lines[:max(1,height)]))
+            if height < len(lines) or s.errors or s.superseded:
+                # Reserve room for persistence failures ahead of decoration.
+                core = [lines[2], lines[4], *self.persistence_lines(s), lines[5]]
+                if height >= len(lines) and (s.errors or s.superseded):
+                    core = [heading, lines[1], *core]
+                lines = core
+            return Group(*(truncate(Text(line.plain, spans=line.spans, no_wrap=True, overflow=self.overflow),
+                                     max(1,width), self.unicode) for line in lines[:max(1,height)]))
         counters = Table.grid(expand=True)
         for _ in range(5):
-            counters.add_column(ratio=1, justify="center")
+            counters.add_column(ratio=1, justify="center", overflow="fold")
         counters.add_row(*(styled(label, status) for label,status in
                            (("Checking","CHECKING"),("Passed","PASS"),("Failed","FAIL"),
                             ("Waiting","WAITING"),("Total","UNCHECKED"))))
@@ -261,11 +318,11 @@ class CheckDisplay:
             ("CHECKING","PASS","FAIL","WAITING","UNCHECKED"))))
         active = pair(profile_marker("CHECKING",self.display_name(s.active),self.unicode)
                       if s.active else Text("—" if self.unicode else "-"),
-                      Text(f"Checking{self.dot}{self.clock()-s.active_since:.1f}s" if s.active else ""))
+                      Text(f"Checking{self.dot}{self.clock()-s.active_since:.1f}s" if s.active else ""), unicode=self.unicode)
         rows = max(1, min(10, height-14))
         previews = Table.grid(expand=True, padding=(0,1))
         for _ in range(3):
-            previews.add_column(ratio=1, overflow="ellipsis", no_wrap=True)
+            previews.add_column(ratio=1, overflow=self.overflow, no_wrap=True)
         previews.add_row(styled(f"Waiting ({waiting})","WAITING"),
                          styled(f"Passed ({s.passed})","PASS"),
                          styled(f"Failed ({s.failed})","FAIL"))
@@ -283,13 +340,13 @@ class CheckDisplay:
             columns.append(column)
         for index in range(max(map(len,columns))):
             previews.add_row(*(col[index] if index<len(col) else Text("") for col in columns))
-        return Group(pair(Text(title),Text(elapsed)),
+        return Group(pair(Text(title),Text(elapsed),unicode=self.unicode),
                      Text(self.type_label),
-                     pair(Text("Progress"),Text(f"{s.completed} / {self.total}{self.dot}{percent:.1f}%")),
+                     pair(Text("Progress"),Text(f"{s.completed} / {self.total}{self.dot}{percent:.1f}%"),unicode=self.unicode),
                      segments((s.passed,s.failed,self.total-s.completed),("PASS","FAIL","RULE"),width,self.unicode,monochrome=self.monochrome),
                      counters,rule(width,self.unicode),active,rule(width,self.unicode),
                      previews,rule(width,self.unicode),
-                     pair(self.saved_label(s),Text("Ctrl+C to stop")))
+                     pair(self.saved_label(s),Text("Ctrl+C to stop"),unicode=self.unicode))
 
     def final(self, s, width, height, elapsed):
         title = ("Check interrupted" if s.interrupted else "Check completed")+self.dot+self.name
@@ -299,13 +356,13 @@ class CheckDisplay:
             fields.append(("Unchecked",self.total-s.completed,"UNCHECKED"))
         fields.append(("Total",self.total,"UNCHECKED"))
         for _ in fields:
-            counts.add_column(ratio=1)
+            counts.add_column(ratio=1, overflow="fold")
         counts.add_row(*(styled(label,status) for label,_,status in fields))
         counts.add_row(*(styled(count,status) for _,count,status in fields))
         if not s.interrupted and self.total:
             counts.add_row(*(Text(f"{100*count/self.total:.1f}%" if label!="Total" else "")
                              for label,count,_ in fields))
-        lines = [pair(Text(title),Text(elapsed)),Text(self.type_label),counts]
+        lines = [pair(Text(title),Text(elapsed),unicode=self.unicode),Text(self.type_label),counts]
         if s.interrupted:
             lines += [self.saved_label(s),Text(f"{self.total-s.completed} profiles remain unchecked")]
         else:
@@ -325,7 +382,7 @@ class CheckDisplay:
                      Text("Results not saved" if self.options.no_save else f"Saved {s.saved}"),
                      Text(f"Errors {s.errors} / Superseded {s.superseded}") if s.errors or s.superseded else Text("")]
             if height < 7:
-                lines = [lines[0],lines[2],lines[3],lines[5],lines[6]]
-            return Group(*(Text(line.plain, spans=line.spans, no_wrap=True, overflow="ellipsis")
-                           for line in lines[:max(1,height)]))
+                lines = [lines[0],Text(f"{s.completed}/{self.total} checked"),lines[3],*self.persistence_lines(s)]
+            return Group(*(truncate(Text(line.plain, spans=line.spans, no_wrap=True, overflow=self.overflow),
+                                     max(1,width), self.unicode) for line in lines[:max(1,height)]))
         return Group(*lines)
