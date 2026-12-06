@@ -195,11 +195,11 @@ class CheckDisplay:
             lines = [
                 Text(f"Checking {self.name}{self.dot}{elapsed}", overflow="ellipsis", no_wrap=True),
                 Text(f"{s.completed}/{self.total} ({percent:.1f}%)"),
-                Text.assemble(styled(f"> Checking {int(s.active is not None)}", "CHECKING"),
-                              "    ", styled(f"Waiting {waiting}", "WAITING")),
+                Text.assemble(styled(f"{'▶' if self.unicode else '>'} Checking {int(s.active is not None)}", "CHECKING"),
+                              "    ", styled(f"{'Ⅱ ' if self.unicode else ''}Waiting {waiting}", "WAITING")),
                 Text.assemble(styled(f"{mark('PASS',self.unicode)} Passed {s.passed}", "PASS"),
                               "    ", styled(f"{mark('FAIL',self.unicode)} Failed {s.failed}", "FAIL")),
-                Text(f"> {self.display_name(s.active)}" if s.active else "",
+                Text(f"{'▶' if self.unicode else '>'} {self.display_name(s.active)}" if s.active else "",
                      overflow="ellipsis", no_wrap=True),
                 Text(self.saved_text(s)+self.dot+"Ctrl+C to stop", overflow="ellipsis", no_wrap=True)]
             if height < 6:
@@ -263,7 +263,7 @@ class CheckDisplay:
         else:
             lines += [segments((s.passed,s.failed),("PASS","FAIL"),width,self.unicode),
                       Text(f"{100*s.completed/self.total:.0f}% checked" if self.total else "0% checked"),
-                      Text(self.saved_text(s))]
+                      Text((mark("PASS",self.unicode)+" " if s.saved and not s.errors and not s.superseded else "")+self.saved_text(s))]
         if self.hint and not self.options.no_save and not (s.errors or s.superseded):
             lines.append(Text("View results: "+self.hint if s.interrupted else "View full results: "+self.hint))
         if height < 8:
