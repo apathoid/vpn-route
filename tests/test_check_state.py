@@ -244,3 +244,39 @@ class CheckStateTests(unittest.TestCase):
                     if child.is_alive():
                         child.kill()
                     child.join()
+
+
+    def test_legacy_read_only_then_atomic_upgrade_preserves_tokens(self):
+        from check_state import _SCHEMA_V1
+        self.path.parent.mkdir(parents=True,mode=0o700)
+        # All private path components must meet the existing mode contract.
+        for directory in (self.path.parent,self.path.parent.parent,self.path.parent.parent.parent):
+            directory.chmod(0o700)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute(_SCHEMA_V1)
+            conn.execute("PRAGMA user_version=1")
+            conn.execute("INSERT INTO results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         ("old","vpn","old-token","proxy","PASS","2026-01-01T00:00:00+00:00",
+                          1,0,None,"a"*64,10,"shared",0))
+            conn.execute("INSERT INTO results(profile_name,check_type,run_id) VALUES('pending','vpn','pending-token')")
+        self.path.chmod(0o600)
+        before=self.path.read_bytes()
+        self.assertEqual(self.store.read("vpn")["old"]["outcome"],"PASS")
+        self.assertEqual(self.path.read_bytes(),before)
+        token=self.store.reset(["unclassified"],"vpn")
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],2)
+        self.assertTrue(save(self.store,"pending","vpn","pending-token"))
+        kwargs=dict(kind=None,completed_at="2026-01-01T00:00:00+00:00",duration_ms=1,
+                    digest=None,timeout_seconds=10,mode="isolated",custom_url=False,reason="unknown")
+        self.assertTrue(self.store.save("unclassified","vpn",token,exit_code=1,**kwargs))
+        rows=self.store.read("vpn")
+        self.assertEqual(set(rows),{"old","pending","unclassified"})
+        self.assertIsNone(rows["unclassified"]["kind"])
+        self.assertIsNone(rows["unclassified"]["digest"])
+        self.assertEqual(rows["unclassified"]["outcome"],"FAIL")
+        with self.assertRaises(CheckStateError):
+            self.store.save("unclassified","vpn",token,exit_code=0,**kwargs)
+        with self.assertRaises(CheckStateError):
+            self.store.save("unclassified","vpn",token,exit_code=1,**dict(kwargs,digest="b"*64))
+        self.assertEqual(self.store.read("vpn"),rows)
