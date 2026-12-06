@@ -58,8 +58,8 @@ def context(result):
     return " · ".join(fields)
 
 
-def render(rows, options, stream, *, unavailable=False, now=None):
-    console = console_for(stream, options.color)
+def render(rows, options, stream, *, unavailable=False, now=None, console=None):
+    console = console or console_for(stream, options.color)
     unicode = unicode_ok(stream)
     dot = " · " if unicode else " | "
     dash = "—" if unicode else "-"
