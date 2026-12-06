@@ -1047,6 +1047,12 @@ H4 = 456789""").replace("wg.example","awg.example")
             self.assertEqual(cli.main(["check", "--group", "provider"]), 0)
         discovery.assert_called_once_with()
         self.assertEqual(observed, targets)
+        from check_state import CheckStore
+        persisted=CheckStore(self.profiles).read("vpn")
+        self.assertEqual(set(persisted),set(targets))
+        for name in targets:
+            self.assertEqual(persisted[name]["digest"],expected[name])
+            self.assertEqual(persisted[name]["kind"],catalog[name][0])
         self.assertNotIn("provider/one", cli.profiles())
         self.assertNotIn("provider/two", cli.profiles())
 
