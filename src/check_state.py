@@ -1,5 +1,7 @@
 """Private last-check state. No network, runtime admission or history."""
 import contextlib
+from datetime import datetime, timedelta
+import re
 import hashlib
 import os
 from pathlib import Path
@@ -82,6 +84,28 @@ def _validate(conn):
         raise CheckStateError("Incompatible check state schema")
     if conn.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
         raise CheckStateError("Unsupported check state journal mode")
+
+
+def _validate_result(row):
+    """Reject malformed observations, even if an external writer bypassed CHECKs."""
+    try:
+        timestamp = datetime.fromisoformat(row["completed_at"])
+        valid = (timestamp.utcoffset() == timedelta(0)
+                 and row["outcome"] in ("PASS", "FAIL")
+                 and type(row["exit_code"]) is int
+                 and (row["outcome"] == "PASS") == (row["exit_code"] == 0)
+                 and type(row["duration_ms"]) is int and row["duration_ms"] >= 0
+                 and type(row["timeout_seconds"]) is int and 1 <= row["timeout_seconds"] <= 60
+                 and row["kind"] in ("wireguard", "amneziawg", "proxy", "composite")
+                 and (row["digest"] is None or re.fullmatch(r"[0-9a-f]{64}", row["digest"]))
+                 and row["reason"] in (None, "unknown", "runtime", "cleanup", "timeout")
+                 and ((row["check_type"] == "vpn" and row["mode"] in ("shared", "isolated")
+                       and type(row["custom_url"]) is int and row["custom_url"] in (0, 1))
+                      or (row["check_type"] == "icmp" and row["mode"] is None and row["custom_url"] is None)))
+    except (ValueError, TypeError, OverflowError):
+        valid = False
+    if not valid:
+        raise CheckStateError("Invalid saved check result")
 
 
 class CheckStore:
@@ -214,8 +238,14 @@ class CheckStore:
             raise CheckStateError("Invalid check type")
         try:
             with self._connection() as conn:
-                return {row["profile_name"]: dict(row) for row in conn.execute(
-                    "SELECT * FROM results WHERE check_type=? AND outcome IS NOT NULL",
-                    (check_type,))}
+                rows = {}
+                for row in conn.execute("SELECT * FROM results WHERE check_type=?", (check_type,)):
+                    if row["outcome"] is None:
+                        if any(row[field] is not None for field in _FIELDS):
+                            raise CheckStateError("Invalid incomplete check result")
+                        continue
+                    _validate_result(row)
+                    rows[row["profile_name"]] = dict(row)
+                return rows
         except FileNotFoundError:
             return {}
