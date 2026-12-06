@@ -36,6 +36,15 @@ Rootless regression verifies only observed code/fixture properties. Run native c
 | A29 | Locked reproducible package, immutable dependency and no regressions | scripts/check.sh, nix flake check/build, installed smoke, CI evidence |
 | A30 | Real subscription and VLESS + REALITY connectivity, shared/isolated/composite | Agreed native environment, actual egress/DNS/guard/cleanup; record backend versions and results |
 
+| A31 | Sequential check dashboard, compact/plain/verbose, colors, resizing and terminal recovery (C04-E01–E15) | `test_check_dashboard`, `test_check`; actual Rich captures and PTY fixtures; visual review separate |
+| A32 | Private scoped last-result storage, independent VPN/ICMP, atomic reset and per-profile commit (C04-E16–E20) | `test_check_state`, `test_check_dashboard` |
+| A33 | Cancellation, overlapping runs, persistence errors and no-save isolation (C04-E21–E25) | `test_check_state`, `test_check_dashboard`; native cancellation separate |
+| A34 | Exact checked snapshot and digest freshness (C04-E26) | `test_check_dashboard`, `test_check`, `test_subscriptions`; review all snapshot paths |
+| A35 | Offline grouped list, status filters and summary, stale/unavailable distinction (C04-E27–E34) | `test_check_dashboard`; Rich captures and review |
+| A36 | Legacy TSV, offline completion/help and selection compatibility (C04-E35–E36) | `test_check_dashboard`, `test_completion`, `test_cli` |
+| A37 | Locked Rich packaging, native runtime regression preservation (C04-E37–E38) | Nix checks/build and regression CI; native obligations unchanged |
+| A38 | Large-catalog timings, deterministic rendering, PTY and delivery evidence (C04-E39–E40) | `test_check_dashboard`; scripts/capture-check-ui.py and scripts/benchmark-check.py; exact-SHA CI and independent review |
+
 Observed statuses and missing checks: [STATUS](../docs/roadmap/STATUS.md).
 
 ### C02R.3 targeted runtime fixtures
