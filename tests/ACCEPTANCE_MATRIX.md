@@ -36,7 +36,7 @@ Rootless regression verifies only observed code/fixture properties. Run native c
 | A29 | Locked reproducible package, immutable dependency and no regressions | scripts/check.sh, nix flake check/build, installed smoke, CI evidence |
 | A30 | Real subscription and VLESS + REALITY connectivity, shared/isolated/composite | Agreed native environment, actual egress/DNS/guard/cleanup; record backend versions and results |
 
-| A31 | Sequential check dashboard, compact/plain/verbose, colors, resizing and terminal recovery (C04-E01–E15) | `test_check_dashboard`, `test_check`; actual Rich captures and PTY fixtures; visual review separate |
+| A31 | Check dashboard (retain sequential C04 contract; extend per C05), compact/plain/verbose, colors, resizing and terminal recovery (C04-E01–E15) | `test_check_dashboard`, `test_check`; actual Rich captures and PTY fixtures; visual review separate |
 | A32 | Private scoped last-result storage, independent VPN/ICMP, atomic reset and per-profile commit (C04-E16–E20) | `test_check_state`, `test_check_dashboard` |
 | A33 | Cancellation, overlapping runs, persistence errors and no-save isolation (C04-E21–E25) | `test_check_state`, `test_check_dashboard`; native cancellation separate |
 | A34 | Exact checked snapshot and digest freshness (C04-E26) | `test_check_dashboard`, `test_check`, `test_subscriptions`; review all snapshot paths |
@@ -92,3 +92,60 @@ A31/A35/A36 (C04R3-E01–E23): `test_c04r3.CliAliasTests` checks equivalence of 
 A31/A34/A35/A37 (C04R4-E01–E15): `test_c04r4.CompilerTests` uses the actual composite compiler and production tunnel entry for invalid configs, with healthy WG and native networking stubbed. Test default types/name, malformed proxy JSON, invalid protocol/header shapes, deterministic parser/deep-copy recursion, continued group checks, captured FAIL fingerprint, no native launch, real SIGINT/SIGTERM at parser and unexpected error propagation. `test_c04r4.PresentationTests` covers exact-fit and wrapped full group headers from 40 to 320 columns, distinct long-name previews for every state with strict ASCII/Unicode, real TERM=dumb PTY CLI and actual terminal dimensions, unmodified TSV, Live warning/full persistence footer and cursor restoration, and one geometry calculation per refresh. A38 (E16–E18): existing optional benchmark, required production-renderer captures, exact-SHA workflow and test-ID evidence in STATUS. No native VPN acceptance claimed.
 
 C04R.4 final composite DNS fix (C04R4-F01–F08, remaining E03): `test_c04r4.CompilerTests.test_invalid_dns_rule_via_group_continues` exercises list/dict/null/number/bool/unknown DNS roles through the production compiler and grouped VPN check. Requires 4/4 checked, 3 PASS, 1 FAIL, exit 1, exact captured failure fingerprint, no native launch for the invalid member, fixed safe diagnostic and no traceback. `test_dns_rule_via_compiler_reason_and_valid_policy` checks the exact compiler error, no compiled manifest on failure, unchanged valid policy and canonical resolver paths, and the same pure DNS contract loaded by the privileged validator (no privileged execution). `test_adjacent_composite_validation_shapes_group_continues` checks malformed routing/DNS nested structures and proxy metadata/transport/network/TLS/multiplex shapes. Existing cancellation and unexpected-error propagation tests remain required. Exact revision and CI evidence: STATUS. No presentation changes or new native acceptance claimed.
+
+## C05 — Parallel VPN Checks (planned; no implementation evidence yet)
+
+These delivery criteria supplement A01–A38 and all C04 remediation coverage; see [C05 detailed plan](../docs/roadmap/C05_PARALLEL_VPN_CHECKS.md) for T01–T90/R01–R12 scenario definitions. All C05 criteria are initially UNVERIFIED; actual per-criterion status and exact evidence belong in STATUS. Do not infer native PASS from rootless tests or a planning CI run.
+
+| ID | Contract | Required evidence (planned) |
+|---|---|---|
+| C05-E01 | Exact locked backend versions and native concurrency research, including startup/teardown and ownership; source vs native distinguished | C05.0 research record and locked package evidence |
+| C05-E02 | Minimal process model selected on evidence; single-check contract, acyclic dependencies, no unnecessary layers | C05.0–2 design/diff and launch/IPC measurements |
+| C05-E03 | Existing single-profile runtime and probe semantics reused, no alternative VPN path | T01–18; ordinary run/check regressions |
+| C05-E04 | Profile-agnostic; no permanent service, provider rules or unjustified global serialization | Architecture/source review |
+| C05-E05 | Existing privilege, DNS/routing, fail-closed and resource ownership maintained; GC and identity races handled | R01–03; security review; A11/A14 native obligations |
+| C05-E06 | At most effective jobs active checks, including startup and teardown | T01–06 real child barriers |
+| C05-E07 | Dynamic dispatch, no batch barrier; slow task does not stall other slots | T07–08 |
+| C05-E08 | Each selected profile assigned at most once, no automatic retries | T04–09 and cancellation |
+| C05-E09 | Slot released only on confirmed lifecycle completion and owned process release; unconfirmed closure halts admission | T17, R06 |
+| C05-E10 | Expected profile failures do not interrupt remaining checks | T10–13 |
+| C05-E11 | Unexpected exception/lost result/worker crash reported separately, no fabricated VPN outcome | T14–17, R04–06 |
+| C05-E12 | Direct sequential path and single-profile status preserved; same check function | T01–02, existing C04 checks |
+| C05-E13 | 420/1200 profile runs correct and bounded | T04–05 |
+| C05-E14 | Result/target association and aggregate exit independent of arrival order | T09–12 |
+| C05-E15 | One discovery per invocation, no worker rediscovery | T40–45 and instrumentation |
+| C05-E16 | First SIGINT/SIGTERM stops dispatch; spawn/assignment race handled | T19–26 |
+| C05-E17 | Cancellation via owned child and existing guardian/helper mechanisms | T21–25, R05 |
+| C05-E18 | Repeated signals preserve protected cleanup/commit | T23, T29 |
+| C05-E19 | Normal cancel reaps owned workers and releases owned IPC/resources | T19–33, R04/R11 |
+| C05-E20 | Cancellation and cleanup do not interfere with other invocations, shared or ordinary run | T32–33, R01–03; native E47 |
+| C05-E21 | Partial spawn, parent loss during blocking task and worker loss handled; no unowned continuing pool | T14–16, T31, R05 |
+| C05-E22 | Unconfirmed runtime/egress cleanup explicit, no continued admission; critical notices survive cancellation | T17, R06/R11 |
+| C05-E23 | Single atomic reset in parent before effects; reset failure aborts | T38 |
+| C05-E24 | Per-result conditional commits as finalized outcomes arrive, no transaction across probes | T34/T37 |
+| C05-E25 | Independent invocations and last-reset-wins on overlaps | T35–36 |
+| C05-E26 | Cancellation retains complete accepted results, unchecked for unfinished; no fake FAIL or duplicates | T27–29, R04 |
+| C05-E27 | No-save bypasses store/import/creation | T39 |
+| C05-E28 | Managed initial snapshot retained across update/remove, no newly discovered work | T40–42 |
+| C05-E29 | Exact used bytes and digest, manual capture at execution, composite reference semantics | T43–45 |
+| C05-E30 | SQLite schema, v1/v2 semantics, VPN/ICMP separation and offline list preserved | T46–48 |
+| C05-E31 | C04 visual style, left-aligned geometry and parallel checking layout retained | T49–54, production captures |
+| C05-E32 | Multiple active rows, stable order, accurate per-task time and hidden count | T51–54 |
+| C05-E33 | Accurate progress and active/waiting/outcome counters, no duplicate scheduling state | T55–57 |
+| C05-E34 | Waiting and recent outcome previews correct for out-of-order completion | T55–57 |
+| C05-E35 | Existing terminal width/height, ASCII/monochrome, TERM=dumb, resize and cursor restore | T64–68, real PTY |
+| C05-E36 | Completed/Interrupted/Aborted final presentation honest and frozen; incomplete not 100% | T58–62/T72, R08 |
+| C05-E37 | Bounded profile-associated diagnostic output, no blocking cleanup or secret exposure | T69–71, R11 |
+| C05-E38 | Jobs aliases/forms/validation effect-free; shared scope enforced | T73–85 |
+| C05-E39 | Existing CLI/exit/status/ordinary run semantics preserved | T81–85 and baseline suite |
+| C05-E40 | Offline help and Bash/Zsh completion updated; actual installed worker path | T86–90, R09 |
+| C05-E41 | Same-run baseline/candidate rootless comparisons across representative sizes/workloads | C05.7 benchmark artifacts |
+| C05-E42 | Actual overlapping synthetic tasks; speedup measured, misses explained | T03–08 and C05.7 |
+| C05-E43 | No material unexplained sequential/offline-list regression | C05.7 comparison |
+| C05-E44 | CPU, memory, process count, startup, IPC, persistence, rendering and cleanup measurements | C05.7 artifact/method |
+| C05-E45 | Native per-tunnel egress, DNS/route and fail-closed independence across supported modes | Authorized native only; UNVERIFIED until observed |
+| C05-E46 | Native outcomes and remote peer/endpoint/credential limits, including coexistence with ordinary run | Authorized native only; UNVERIFIED until observed |
+| C05-E47 | Native cancellation, GC, collision, scoped cleanup and concurrency do not affect unrelated sessions | Authorized native only; UNVERIFIED until observed |
+| C05-E48 | Safe default decision backed by native results and separate user approval; retain 1 meanwhile | Native performance/acceptance; UNVERIFIED until approved |
+| C05-E49 | All baseline/new regression, static and distribution checks on exact candidate SHA; installed execution | Exact CI/test ID evidence |
+| C05-E50 | Current subject docs, roadmap/matrix/status, artifacts and limitations accurately updated | Review evidence; no unperformed PASS |
