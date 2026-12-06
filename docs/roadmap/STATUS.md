@@ -55,6 +55,26 @@ Implementation on `a9e146c618cdcc58c136e7458d768e9787b6d51e`: [Static](https://g
 
 C04R.2 implementation decisions: use existing catalog tuple with None kind for unavailable entries; preserve logical names and collision behavior. No eager backend validation of all files. A finalized failure with unconfirmed kind cannot fit the old completed-row constraint; schema v2 changes that constraint only (same columns), with v1 read-only compatibility and transactional migration retaining rows/reset tokens. Registry publication uses atomic same-directory no-clobber link and one inode-owned cleanup boundary; the existing cancellation deferral protects short ownership transitions. Rich uses encoding-safe overflow and existing layout primitives, no custom layout engine. Explicit comparison directive remains for requested push-based comparisons.
 
+### C04R.2 verified implementation checkpoint
+
+Exact verified revision `1355b75933673c8e515c37fb9f11f14383264a43`: [Static checks](https://github.com/apathoid/vpn-route/actions/runs/47664477459), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47664477353), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47664477412) all SUCCESS. Regression 325/325 in 36.328 s; journal comparison confirms all 303 remediation-baseline test IDs retained, 22 new, none removed. [Exact revision SVG/TXT and benchmark JSON](https://github.com/apathoid/vpn-route/actions/runs/47664477353/artifacts/15993729492), 70 files, archive SHA-256 `5ed33340177313af0ae31769addc31979514ca9bd2922592380c8fcca8f3a6b8`. Reviewed text captures for six added scenarios: check-verbose (actual CLI, synthetic native output), long/compact ASCII dashboard, tiny final save errors, long nested list and summary. Strict ASCII encoder, actual rootless PTY final/cursor fixture and Nix Distribution passed. Independent visual review remains separate.
+
+Same-run comparison against remediation baseline `04d5196320f19eceba8d5bf5c29656a3ee5df911` (median of three, ms):
+
+| Workload | Discovery baseline/candidate | Legacy TSV baseline/candidate | Filtered list baseline/candidate |
+|---|---:|---:|---:|
+| Manual 420 | 17.084 / 19.058 | 17.528 / 20.051 | 24.873 / 26.272 |
+| Manual 1200 | 48.119 / 49.895 | 49.224 / 51.047 | 74.557 / 84.864 |
+| Managed 420 | 19.895 / 19.845 | 20.341 / 20.157 | 23.504 / 23.353 |
+| Managed 1200 | 56.246 / 55.846 | 56.884 / 57.085 | 65.250 / 64.632 |
+| Mixed 420 | 18.598 / 18.098 | 18.913 / 18.120 | 24.409 / 22.850 |
+| Mixed 1200 | 52.623 / 50.399 | 53.685 / 50.797 | 71.664 / 75.210 |
+| Composite 120 | 4.792 / 4.930 | 5.177 / 5.240 | 8.564 / 8.982 |
+
+Dashboard median 30 draws: 420 = 3.498 / 3.514 ms, 1200 = 3.498 / 3.520 ms. Manual 420 legacy TSV +2.523 ms (+14.4%); manual 1200 filtered list +10.307 ms (+13.8%), consistent with additional bounded capture/classification verification; attribution is not independently profiled. Other large workloads near baseline. No material absolute regression demonstrated; no new cache or storage optimization introduced. Synthetic data, network mocked, not native VPN timing.
+
+C04R2-E01–E15 and E18–E19: implementation and rootless regressions support scoped requirements; E16: actual six requested captures included; E17: comparative benchmark above; E20: exact checkpoint evidence above. No automatic acceptance: independent review of C04/C04R.1/C04R.2 and visual agreement remains open. This documentation-only follow-up records the verified implementation SHA, not a transfer of PASS to its own SHA. Local clone unavailable (DNS), Nix checks executed in CI. Native privileged VPN/packet-level acceptance remains unverified.
+
 ## Next action
 
 Verify exact C04R.2 candidate CI and comparison artifacts, consolidate evidence, submit repeat independent review. Preserve C04/C04R.1 criteria and native obligations. No acceptance or merge implied. No automatic acceptance or merge.
