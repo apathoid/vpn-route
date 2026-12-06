@@ -305,11 +305,12 @@ stop_child() {
 
 active_child_job() {
   local pid="$1" line listing
-  # The job number and PID prefix are independent of the localized status.
-  # Backends are single commands, not pipelines. A stopped process may be
-  # reported as running without job control; both states require cleanup.
-  local pattern='^\[([0-9]+)\][+ -][[:space:]]+([0-9]+)[[:space:]]'
-  listing="$(jobs -lr; jobs -ls)"
+  # One job-table snapshot avoids losing a job that transitions between
+  # stopped and running. Force the builtin's status labels to the C locale.
+  # Backends are single commands, not pipelines; without job control Bash
+  # can describe a stopped process as running, which also requires cleanup.
+  local pattern='^\[([0-9]+)\][+ -][[:space:]]+([0-9]+)[[:space:]]+(Running|Stopped)([[:space:]]|$)'
+  listing="$(LC_ALL=C jobs -l)"
   while IFS= read -r line; do
     if [[ "$line" =~ $pattern && "${BASH_REMATCH[2]}" == "$pid" ]]; then
       printf '%%%s\n' "${BASH_REMATCH[1]}"

@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 from pathlib import Path
 import tempfile
 import unittest
@@ -105,6 +106,59 @@ class CheckTests(unittest.TestCase):
             for stage in ("profile/discovery", "total"):
                 self.assertEqual(f"timing {stage} " in output, enabled == "1")
             self.assertNotIn("secret", output)
+
+    def test_actual_session_timing_and_guardian_outcome_with_rootless_fixture(self):
+        runtime = self.root / "runtime"
+        runtime.mkdir(mode=0o700)
+        for app_status, guardian_status, expected in ((0, 0, 0), (0, 1, 1), (22, 1, 22)):
+            with self.subTest(app_status=app_status, guardian_status=guardian_status):
+                readers = set()
+
+                def launch(argv, **kwargs):
+                    # Fake only the external guardian; execute the actual
+                    # tunnel_session lifecycle, FIFO and runtime outcome path.
+                    args = shlex.split(argv[-1])
+                    work = Path(args[2]).parent
+                    fd = os.open(args[7], os.O_RDONLY | os.O_NONBLOCK)
+                    readers.add(fd)
+                    (work / "helper-ready").touch()
+                    (work / "session-ready").touch()
+
+                    def finish():
+                        self.assertEqual(os.read(fd, 64), b"stop\n")
+                        os.close(fd)
+                        readers.remove(fd)
+                        return guardian_status
+
+                    guardian = mock.Mock(pid=os.getpid())
+                    guardian.poll.return_value = None
+                    guardian.wait.side_effect = finish
+                    return guardian
+
+                def prepare(src, work):
+                    return work / "config.conf", "192.0.2.1", 51820, "udp", ""
+
+                try:
+                    with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime),
+                            "VPN_ROUTE_SESSION_BIN": "/fixture/session",
+                            "VPN_ROUTE_VOPONO_BIN": "/fixture/vopono",
+                            "VPN_ROUTE_PROBE_URL": "", "VPN_ROUTE_DEBUG_TIMING": "1"}), \
+                         mock.patch.object(m, "read_wireguard", side_effect=prepare), \
+                         mock.patch.object(m.subprocess, "Popen", side_effect=launch), \
+                         mock.patch.object(m, "run_user_application", return_value=app_status), \
+                         contextlib.redirect_stderr(io.StringIO()) as log:
+                        self.assertEqual(m.main(["check", "wrk"]), expected)
+                    output = log.getvalue()
+                    for stage in ("profile/discovery", "profile/capture", "prepare/resolve",
+                                  "namespace/firewall/startup", "application", "teardown", "total"):
+                        self.assertRegex(output, rf"timing {stage} [0-9]+\.[0-9]{{3}}s")
+                    self.assertEqual("Tunnel cleanup failed" in output, bool(guardian_status))
+                    self.assertEqual("HTTP check failed" in output, bool(app_status))
+                    self.assertNotIn("secret", output)
+                    self.assertFalse(readers)
+                finally:
+                    for fd in readers:
+                        os.close(fd)
 
     def test_https_check_is_ephemeral_by_default_and_never_dumps_html(self):
         with mock.patch.object(m, 'run', return_value=0) as launch, \

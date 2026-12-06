@@ -1007,6 +1007,49 @@ H4 = 456789""").replace("wg.example","awg.example")
             self.assertEqual(exited,[True])
             self.assertEqual(cli.isolated_status(),[])
 
+    def test_group_check_keeps_managed_and_composite_snapshots_across_update_and_remove(self):
+        self.add()
+        routes = self.profiles / "routes" / "provider"
+        routes.mkdir()
+        (routes / "split.json").write_text(json.dumps({
+            "version": 1, "connections": {"default": "provider/one", "work": "provider/two"}}))
+        catalog = cli.profiles()
+        targets = ["provider/one", "provider/split", "provider/two"]
+        expected = {}
+        for name in targets:
+            kind, source = catalog[name]
+            expected[name] = cli.profile_digest(cli.capture_profile(kind, source, catalog))
+        observed = []
+
+        @contextlib.contextmanager
+        def tunnel(name, kind, captured, owner):
+            self.assertEqual(cli.profile_digest(captured), expected[name])
+            if kind == "composite":
+                self.assertEqual(set(captured.dependencies), {"provider/one", "provider/two"})
+                for ref, (_, source) in captured.dependencies.items():
+                    self.assertEqual(cli.profile_digest(source), expected[ref])
+            observed.append(name)
+            yield {"namespace": "fixture"}
+
+        def application(namespace, argv):
+            if len(observed) == 1:
+                self.fetch.return_value = FEED.replace(b"synthetic-password", b"rotated-password")
+                self.assertEqual(self.invoke("update", "provider")[0], 0)
+            elif len(observed) == 2:
+                self.assertEqual(self.invoke("remove", "provider")[0], 0)
+            return 0
+
+        with mock.patch.object(cli, "profiles", wraps=cli.profiles) as discovery, \
+             mock.patch.object(cli, "tunnel_session", side_effect=tunnel), \
+             mock.patch.object(cli, "isolated_registration", return_value=contextlib.nullcontext()), \
+             mock.patch.object(cli, "app_command", side_effect=lambda app, *args, **kwargs: app), \
+             mock.patch.object(cli, "run_user_application", side_effect=application):
+            self.assertEqual(cli.main(["check", "--group", "provider"]), 0)
+        discovery.assert_called_once_with()
+        self.assertEqual(observed, targets)
+        self.assertNotIn("provider/one", cli.profiles())
+        self.assertNotIn("provider/two", cli.profiles())
+
     def test_manager_rejects_changed_snapshot_before_tunnel(self):
         self.add()
         name = "provider/one"

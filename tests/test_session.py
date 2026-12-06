@@ -18,6 +18,7 @@ class SessionTests(unittest.TestCase):
                 ("normal", "command sleep 20 & child=$!", "fast"),
                 ("completed", "(exit 0) & child=$!; command sleep .1", "fast"),
                 ("stopped", "command sleep 20 & child=$!; kill -STOP \"$child\"; command sleep .1", "any"),
+                ("job_control_stopped", "set -m; command sleep 20 & child=$!; kill -STOP \"$child\"; command sleep .1", "any"),
                 ("ignores_term", "bash -c 'trap \"\" TERM; touch \"$1\"; exec sleep 20' _ \"$READY\" & child=$!\n"
                                  "while [[ ! -f \"$READY\" ]]; do command sleep .02; done", "grace"),
                 ("unowned", "child=$$", "unowned")):
@@ -29,7 +30,7 @@ stop_child "$child"
 if [[ "$EXPECTED" == unowned ]]; then
   [[ "$ticks" == 0 ]]
 else
-  ! kill -0 "$child" 2>/dev/null
+  if kill -0 "$child" 2>/dev/null; then exit 1; fi
   if [[ "$EXPECTED" == fast ]]; then [[ "$ticks" -lt 30 ]]; fi
   if [[ "$EXPECTED" == grace ]]; then [[ "$ticks" == 30 ]]; fi
 fi
@@ -39,6 +40,27 @@ fi
                     capture_output=True, text=True, timeout=12)
                 self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
 
+    def test_stop_child_does_not_signal_other_jobs_and_reports_signal_failure(self):
+        source = SCRIPT.with_name("privileged.sh").read_text()
+        functions = source[source.index("stop_child() {"):source.index("\ncleanup() {")]
+        body = functions + r"""
+command sleep 20 & first=$!
+command sleep 20 & second=$!
+trap 'builtin kill -KILL "$first" "$second" 2>/dev/null || true; wait || true' EXIT
+stop_child "$first"
+if builtin kill -0 "$first" 2>/dev/null; then exit 1; fi
+builtin kill -0 "$second"
+# Make the grace period deterministic for the injected signal failure.
+sleep() { :; }
+kill() { return 1; }
+if stop_child "$second"; then exit 2; fi
+builtin kill -0 "$second"
+"""
+        result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body],
+                                capture_output=True, text=True, timeout=6)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("backend process cleanup failed", result.stderr)
+
     def test_awg_cleanup_distinguishes_absence_from_query_or_delete_failure(self):
         source = SCRIPT.with_name("privileged.sh").read_text()
         functions = source[source.index("stop_child() {"):source.index("\ncleanup() {")]
@@ -46,6 +68,8 @@ fi
 mock_ip() {
   if [[ "$*" == "-o link show" ]]; then
     [[ "$CASE" != query_error ]] || return 2
+    if [[ "$CASE" == recheck_error && -f "$REMOVED" ]]; then return 2; fi
+    if [[ "$CASE" == malformed ]]; then printf 'unexpected output\n'; return 0; fi
     printf '1: lo: <LOOPBACK> mtu 65536\n'
     if [[ "$CASE" != absent && ! -f "$REMOVED" ]]; then
       printf '3: awgabcdef: <UP> mtu 1420\n'
@@ -54,7 +78,7 @@ mock_ip() {
     printf 'delete\n'
     case "$CASE" in
       success) touch "$REMOVED"; return 0;;
-      raced) touch "$REMOVED"; return 1;;
+      raced|recheck_error) touch "$REMOVED"; return 1;;
       *) return 1;;
     esac
   else
@@ -67,7 +91,8 @@ cleanup_awg_interface awgabcdef
 """
         for case, status, deletes in (("absent", 0, 0), ("success", 0, 1),
                                        ("raced", 0, 1), ("delete_error", 1, 1),
-                                       ("query_error", 1, 0)):
+                                       ("query_error", 1, 0), ("recheck_error", 1, 1),
+                                       ("malformed", 1, 0)):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body],
                     env=dict(os.environ, CASE=case, REMOVED=str(Path(tmp)/"removed")),
@@ -75,6 +100,47 @@ cleanup_awg_interface awgabcdef
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(result.stdout.count("delete"), deletes)
                 self.assertEqual("AmneziaWG interface cleanup failed" in result.stderr, bool(status))
+
+    def test_awg_partial_initialization_cleanup_preserves_guard_order(self):
+        source = SCRIPT.with_name("privileged.sh").read_text()
+        functions = source[source.index("stop_child() {"):source.index("\ntrap cleanup EXIT")]
+        body = functions + r"""
+guard_installed=true
+workdir=/unused
+SUDO_UID=1000
+sudo_gid=1000
+wan_iface=veth0
+sing_pid=''
+awg_pid=123
+awg_iface=awgabcdef
+rule_tag=vpn-route:fixture
+root_proxy_dir=''
+mock_setpriv() { echo revoke >> "$TRACE"; }
+mock_nft() { echo drop >> "$TRACE"; }
+mock_ip() {
+  if [[ "$*" == "-o link show" ]]; then
+    echo inventory >> "$TRACE"
+    printf '1: lo: <LOOPBACK> mtu 65536\n'
+  else
+    echo unexpected >&2
+    return 1
+  fi
+}
+cleanup_by_tag() { echo forwarding >> "$TRACE"; }
+stop_child() { echo child >> "$TRACE"; }
+VPN_ROUTE_SETPRIV=mock_setpriv
+VPN_ROUTE_NFT=mock_nft
+VPN_ROUTE_IP=mock_ip
+cleanup
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "trace"
+            result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body],
+                                    capture_output=True, text=True, timeout=5,
+                                    env=dict(os.environ, TRACE=str(trace)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(trace.read_text().splitlines(),
+                             ["revoke", "drop", "forwarding", "child", "inventory"])
 
     def test_guardian_stays_alive_until_owner_closes_fifo(self):
         with tempfile.TemporaryDirectory() as tmp:
