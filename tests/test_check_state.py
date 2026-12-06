@@ -1,5 +1,6 @@
 """Rootless check-state tests. No network or privileges."""
 import multiprocessing
+import signal
 import os
 from pathlib import Path
 import sqlite3
@@ -38,6 +39,28 @@ def initial_writer(profile_dir, name, ready, proceed, queue):
         raise RuntimeError("Barrier timeout")
     token = store.reset([name], "vpn")
     queue.put(save(store, name, "vpn", token))
+
+
+def crash_writer(path, phase, ready):
+    # Force dirty pages to spill before SIGKILL so recovery must handle a
+    # genuine hot rollback journal, not merely discard an in-memory update.
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA cache_size=1")
+    conn.execute("BEGIN IMMEDIATE")
+    if phase == "reset":
+        conn.execute("UPDATE results SET run_id='interrupted', kind=NULL, outcome=NULL,"
+                     " completed_at=NULL, duration_ms=NULL, exit_code=NULL, reason=NULL,"
+                     " digest=NULL, timeout_seconds=NULL, mode=NULL, custom_url=NULL")
+    else:
+        conn.execute("UPDATE results SET completed_at='2026-02-01T00:00:00+00:00' WHERE profile_name='a'")
+    # Synthetic large transaction uses existing rows, not a new table.
+    for i in range(500):
+        conn.execute("INSERT INTO results(profile_name,check_type,run_id) VALUES(?,?,?)",
+                     (f"interrupted-{i}", "vpn", "interrupted"))
+    if phase == "committed":
+        conn.commit()
+    ready.set()
+    signal.pause()
 
 
 class CheckStateTests(unittest.TestCase):
@@ -176,3 +199,48 @@ class CheckStateTests(unittest.TestCase):
                     child.terminate()
                 child.join()
             queue.close()
+
+
+    def test_invalid_semantic_fields_are_unavailable(self):
+        token=self.store.reset(["a"],"vpn")
+        self.assertTrue(save(self.store,"a","vpn",token))
+        for value in ("not-a-date","2026-01-01T00:00:00","2026-01-01T00:00:00+03:00"):
+            with sqlite3.connect(self.path) as conn:
+                conn.execute("UPDATE results SET completed_at=?", (value,))
+            with self.assertRaises(CheckStateError):
+                self.store.read("vpn")
+        self.assertTrue(save(self.store,"a","vpn",token))
+
+    def test_killed_writer_native_rollback_and_committed_results(self):
+        token=self.store.reset(["a","b"],"vpn")
+        self.assertTrue(save(self.store,"a","vpn",token))
+        self.assertTrue(save(self.store,"b","vpn",token))
+        before=self.store.read("vpn")
+        ctx=multiprocessing.get_context("spawn")
+        for phase in ("reset","save","committed"):
+            with self.subTest(phase=phase):
+                ready=ctx.Event()
+                child=ctx.Process(target=crash_writer,args=(self.path,phase,ready))
+                child.start()
+                try:
+                    self.assertTrue(ready.wait(8))
+                    child.kill()
+                    child.join(5)
+                    self.assertEqual(child.exitcode,-signal.SIGKILL)
+                    if phase != "committed":
+                        # SQLite may need a write to recover a hot journal.
+                        try:
+                            self.assertEqual(self.store.read("vpn"),before)
+                        except CheckStateError:
+                            pass
+                    self.store.reset(["recovery"],"icmp")
+                    actual=self.store.read("vpn")
+                    if phase == "committed":
+                        self.assertEqual(actual["a"]["completed_at"],"2026-02-01T00:00:00+00:00")
+                        self.assertEqual(actual["b"],before["b"])
+                    else:
+                        self.assertEqual(actual,before)
+                finally:
+                    if child.is_alive():
+                        child.kill()
+                    child.join()
