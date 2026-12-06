@@ -123,6 +123,36 @@ Pre-fix test-only revision `b627a65e3df10733f2d6c2959524d87ebe07599f`: [Regressi
 
 R4 addresses input types at existing compiler/validator boundaries, parser and deepcopy recursion only, no broad _check_vpn catch. The shared pure proxy contract adds type guards to prevent invalid objects reaching existing operations; no privilege or routing-policy change. TTY geometry independent of Live, long preview middle abbreviation, pair when both header strings fit, wrapped safe own warnings and one geometry per frame. No SQLite, snapshot, cancellation, runtime, machine format or CLI parser changes. No new workflow. Existing stopped-child timeout unchanged.
 
+### C04R.4 verified implementation checkpoint
+
+Exact implementation revision `ad14eb00e94f2cd364abf3989c643471742bf26a`: [Static checks](https://github.com/apathoid/vpn-route/actions/runs/47674651799), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47674651364), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47674651462) all SUCCESS. Regression 354/354 in 50.926 s: all 340 baseline IDs retained, 14 new, none removed. Nix regression 354/354 in 88.306 s, all locked flake checks, package build, installed CLI help and lock integrity passed. The unchanged stopped-child fixture passed without timeout modification. Local clone unavailable (DNS), no local Nix; existing CI executed both scripts comprising scripts/check.sh. Rootless compiler/PTy fixtures do not constitute native acceptance.
+
+[Exact implementation artifact](https://github.com/apathoid/vpn-route/actions/runs/47674651364/artifacts/15998690997): 114 files, SHA-256 `99ba135fbd99e744c390a23156f1ae8757f96ca865d7615059738f7970063c56`. All eight required R4 SVG/TXT pairs inspected: list-grouped, list-wide-240x50, list-nested-long-groups, list-dumb-terminal, check-dumb-terminal, dashboard-ascii-long-name, dashboard-completed-long-name and dashboard-completed-save-errors. Each text capture matches the earlier 354-test checkpoint byte-for-byte. Full group paths and stats retained; 240-column list/dumb output caps at 160 cells; distinct final/ASCII suffixes and correct hidden counts; full warning and footer. Actual PTY regressions verify strict ASCII, no Live control on dumb, explicit color handling and unchanged TSV. One geometry sample per frame, no cache or additional thread.
+
+Same-run benchmark against `e654d29d27cdd421dd1c8a52020f72a7e4e00aec` (ms, catalog medians of 3 and frame medians of 30):
+
+| Operation | Baseline | R4 |
+|---|---:|---:|
+| TSV manual 1200 | 94.929 | 95.092 |
+| TSV managed 1200 | 60.345 | 60.914 |
+| TSV mixed 1200 | 76.068 | 78.305 |
+| Interactive table manual 1200 | 405.184 | 408.969 |
+| Interactive table managed 1200 | 338.467 | 333.213 |
+| Interactive table mixed 1200 | 372.627 | 343.330 |
+| Interactive summary manual 1200 | 145.577 | 150.615 |
+| Interactive summary managed 1200 | 75.203 | 75.391 |
+| Interactive summary mixed 1200 | 109.091 | 84.777 |
+| Running 420 at 120x30 | 3.723 | 3.695 |
+| Running 1200 at 120x30 | 3.730 | 3.664 |
+| Running 420 at 320x60 | 3.801 | 3.765 |
+| Running 1200 at 320x60 | 3.766 | 3.747 |
+| Completed 420 at 120x30 | 2.765 | 2.781 |
+| Completed 1200 at 120x30 | 2.830 | 2.795 |
+
+Running/final frame costs remain bounded and effectively constant in catalog size. Mixed 420 interactive table increased 128.901→141.136 ms (+9.5%, +12.235 ms); not separately profiled or replicated. No material sustained regression demonstrated by this synthetic comparison, no new optimization/cache introduced. Native timing not measured. All workloads and wide/final cases in JSON.
+
+C04R4-E01–E15: scoped implementation, actual compiler and presentation regressions; E16: comparative benchmark (single-run variance as noted); E17: all baseline IDs and 14 new tests pass; E18: exact implementation CI, captures and updated documentation. This documentation-only follow-up records the prior tested SHA, not transfer of PASS to its own SHA. No independent acceptance or merge.
+
 ## Next action
 
-Verify exact R4 candidate workflows, compare against remediation baseline using the existing benchmark, inspect actual captures and submit repeat independent review. No native acceptance or merge implied.
+Submit repeat independent review of C04 through R4, including visual approval. Preserve prior criteria and native obligations. Verify documentation-only follow-up CI separately.
