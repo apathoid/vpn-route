@@ -299,3 +299,47 @@ class DashboardTests(unittest.TestCase):
                         if proc.poll() is None:
                             proc.kill()
                         proc.wait()
+
+
+    def test_result_commit_boundary_records_signal_and_preserves_commit(self):
+        original=CheckStore.save
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            seen=[]
+            def run(argv,*,entries,diagnostic):
+                seen.append(argv[1])
+                return self.fake_run(argv,entries=entries,diagnostic=diagnostic)
+            def save(store,*args,**kwargs):
+                signal.raise_signal(sig)
+                return original(store,*args,**kwargs)
+            with patch.object(cli,"run",side_effect=run),patch.object(CheckStore,"save",save):
+                status,_,output=self.invoke("check","g")
+            self.assertEqual(status,128+sig)
+            self.assertEqual(seen,["g/a"])
+            self.assertEqual(set(self.store.read("vpn")),{"g/a"})
+            self.assertIn("Check interrupted",output)
+
+    def test_no_save_and_unfiltered_tsv_do_not_import_sqlite_in_fresh_process(self):
+        invalid=self.root/"not-a-directory"
+        invalid.write_text("unchanged")
+        source=Path(cli.__file__).parent
+        program = """
+import builtins,sys
+sys.path.insert(0,sys.argv[1])
+original=builtins.__import__
+def guard(name,*args,**kwargs):
+    if name in ('sqlite3','check_state') or name.startswith('sqlite3.'):
+        raise AssertionError('check result storage imported')
+    return original(name,*args,**kwargs)
+builtins.__import__=guard
+import cli
+cli.run=lambda *args,**kwargs:0
+assert cli.main(['check','--no-save','g/a'])==0
+assert cli.main(['list','--output','tsv'])==0
+"""
+        env=dict(os.environ,XDG_STATE_HOME=str(invalid))
+        result=subprocess.run([sys.executable,"-c",program,str(source)],env=env,
+                              capture_output=True,text=True,timeout=10)
+        # Discovery can warn about unavailable subscription state; manual
+        # profiles must still work without touching the result DB.
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(invalid.read_text(),"unchanged")
