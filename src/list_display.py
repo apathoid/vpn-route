@@ -7,7 +7,8 @@ from rich.box import Box
 from rich.text import Text
 
 from check_display import (COLORS, console_for, mark, pair, rule, segments,
-                           styled, unicode_ok, check_type_label)
+                           styled, unicode_ok, check_type_label, display_geometry, human_print,
+                           terminal, compact_counters)
 
 STATUSES = ("PASS","FAIL","UNCHECKED","STALE")
 TITLES = {"PASS":"Passed","FAIL":"Failed","UNCHECKED":"Unchecked","STALE":"Stale"}
@@ -73,14 +74,16 @@ def detail(row, dot):
     return dot.join(fields)
 
 
-def plain(rows, groups, options, console, unicode, now, unavailable):
+def plain(rows, groups, options, console, unicode, now, unavailable, *, interactive=False):
     dot = " · " if unicode else " | "
     dash = "—" if unicode else "-"
     def emit(value):
-        console.print(value if isinstance(value, Text) else Text(value), soft_wrap=True)
+        human_print(console,value if isinstance(value,Text) else Text(value),interactive=interactive)
     label = check_type_label(options)
-    emit("VPN profiles" + dot + ("Summary" + dot + label if options.summary else "Last check: " + label))
-    emit(f"{len(rows)} profiles{dot}{len(groups)} groups")
+    suffix = dot+label if label else ""
+    if options.summary:
+        emit("Summary"+suffix)
+    emit(f"{len(rows)} profiles{dot}{len(groups)} groups"+("" if options.summary else suffix))
     if unavailable:
         emit("Last check results unavailable")
     else:
@@ -121,16 +124,27 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
     dot = " · " if unicode else " | "
     dash = "—" if unicode else "-"
     now = now or datetime.now(timezone.utc)
+    interactive = terminal(stream)
+    def emit(value=None):
+        if interactive:
+            human_print(console,value,interactive=True)
+        elif value is None:
+            console.print()
+        else:
+            console.print(value)
+    if interactive:
+        console.print()
     if not rows:
-        console.print(Text("No profiles match the selected filters."))
+        emit(Text("No profiles match the selected filters."))
         return
     groups = group_rows(rows)
     if output == "plain":
-        return plain(rows, groups, options, console, unicode, now, unavailable)
-    width = console.width
+        return plain(rows, groups, options, console, unicode, now, unavailable, interactive=interactive)
+    width = display_geometry(console)[2] if interactive else console.width
+    label = check_type_label(options)
+    suffix = dot+label if label else ""
     if options.summary:
-        console.print(Text("VPN profiles"+dot+"Summary"))
-        console.print(Text(check_type_label(options)))
+        emit(Text("Summary"+suffix))
         table = Table(box=Box("    \n    \n    \n    \n────\n    \n    \n    ") if unicode else Box("    \n    \n    \n    \n----\n    \n    \n    "), show_edge=False, expand=True, padding=(0,1))
         table.add_column("Group", ratio=2, overflow="fold")
         for label in ("Total","Pass","Fail","Unknown","Stale"):
@@ -141,8 +155,8 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
         table.add_section()
         total = counts(rows)
         table.add_row("Total",str(len(rows)),*(str(total[s]) for s in STATUSES))
-        console.print(table)
-        console.print()
+        emit(table)
+        emit()
         bars=Table.grid(expand=True)
         bars.add_column(ratio=2,overflow="fold")
         bars.add_column(ratio=4,overflow="fold")
@@ -155,28 +169,25 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
                          monochrome=console.no_color or console.color_system is None)
             percent=Text(f"{100*c['PASS']/len(items):.1f}%")
             if stacked:
-                console.print(Text(group_name(key),overflow="fold"))
-                console.print(pair(bar,percent,unicode=unicode))
+                emit(Text(group_name(key),overflow="fold"))
+                emit(pair(bar,percent,unicode=unicode))
             else:
                 bars.add_row(Text(group_name(key)),bar,percent)
         if not stacked:
-            console.print(bars)
+            emit(bars)
         return
-    console.print(Text("VPN profiles"))
-    label = "ICMP endpoint reachability" if options.ping_server else "VPN connectivity"
-    console.print(Text(f"{len(rows)} profiles{dot}{len(groups)} groups{dot}Last check: {label}"))
-    console.print()
+    emit(Text(f"{len(rows)} profiles{dot}{len(groups)} groups"+suffix))
+    emit()
     if unavailable:
-        console.print(Text("Last check results unavailable"))
+        emit(Text("Last check results unavailable"))
     else:
-        table = Table.grid(expand=True)
-        for _ in STATUSES:
-            table.add_column(ratio=1,overflow="fold")
         total = counts(rows)
-        table.add_row(*(styled(TITLES[s],s) for s in STATUSES))
-        table.add_row(*(Text(str(total[s])) for s in STATUSES))
-        console.print(table)
-    console.print(rule(width,unicode))
+        fields=[(TITLES[s],total[s],s) for s in STATUSES]
+        if sum(max(len(label),len(str(len(rows))))+2 for label,_,_ in fields)<=width:
+            emit(compact_counters(fields,len(rows)))
+        else:
+            emit(Text(dot.join(f"{value} {label.lower()}" for label,value,_ in fields),overflow="fold"))
+    emit(rule(width,unicode))
     for key,items in groups:
         c=counts(items)
         info=[f"{len(items)} profiles"]
@@ -184,11 +195,8 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
             info.extend(f"{c[s]} {TITLES[s].lower()}" for s in STATUSES if c[s])
         name = group_name(key)
         stats = dot.join(info)
-        if len(name)+len(stats)+2 > width:
-            console.print(Text(name,style="bold",overflow="fold"))
-            console.print(Text(stats,overflow="fold"))
-        else:
-            console.print(pair(Text(name,style="bold"),Text(stats),unicode=unicode))
+        emit(Text(name,style="bold",overflow="fold"))
+        emit(Text(stats,overflow="fold"))
         table=Table(box=None,expand=True,padding=(0,1))
         table.add_column("Profile",ratio=3,overflow="fold")
         table.add_column("Type",ratio=2,overflow="fold")
@@ -205,5 +213,5 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
             if options.verbose and (result or row.get("configuration_unavailable")):
                 last.append("\n"+detail(row, dot),style="default")
             table.add_row(Text(row["name"].rpartition("/")[2]),Text(row["type"]),last,Text(checked))
-        console.print(table)
-        console.print()
+        emit(table)
+        emit()
