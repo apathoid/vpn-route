@@ -155,7 +155,8 @@ def compile_policy(policy_file, lookup, workdir, resolver, *, adapters=None):
     if not isinstance(routing, dict) or set(routing) != {'default', 'rules'}:
         error('routing requires default and rules')
     default = routing['default']
-    if default not in connections or not isinstance(routing['rules'], list) or not routing['rules']:
+    if (not isinstance(default, str) or default not in connections
+            or not isinstance(routing['rules'], list) or not routing['rules']):
         error('default connection and at least one explicit split rule required')
     other = next(k for k in connections if k != default)
     if len(routing['rules']) != 1 or not isinstance(routing['rules'][0], dict) or set(routing['rules'][0]) != {'via', 'destinations'} or routing['rules'][0]['via'] != other:
