@@ -1,6 +1,6 @@
 # Active implementation plan
 
-## C04 — Check Dashboard, Persistent Results & CLI Presentation (APPROVED — NOT IMPLEMENTED)
+## C04 — Check Dashboard, Persistent Results & CLI Presentation (IMPLEMENTATION CANDIDATE — NOT ACCEPTED)
 
 - Branch: `feature/check-dashboard`
 - Implementation baseline: `2516cf54e96e4dccbaa4d8e0e700398acd165f81` (C03 merged in PR #2).
