@@ -21,6 +21,10 @@ class CheckCancellation:
             self.signum = signum
 
     def handler(self, signum, frame):
+        # Repeated signals cannot interrupt already-owned cleanup. Explicit
+        # boundaries observe a signal that was recorded while deferred.
+        if self.signum is not None:
+            return
         self.record(signum, frame)
         if not self.deferred:
             self.check()
