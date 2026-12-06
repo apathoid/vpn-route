@@ -35,10 +35,10 @@ AWG_PEER_KEYS = {"publickey", "presharedkey", "allowedips", "endpoint", "persist
 def is_amneziawg(path):
     # A .conf under wireguard/ can be AmneziaWG. Recognize the protocol by
     # interface obfuscation keys, never by a provider name or directory name.
-    if path.stat().st_size > 1024 * 1024:
-        fail(f"Profile too large: {path}")
+    # Use the same bounded regular-file reader as execution. Do not retain
+    # discovery bytes for later manual group members.
     section = ""
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in capture_bytes(path).read_text(encoding="utf-8").splitlines():
         line = line.split("#", 1)[0].strip()
         if line.lower() in ("[interface]", "[peer]"):
             section = line.lower()
@@ -91,7 +91,13 @@ def manual_profiles(*, allow_duplicates=False):
                 path = folder / filename
                 if path.suffix != suffix or not NAME.fullmatch(path.stem):
                     continue
-                if path.is_symlink() or not path.is_file():
+                try:
+                    info = path.lstat()
+                except OSError:
+                    # os.walk already observed the name. Retain its identity,
+                    # even if it disappeared or cannot be inspected now.
+                    info = None
+                if info is not None and not stat.S_ISREG(info.st_mode):
                     continue
                 parts = (*folder.relative_to(base).parts, path.stem)
                 name = "/".join(parts)
@@ -99,7 +105,16 @@ def manual_profiles(*, allow_duplicates=False):
                     continue
                 if name in result:
                     fail(f"Duplicate profile name: {name} (across wireguard/, amneziawg/ and proxy/)")
-                detected = "amneziawg" if (kind == "wireguard" and is_amneziawg(path)) else kind
+                # None is an unavailable catalog entry, never a backend.
+                # Preserve the name for selection, completion and collisions.
+                try:
+                    if info is None:
+                        fail("Profile configuration unavailable")
+                    if info.st_size > 1024 * 1024:
+                        fail("Profile exceeds 1 MiB")
+                    detected = "amneziawg" if (kind == "wireguard" and is_amneziawg(path)) else kind
+                except (OSError, UnicodeDecodeError, ValueError):
+                    detected = None
                 result[name] = (detected, path)
     return dict(sorted(result.items()))
 
@@ -460,6 +475,11 @@ SAFE_STARTUP_REASONS = (
     "Invalid composite dependencies",
     "Invalid or unresolved proxy endpoint",
     "Profile too large",
+    "Profile exceeds 1 MiB",
+    "Profile configuration unavailable",
+    "Profile kind changed during capture",
+    "Invalid composite configuration",
+    "Composite dependency configuration unavailable",
 )
 
 
@@ -617,7 +637,7 @@ def namespace_exists(namespace):
 
 
 @contextlib.contextmanager
-def isolated_registration(metadata):
+def isolated_registration(metadata, *, cancel=None):
     """Register an isolated tunnel for the exact lifetime of its application.
 
     Use atomic replacement so concurrent `status` never sees partial JSON.
@@ -635,22 +655,48 @@ def isolated_registration(metadata):
              "start_ticks": identity, "created_at": time.time(),
              "profile_dir": str(profile_dir().resolve(strict=False))}
     destination = directory / (namespace + ".json")
-    # Temporary file is created with 0600 permissions by mkstemp.
-    fd, temp_path = tempfile.mkstemp(prefix=".entry-", suffix=".tmp", dir=directory)
+    # Own the temporary inode before publication. Atomic no-clobber linking
+    # prevents overwriting another invocation's entry; even an exception just
+    # after link() returns is covered by the same inode-scoped cleanup.
+    fd = temp_path = owned = None
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with (cancel.defer() if cancel else contextlib.nullcontext()):
+            if cancel:
+                cancel.check()
+            fd, temp_path = tempfile.mkstemp(prefix=".entry-", suffix=".tmp", dir=directory)
+            info = os.fstat(fd)
+            owned = (info.st_dev, info.st_ino)
+        if cancel:
+            cancel.check()
+        with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as stream:
             json.dump(entry, stream, sort_keys=True)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp_path, destination)
-    finally:
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
-    try:
+        with (cancel.defer() if cancel else contextlib.nullcontext()):
+            os.close(fd)
+            fd = None
+        if cancel:
+            cancel.check()
+        os.link(temp_path, destination)
+        os.unlink(temp_path)
+        if cancel:
+            cancel.check()
         yield
     finally:
-        destination.unlink(missing_ok=True)
+        with (cancel.defer() if cancel else contextlib.nullcontext()):
+            if fd is not None:
+                os.close(fd)
+            if temp_path is not None:
+                Path(temp_path).unlink(missing_ok=True)
+            if owned is not None:
+                try:
+                    info = destination.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    if (info.st_dev, info.st_ino) == owned:
+                        destination.unlink(missing_ok=True)
 
 
 def isolated_status():
@@ -733,20 +779,51 @@ class ProfileBytes:
 def capture_bytes(source):
     if isinstance(source, ProfileBytes):
         return source
-    with source.open("rb") as stream:
-        data = stream.read(1024 * 1024 + 1)
+    # Refuse a nonregular or symlink replacement between discovery and capture.
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            fail("Profile configuration unavailable")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(1024 * 1024 + 1)
+    finally:
+        os.close(fd)
     if len(data) > 1024 * 1024:
         fail("Profile exceeds 1 MiB")
     return ProfileBytes(data)
 
 
+def composite_document(captured):
+    try:
+        return json.loads(captured.read_text())
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        fail("Invalid composite configuration")
+
+
 def capture_profile(kind, source, entries=None):
+    if kind is None:
+        fail("Profile configuration unavailable")
     if isinstance(source, ProfileBytes) and (kind != "composite" or source.dependencies):
         return source
     captured = capture_bytes(source)
     if kind != "composite":
+        # The manual WG file may change between classification and capture.
+        # Reject a changed backend instead of executing under a stale kind.
+        if kind == "wireguard":
+            try:
+                if is_amneziawg(captured):
+                    fail("Profile kind changed during capture")
+            except UnicodeDecodeError:
+                fail("Profile configuration unavailable")
+        elif kind == "amneziawg":
+            try:
+                captured.read_text()
+                if isinstance(source, Path) and source.is_relative_to(profile_dir() / "wireguard") and not is_amneziawg(captured):
+                    fail("Profile kind changed during capture")
+            except UnicodeDecodeError:
+                fail("Profile configuration unavailable")
         return captured
-    document = json.loads(captured.read_text())
+    document = composite_document(captured)
     refs = document.get("connections") if isinstance(document, dict) else None
     if not isinstance(refs, dict) or len(refs) != 2 or not all(isinstance(v, str) for v in refs.values()):
         fail("Invalid composite dependencies")
@@ -756,7 +833,9 @@ def capture_profile(kind, source, entries=None):
         if reference not in known or known[reference][0] == "composite":
             fail("Missing or unsupported composite dependency: " + reference)
         dep_kind, dep_source = known[reference]
-        dependencies[reference] = (dep_kind, capture_bytes(dep_source))
+        if dep_kind is None:
+            fail("Composite dependency configuration unavailable")
+        dependencies[reference] = (dep_kind, capture_profile(dep_kind, dep_source, known))
     return ProfileBytes(captured.data, dependencies)
 
 
@@ -1503,7 +1582,9 @@ def run(argv, *, entries=None, diagnostic=None):
                 elif pending is not None:
                     pending.close()
     with tunnel_session(name, kind, src, os.getpid(), **kwargs) as session:
-        with isolated_registration(session):
+        with isolated_registration(session, **({"cancel": check["cancel"]} if check else {})):
+            if check:
+                check["cancel"].check()
             with timing_stage("application"):
                 result = run_user_application(session["namespace"], app, **kwargs)
             if not session_alive(session):
@@ -1559,10 +1640,12 @@ def check_endpoints(name, entries, *, snapshot=None):
     config validator: actual setup still uses the existing profile compilers.
     """
     kind, src = snapshot if snapshot is not None else entries[name]
+    if kind is None:
+        fail("Profile configuration unavailable")
     if src.stat().st_size > 1024 * 1024:
         fail("Profile too large")
     if kind == "composite":
-        data = json.loads(src.read_text(encoding="utf-8"))
+        data = composite_document(src)
         if (not isinstance(data, dict) or data.get("version") != 1
                 or not isinstance(data.get("connections"), dict)
                 or len(data["connections"]) != 2):
@@ -1640,6 +1723,8 @@ def check_profile(name, entries, options, url, *, diagnostic=None):
         diagnostic = {}
     quiet = diagnostic.get("quiet", False)
     cancel = diagnostic.get("cancel")
+    if entries[name][0] is None:
+        fail("Profile configuration unavailable")
     if options.ping_server:
         kind, src = entries[name]
         captured = capture_profile(kind, src, entries)
@@ -1682,8 +1767,9 @@ def check_profile(name, entries, options, url, *, diagnostic=None):
     curl += ["--", url]
     mode = "--shared" if options.shared else "--isolated"
     if not quiet:
-        print(f"vpn-route: checking {url} through {name} ({'shared' if options.shared else 'isolated'} tunnel)",
-              file=sys.stderr)
+        message = f"vpn-route: checking {url} through {name} ({'shared' if options.shared else 'isolated'} tunnel)"
+        encoding = getattr(sys.stderr, "encoding", None) or "utf-8"
+        print(message.encode(encoding, errors="backslashreplace").decode(encoding), file=sys.stderr)
     result = run([mode, name, "--", *curl], entries=entries, diagnostic=diagnostic)
     if result and not quiet:
         print("vpn-route: connectivity check failed; see diagnostics above", file=sys.stderr)
@@ -1715,10 +1801,10 @@ def _check_vpn(argv):
     options = parser.parse_intermixed_args(argv)
     if not 1 <= options.timeout <= 60:
         fail("--timeout must be between 1 and 60 seconds")
-    custom = any(arg == "--url" or arg.startswith("--url=") for arg in argv)
+    custom = options.url is not None
     if options.ping_server and (options.shared or custom):
         fail("--ping-server cannot be combined with --url or --shared")
-    url = None if options.ping_server else check_url(options.url)
+    url = None if options.ping_server else check_url(options.url if custom else DEFAULT_CHECK_URL)
     with timing_stage("profile/discovery"):
         entries = profiles()
     name = profile_name(options.profile)
@@ -1833,7 +1919,7 @@ def list_profiles(argv):
         targets = list(entries)
     if output == "tsv" and not options.status_filter:
         for name in targets:
-            print(f"{name}\t{entries[name][0]}")
+            print(f"{name}\t{entries[name][0] or 'unavailable'}")
         return 0
     check_modules_path()
     from check_state import CheckStore, CheckStateError
@@ -1857,7 +1943,9 @@ def list_profiles(argv):
         stale_reason = None
         if result is not None:
             status = "STALE"
-            if result["kind"] != kind:
+            if kind is None:
+                stale_reason = "Current configuration unavailable"
+            elif result["kind"] != kind:
                 stale_reason = "Profile kind changed"
             elif not result["digest"]:
                 stale_reason = "Original fingerprint unavailable"
@@ -1873,9 +1961,9 @@ def list_profiles(argv):
         if options.status_filter and status != options.status_filter:
             continue
         if output == "tsv":
-            print(f"{name}\t{kind}")
+            print(f"{name}\t{kind or 'unavailable'}")
             continue
-        label = labels.get(kind,kind)
+        label = labels.get(kind, "Unavailable")
         if kind == "proxy":
             try:
                 data = json.loads((captured or capture_bytes(source)).read_text())
@@ -1883,7 +1971,8 @@ def list_profiles(argv):
                     label = proxy_labels.get(data.get("type"),label)
             except (ValueError,OSError,TypeError,RecursionError):
                 pass
-        rows.append({"name":name,"type":label,"status":status,"result":result,"stale_reason":stale_reason})
+        rows.append({"name":name,"type":label,"status":status,"result":result,"stale_reason":stale_reason,
+                     "configuration_unavailable":kind is None})
     if output != "tsv":
         from list_display import render
         render(rows, options, sys.stdout, unavailable=unavailable, output=output)
@@ -2043,7 +2132,7 @@ def help_parser(command=None):
                     "  vpn-route check --ping-server xeovo uk\n"
                     "  vpn-route check xeovo                  # all profiles under xeovo/\n"
                     "  vpn-route check --group --ping-server xeovo"))
-        parser.add_argument("--url", default=DEFAULT_CHECK_URL,
+        parser.add_argument("--url", default=None,
                             help="HTTP(S) URL to GET through VPN (default: https://example.com/)")
         parser.add_argument("--timeout", type=int, default=10,
                             help="Timeout in seconds, 1–60 (default: 10)")
@@ -2100,7 +2189,7 @@ def profile_children(entries, prefix):
             continue
         child = parts[len(prefix)]
         description = "Group" if len(parts) > len(prefix) + 1 else (
-            {"wireguard": "WireGuard", "amneziawg": "AmneziaWG", "proxy": "sing-box", "composite": "Composite VPN"}[kind])
+            {"wireguard": "WireGuard", "amneziawg": "AmneziaWG", "proxy": "sing-box", "composite": "Composite VPN", None: "Configuration unavailable"}[kind])
         if child not in found:
             found[child] = description
         elif found[child] != description:
