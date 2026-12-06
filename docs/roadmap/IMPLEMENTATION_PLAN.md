@@ -17,6 +17,13 @@ Implement only the agreed C04 scope: check dashboard/plain/verbose, optional --n
 - Local changes only: shared cancellation/kind binding, diagnostic compatibility, plain list and freshness/type context, visual refinements, SQLite read semantics and crash fixtures, lifecycle/snapshot/visual/performance evidence, subject docs and existing CI.
 - Review status, exact tested revisions and gaps: [STATUS](STATUS.md). No acceptance or merge implied.
 
+## C04R.2 — CLI Edge Cases & Final Robustness (REMEDIATION CANDIDATE)
+
+- Remediation baseline: `04d5196320f19eceba8d5bf5c29656a3ee5df911`, 303 baseline regression IDs.
+- Scope C04R.2.0–C04R.2.8; C04R2-E01–E20 supplement C04 and C04R.1 criteria.
+- Address explicit URL parsing; per-profile discovery fault isolation and expected composite parse errors; strict ASCII and full group paths; small final persistence status; isolated registry ownership; actual visual evidence and comparison benchmark. No new runtime backend, network behavior, scheduler, workflow or privileged authority.
+- Implementation candidate; repeat independent review and native obligations remain separate. Exact evidence: [STATUS](STATUS.md).
+
 ## Previous work
 
 C03 merged in [PR #2](https://github.com/apathoid/vpn-route/pull/2). Its plan and remediations are historical: [C03](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md), [implementation record](C03_IMPLEMENTATION_RECORD.md), [previous active plan at merge](https://github.com/apathoid/vpn-route/blob/2516cf54e96e4dccbaa4d8e0e700398acd165f81/docs/roadmap/IMPLEMENTATION_PLAN.md). C02 [plan](C02_PROXY_SUBSCRIPTION_MANAGEMENT.md) and prior evidence remain historical, not execution authority.
