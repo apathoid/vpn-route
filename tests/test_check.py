@@ -585,7 +585,7 @@ for value in sys.argv[2:]:
         lines = [line for line in output.splitlines() if line.startswith('[')]
         self.assertEqual(len(lines), len(expected))
         for index, (name, status) in enumerate(zip(expected, ('PASS','FAIL','PASS','FAIL','PASS')), 1):
-            self.assertIn(f'[{index}/5]', lines[index-1])
+            self.assertIn(f'[{index:02d}/05]', lines[index-1])
             self.assertIn(f'{status} {name.removeprefix("xeovo/")}', lines[index-1])
         self.assertIn('5 results saved', output)
 
