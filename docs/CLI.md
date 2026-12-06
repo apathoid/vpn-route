@@ -87,6 +87,19 @@ Discovery is dynamic at arbitrary depth under wireguard/, amneziawg/, proxy/ and
 
 By default check performs a complete HTTP(S) GET via a new temporary isolated tunnel. --shared checks through an existing/new shared attachment. --ping-server instead sends host ICMP to endpoint(s), without VPN. --url, --timeout (1–60 seconds; default 10), --group, --color=auto/always/never and --no-color control checking. Host ICMP cannot be combined with --url or --shared. Exact profile wins over group unless --group. Group checks sequentially continue after failures; aggregate zero only if all pass. Isolated check owns runtime teardown and fails on cleanup failure; shared check observes its attachment without owning teardown. Managed group catalog is captured once; concurrent subscription changes do not replace captured bytes or cancel the check. See [diagnostics](DIAGNOSTICS.md) for precise exit, color and reporting semantics.
 
+## List and saved check results
+
+```bash
+vpn-route list
+vpn-route list --group provider --passed
+vpn-route list --failed --summary
+vpn-route list --ping-server --stale --verbose
+vpn-route list --output tsv
+vpn-route check --no-save --output plain provider
+```
+
+Check supports --output auto/dashboard/plain, --verbose (plain diagnostics) and --no-save (no result database access). Results are last observations, not live health or runtime admission policy. Interactive list defaults to a grouped table; redirected list defaults to the legacy name/type TSV unless summary or verbose is requested. Explicit --output table/plain/tsv, --group, mutually exclusive --passed/--failed/--unchecked/--stale, --summary, --verbose, --ping-server and color controls are supported. TSV is incompatible with summary/verbose. List is offline; exact selection wins unless --group. See [diagnostics](DIAGNOSTICS.md) for state and outcomes.
+
 ## Subscriptions
 
 `subscription add NAME [--url-stdin] [--user-agent UA]`, `subscription list`, `subscription update NAME`, `subscription update --all`, `subscription remove NAME`. Hidden URL prompt or explicit stdin. No network activity for list/completion/remove; managed names are ordinary list/run/check inputs. See [subscriptions](SUBSCRIPTIONS.md).
