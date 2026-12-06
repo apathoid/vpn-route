@@ -111,3 +111,11 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Restore existing bounded WG/AWG verbose/timing diagnostics, retain fixed critical cleanup warnings, and report actual failure codes when no concise reason is known. Cancel host ICMP using the same diagnostic child ownership boundary.
 - Provide actual compact plain list/summary, VPN/ICMP labels, computed STALE explanations, semantic marker/counter colors, distinguishable monochrome/ASCII bars and compact final frames.
 - Validate persisted result semantics; use SQLite native crash recovery without changing schema or journaling. Add rootless lifecycle, snapshot, crash and rendering fixtures and mixed-catalog comparison. Make CI comparison optional without branch-specific logic.
+
+## Unreleased — C04R.2 CLI edge cases
+
+- Track explicit check URLs from parsed options, including abbreviations and explicitly supplied default URLs; reject empty URL and ICMP conflicts before effects.
+- Retain unavailable profile names without guessing a backend. Isolate bounded read/classification and expected composite parse failures; preserve collisions, symlink exclusion, later group checks and STALE semantics. TSV uses `unavailable` only for unavailable catalog entries.
+- Preserve unclassified failures using the same check-state columns (v2 row constraint; v1 readable and atomically upgraded on write). No new backend, history or journal mode.
+- Make long-name ASCII rendering safe; retain complete nested group paths and print a durable final summary if Live cannot fit essential outcomes. Publish isolated registry entries atomically without overwriting foreign entries, and clean up only the owned inode.
+- Add strict encoding/PTY, snapshot, parsing, migration and ownership regressions; extend actual visual evidence without additional CI workflows.
