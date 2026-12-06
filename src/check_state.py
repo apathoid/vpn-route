@@ -15,13 +15,13 @@ _SCHEMA = """CREATE TABLE results (
     profile_name TEXT NOT NULL,
     check_type TEXT NOT NULL CHECK (check_type IN ('vpn', 'icmp')),
     run_id TEXT NOT NULL,
-    kind TEXT,
+    kind TEXT CHECK (kind IN ('wireguard','amneziawg','proxy','composite')),
     outcome TEXT CHECK (outcome IN ('PASS', 'FAIL')),
     completed_at TEXT,
     duration_ms INTEGER,
     exit_code INTEGER,
     reason TEXT CHECK (reason IN ('unknown', 'runtime', 'cleanup', 'timeout')),
-    digest TEXT,
+    digest TEXT CHECK (digest IS NULL OR (length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')),
     timeout_seconds INTEGER,
     mode TEXT CHECK (mode IN ('shared', 'isolated')),
     custom_url INTEGER CHECK (custom_url IN (0, 1)),
@@ -33,9 +33,9 @@ _SCHEMA = """CREATE TABLE results (
          AND custom_url IS NULL)
         OR
         (outcome IS NOT NULL AND kind IS NOT NULL AND completed_at IS NOT NULL
-         AND duration_ms IS NOT NULL AND duration_ms >= 0
-         AND exit_code IS NOT NULL AND (outcome = 'PASS') = (exit_code = 0)
-         AND timeout_seconds IS NOT NULL AND timeout_seconds BETWEEN 1 AND 60
+         AND typeof(duration_ms) = 'integer' AND duration_ms >= 0
+         AND typeof(exit_code) = 'integer' AND (outcome = 'PASS') = (exit_code = 0)
+         AND typeof(timeout_seconds) = 'integer' AND timeout_seconds BETWEEN 1 AND 60
          AND (check_type = 'vpn' AND mode IS NOT NULL AND custom_url IS NOT NULL
               OR check_type = 'icmp' AND mode IS NULL AND custom_url IS NULL))
     )
@@ -98,8 +98,11 @@ class CheckStore:
             Path.home() / ".local" / "state")
         if ".." in self.base.parts or self.base.is_relative_to("/nix/store"):
             raise CheckStateError("Invalid check state location")
-        self.scope = hashlib.sha256(
-            os.fsencode(Path(profile_dir).expanduser().resolve())).hexdigest()
+        try:
+            self.scope = hashlib.sha256(
+                os.fsencode(Path(profile_dir).expanduser().resolve())).hexdigest()
+        except (OSError, RuntimeError):
+            raise CheckStateError("Invalid profile directory identity") from None
 
     @contextlib.contextmanager
     def _directory(self, create=False):
