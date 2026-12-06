@@ -84,6 +84,10 @@ for summary,verbose,label in ((False,False,"list"),(True,False,"summary"),(False
     opts=SimpleNamespace(color="always",summary=summary,verbose=verbose,ping_server=False)
     capture(label,lambda c,s:render(rows,opts,s,now=now,console=c))
 for summary,verbose,label in ((False,False,"list-plain"),(True,False,"summary-plain"),(False,True,"list-plain-verbose")):
-    opts=SimpleNamespace(color="never",summary=summary,verbose=verbose,ping_server=True)
+    opts=SimpleNamespace(color="never",summary=summary,verbose=verbose,ping_server=False)
     capture(label,lambda c,s:render(rows,opts,s,now=now,console=c,output="plain"),color=False)
+icmp_rows=[dict(row,result=dict(row["result"],mode=None,custom_url=None) if row["result"] else None)
+           for row in rows]
+opts=SimpleNamespace(color="never",summary=False,verbose=True,ping_server=True)
+capture("list-icmp-verbose",lambda c,s:render(icmp_rows,opts,s,now=now,console=c,output="plain"),color=False)
 print(f"C04 captures: {out}")
