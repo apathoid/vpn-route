@@ -422,7 +422,7 @@ class CheckDisplay:
             # Base uses eight physical rows; preview header + hidden line
             # and final rule/footer are reserved before selecting actual rows.
             extra=[]
-            if s.final and self.unknown_failure and not self.options.verbose and width>=42 and height>=24:
+            if s.final and self.unknown_failure and not self.options.verbose and width>=42 and height>=23:
                 extra=[Text("Use --verbose for technical diagnostics.")]
             rows=min(10,max(0,height-11-len(footer)-len(extra)))
             return Group(*base,self.previews(s,rows,width),rule(width,self.unicode),*footer,*extra)
