@@ -84,3 +84,9 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Avoid waiting for completed backend jobs while retaining graceful termination and forced-stop fallback. Treat already absent AWG interfaces as cleaned only after successful state observation.
 - Reuse the captured profile catalog for check, preserve shared-manager digest validation, and report opt-in independent runtime stage durations.
 - Fail isolated checks on owned-runtime cleanup failure; preserve ordinary application exit codes and shared manager lifetime.
+
+
+## Unreleased — C02R.9 diagnostic robustness
+
+- Use one bounded nonblocking regular-file diagnostic reader for safe reasons, teardown timings and WG/AWG startup log tails; skip FIFOs, symlinks and other unsupported objects without changing runtime outcome.
+- Report connectivity failure without assuming curl started; document that removing a subscription does not cancel an in-progress isolated group check using its captured managed catalog.

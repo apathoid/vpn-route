@@ -1,4 +1,8 @@
-# STATUS — C02R.8 runtime teardown / historical evidence
+# STATUS — C02R.9 diagnostic robustness / historical evidence
+
+## C02R.9 — Diagnostic Robustness & Final Runtime Acceptance (2026-12-06)
+
+Baseline `cf8d6e11616eae32e914281f6c38cd2905f439ff`; branch `feature/proxy-subscriptions`; scope R56–R59. R56: one descriptor-based bounded regular-file reader for fixed reasons, teardown timings and existing WG/AWG startup log tails; FIFO/symlink/nonregular files skipped, offsets and allowlists retained. R57: neutral connectivity failure message, unchanged application/runtime exit semantics. R58: document captured group catalog and non-cancellation after subscription removal. R59: real nonregular filesystem fixtures, subprocess timeout protecting the FIFO regression (including actual check teardown with a synthetic guardian), descriptor error paths, offset/tail/filter coverage and launcher-status diagnostics. Final CI evidence pending; previous 263/263 checkpoint is historical, not verification of the later teardown instrumentation. Native AWG timing, specific native cleanup cause and privileged network/security acceptance remain UNVERIFIED.
 
 ## C02R.8 — Runtime Teardown Performance & Check Diagnostics (2026-12-06)
 

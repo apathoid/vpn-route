@@ -452,6 +452,28 @@ SAFE_STARTUP_REASONS = (
 )
 
 
+def read_diagnostic_tail(path, *, offset=0):
+    """Best-effort bounded read of a regular diagnostic file, without FIFO waits."""
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return b""
+        end = os.lseek(fd, 0, os.SEEK_END)
+        if offset >= end:
+            return b""
+        os.lseek(fd, max(offset, end - 16384), os.SEEK_SET)
+        return os.read(fd, 16384)
+    except OSError:
+        return b""
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def safe_startup_reason(paths, *, offset=0):
     allowed = {"vpn-route: " + reason: reason for reason in SAFE_STARTUP_REASONS}
     allowed.update({reason: reason for reason in SAFE_STARTUP_REASONS})
@@ -459,13 +481,7 @@ def safe_startup_reason(paths, *, offset=0):
     allowed.update({"vpn-route: Namespace guardian did not become ready: " + reason: reason
                     for reason in SAFE_STARTUP_REASONS})
     for path in paths:
-        try:
-            with path.open("rb") as stream:
-                end = stream.seek(0, os.SEEK_END)
-                stream.seek(max(offset, end - 16384))
-                data = stream.read(16384).decode("utf-8", errors="replace")
-        except OSError:
-            continue
+        data = read_diagnostic_tail(path, offset=offset).decode("utf-8", errors="replace")
         reasons = [allowed[line] for line in reversed(data.splitlines()) if line in allowed]
         # Do not let a generic final cleanup error hide the explicit failure
         # of both egress protection operations in this same startup/log slice.
@@ -799,16 +815,8 @@ def emit_teardown_timings(path):
         return
     # The existing private helper log may contain native output. Never
     # replay it: accept only the fixed stage names and numeric durations.
-    # A caller-replaced FIFO or symlink must not hold up diagnostics.
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return
-            end = stream.seek(0, os.SEEK_END)
-            stream.seek(max(0, end - 16384))
-            data = stream.read(16384)
-        for line in data.splitlines():
+        for line in read_diagnostic_tail(path).splitlines():
             if re.fullmatch(rb"vpn-route: timing teardown/(?:forwarding|backend|interface) [0-9]{1,12}\.[0-9]{2}s", line):
                 print(line.decode("ascii"), file=sys.stderr)
     except OSError:
@@ -926,8 +934,9 @@ def tunnel_session(name, kind, src, owner_pid):
                     fail("Namespace guardian did not become ready" + (": " + reason if reason else ""))
                 diagnostics = []
                 for path in (work / "privileged.log", vopono_log):
-                    if path.is_file():
-                        diagnostics.append(f"{path.name}:\n" + path.read_text(errors="replace")[-6000:])
+                    data = read_diagnostic_tail(path)
+                    if data:
+                        diagnostics.append(f"{path.name}:\n" + data.decode("utf-8", errors="replace")[-6000:])
                 fail("Namespace guardian did not become ready. " + "\n".join(diagnostics))
             print(f"vpn-route: tunnel ready ({kind} {endpoint_label})", file=sys.stderr)
             timing_end("namespace/firewall/startup", started_at)
@@ -1547,7 +1556,7 @@ def check_profile(name, entries, options, url):
     diagnostic = {}
     result = run([mode, name, "--", *curl], entries=entries, diagnostic=diagnostic)
     if result:
-        print("vpn-route: HTTP check failed; see curl diagnostics above", file=sys.stderr)
+        print("vpn-route: connectivity check failed; see diagnostics above", file=sys.stderr)
     if diagnostic.get("cleanup_failed"):
         print("vpn-route: Tunnel cleanup failed", file=sys.stderr)
         return result or 1
