@@ -18,8 +18,12 @@ SYMBOLS = {"PASS": ("✓", "+"), "FAIL": ("×", "x"), "CHECKING": ("◌", ">"),
            "WAITING": ("·", "."), "UNCHECKED": ("○", "o"), "STALE": ("~", "~")}
 
 
+def is_tty(stream):
+    return bool(getattr(stream, "isatty", lambda: False)())
+
+
 def terminal(stream):
-    return bool(getattr(stream, "isatty", lambda: False)()) and os.environ.get("TERM") != "dumb"
+    return is_tty(stream) and os.environ.get("TERM") != "dumb"
 
 
 def unicode_ok(stream):
@@ -34,6 +38,18 @@ def console_for(stream, color, **kwargs):
     enabled = color == "always" or (color == "auto" and terminal(stream)
                                      and not os.environ.get("NO_COLOR")
                                      and os.environ.get("CLICOLOR") != "0")
+    # Rich may assume 80x25 for TERM=dumb when colors are explicitly forced.
+    # There is no Live in that mode; use the actual TTY dimensions if available.
+    if is_tty(stream) and os.environ.get("TERM") == "dumb":
+        try:
+            size = os.get_terminal_size(stream.fileno())
+        except (AttributeError, ValueError, OSError):
+            pass
+        else:
+            if size.columns:
+                kwargs.setdefault("width", size.columns)
+            if size.lines:
+                kwargs.setdefault("height", size.lines)
     return Console(file=stream, force_terminal=terminal(stream) or enabled, no_color=not enabled,
                    color_system=("standard" if os.environ.get("TERM")=="dumb" else "auto") if enabled else None, markup=False,
                    highlight=False, **kwargs)
@@ -57,8 +73,8 @@ def display_geometry(console):
     return outer, padding, max(1,outer-2*padding), max(1,height-1)
 
 
-def container(console, renderable, *, top=0):
-    outer, padding, _, _ = display_geometry(console)
+def container(console, renderable, *, top=0, geometry=None):
+    outer, padding, _, _ = display_geometry(console) if geometry is None else geometry
     return Constrain(Padding(renderable,(top,padding,0,padding)), width=outer)
 
 
@@ -90,6 +106,34 @@ def profile_marker(status, name, unicode):
     label.append(mark(status, unicode), COLORS[status])
     label.append(" " + name)
     return label
+
+
+def preview_name(name, width, unicode):
+    """Abbreviate ASCII logical profile names, favoring their final component.
+
+    Only bounded dashboard previews call this helper; actual names and
+    machine-readable output retain their full identity.
+    """
+    if len(name) <= width:
+        return name
+    if width <= 0:
+        return ""
+    marker = "…" if unicode else "..."
+    if width <= len(marker):
+        return name[-width:]
+    available = width-len(marker)
+    _, sep, tail = name.rpartition("/")
+    if sep and len(tail)+1 < available:
+        suffix = "/"+tail
+        budget = available-len(suffix)
+        first = name.partition("/")[0]+"/"
+        prefix = first if len(first)<=budget else name[:budget]
+        return prefix+marker+suffix
+    if sep and len(tail)<=available:
+        return marker+tail
+    # If even the final component is too long, favor its distinguishing end.
+    tail_width=max(1,available*2//3)
+    return name[:available-tail_width]+marker+name[-tail_width:]
 
 
 def duration(seconds):
@@ -184,7 +228,7 @@ class CheckDisplay:
         self.dashboard = (options.output != "plain" and terminal(stream)
                           and not options.verbose and os.environ.get("VPN_ROUTE_DEBUG_TIMING") != "1")
         self.live = None
-        self.interactive = terminal(stream)
+        self.interactive = is_tty(stream)
 
     def emit(self, renderable):
         human_print(self.console,renderable,interactive=self.interactive)
@@ -193,6 +237,8 @@ class CheckDisplay:
         return name[len(self.name)+1:] if self.group and name.startswith(self.name+"/") else name
 
     def __enter__(self):
+        if self.interactive and not self.dashboard:
+            self.console.print()
         if self.options.output == "dashboard" and not self.dashboard:
             self.warn("Dashboard unavailable; using plain output (terminal or verbose/timing mode).")
         if self.dashboard:
@@ -206,8 +252,6 @@ class CheckDisplay:
                 self.live.stop()
                 raise
         else:
-            if self.interactive:
-                self.console.print()
             suffix = self.dot + self.type_label if self.type_label else ""
             self.emit(Text(f"Checking {self.name}{self.dot}{self.total} "
                            + ("profile" if self.total == 1 else "profiles") + suffix))
@@ -227,8 +271,8 @@ class CheckDisplay:
                 self.print_summary(explicit_title=True)
 
     def warn(self, message):
-        # Warnings preserve native diagnostic context; do not constrain it.
-        self.console.print(Text("vpn-route: " + safe_message(message, self.stream)), soft_wrap=True)
+        # Our warning text, not native child output, shares the human geometry.
+        self.emit(Text("vpn-route: " + safe_message(message, self.stream), overflow="fold"))
 
     def begin(self, name):
         from dataclasses import replace
@@ -356,13 +400,16 @@ class CheckDisplay:
         table=Table.grid(expand=True,padding=(0,1))
         for _ in fields:
             table.add_column(ratio=1,overflow=self.overflow,no_wrap=True)
-        column_width=max(1,(width-2*len(fields))//len(fields))
+        # Rich grid collapses adjacent padding; reserve one cell per column
+        # for the existing separator and two for the status marker.
+        column_width=max(1,width//len(fields)-1)
         table.add_row(*(styled(f"{label} ({count})" if len(f"{label} ({count})")<=column_width else label,status)
                         for label,status,count,_ in fields))
         columns=[]
         for label,status,count,items in fields:
             items=items[:rows] if status in ("WAITING","UNCHECKED") else items[-rows:] if rows else ()
-            column=[profile_marker(status,n,self.unicode) for n in items]
+            column=[profile_marker(status,preview_name(n,column_width-2,self.unicode),self.unicode)
+                    for n in items]
             if not count:
                 column=[Text("—" if self.unicode else "-")]
             if count > len(items):
@@ -391,8 +438,9 @@ class CheckDisplay:
 
     def render(self):
         s=self.snapshot
-        _,_,width,height=display_geometry(self.console)
-        return container(self.console,self.frame(s,width,height),top=1)
+        geometry=display_geometry(self.console)
+        _,_,width,height=geometry
+        return container(self.console,self.frame(s,width,height),top=1,geometry=geometry)
 
     def frame(self,s,width,height):
         elapsed=duration(self.elapsed(s))
