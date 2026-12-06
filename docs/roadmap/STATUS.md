@@ -83,6 +83,38 @@ Intermediate candidate `c1816fca5c02574fcbc3c65b600f0de4552192e9`: [Static](http
 
 R3 changes restricted to CLI options/completion, Rich presentation and evidence. Geometry uses Rich Padding/Constrain with current terminal dimensions; bounded recent outcomes from existing Snapshot/deques, frozen elapsed, no store read. No changes to SQLite schema or state access, snapshot/cancellation/lifecycle, backend/privileged code, machine output or CI workflows. Actual PTY and rootless fixtures are not packet-level or real-provider evidence. No local Nix environment; use existing Distribution CI. Exact candidate comparison and independent visual approval required.
 
+### C04R.3 verified implementation checkpoint
+
+Exact verified implementation revision `6c6c3d55103971393d16b5ff21d2b2e0c93fd6b6`: [Static checks](https://github.com/apathoid/vpn-route/actions/runs/47668289258), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47668289223), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47668289265) all SUCCESS. Regression 340/340 in 42.249 s; exact ID comparison with baseline confirms 325 retained, 15 new, none removed. First Distribution attempt ([job](https://github.com/apathoid/vpn-route/actions/runs/47668289265/job/146141249913)) failed on the unchanged stopped-child fixture's 12 s timeout. Retry on the same SHA ([job](https://github.com/apathoid/vpn-route/actions/runs/47668289265/job/146142285374)) succeeded: 340/340 Nix tests in 97.225 s, all locked flake checks, package build, installed CLI help and lock integrity. No runtime or test changes between attempts; exact cause of the first timeout not established.
+
+[Exact implementation UI and benchmark artifact](https://github.com/apathoid/vpn-route/actions/runs/47668289223/artifacts/15994798939), 108 files, SHA-256 `371778e33f421babca451fac7aa3110aedfc7bd5f86609d23638ab9fd88fcf03`. All 18 named R3 visual scenarios present (SVG/TXT pairs), plus retained captures and two JSON benchmark records. Inspected running, completed, interrupted, ASCII, compact, no-save, save errors, supersession, ICMP and wide/list captures. Completed at 30x8 retains one result in each outcome category and exact +355/+63 hidden counts; standard 120x30 has all ten in each, +346/+54; 320-column wide completed and 240-column list do not exceed 160 cells. Actual PTY fixtures passed four resize paths with varying heights, strict ASCII/monochrome, normal completion and cancellation; cursor restoration and absence of second plain final verified. These are rootless fixtures with synthetic outcomes, not packet-level VPN evidence. Independent visual review remains separate.
+
+Same-run benchmark against `836a1c8dc58eca18a56eed889bbd9186c250b1d4` (ms, three medians for catalog operations, 30 draws for frames):
+
+| Operation | Baseline | R3 |
+|---|---:|---:|
+| TSV manual 1200 | 62.320 | 65.347 |
+| TSV managed 1200 | 45.590 | 46.183 |
+| TSV mixed 1200 | 58.323 | 55.151 |
+| Interactive table manual 1200 | 317.147 | 290.365 |
+| Interactive table managed 1200 | 276.026 | 278.216 |
+| Interactive table mixed 1200 | 298.875 | 306.586 |
+| Interactive summary manual 1200 | 103.384 | 68.266 |
+| Interactive summary managed 1200 | 60.267 | 72.947 |
+| Interactive summary mixed 1200 | 92.962 | 81.184 |
+| Running 420 at 120x30 | 2.898 | 2.895 |
+| Running 1200 at 120x30 | 2.894 | 2.878 |
+| Running 420 at 240x50 | 2.979 | 2.926 |
+| Running 1200 at 240x50 | 2.866 | 2.927 |
+| Running 420 at 320x60 | 2.993 | 2.940 |
+| Running 1200 at 320x60 | 2.961 | 2.911 |
+| Completed 420 at 120x30 | 0.557 | 2.187 |
+| Completed 1200 at 120x30 | 0.558 | 2.189 |
+
+Running frame cost remains effectively constant. Completed now renders full previews, adding about 1.63 ms, independent of total profile count. Single-run outliers: redirected composite-120 summary 12.522→23.626 ms; filtered 11.864→20.047 ms. No separate profiling/repetition establishes their cause; corresponding interactive summary 13.394→12.169 ms. Full benchmark includes every workload; synthetic rootless timing, not native VPN latency.
+
+C04R3-E01–E24: scoped implementation and regression evidence at the exact checkpoint above; E25: actual captures and comparison; E26: exact checkpoint CI and all baseline IDs verified, documentation updated. This documentation-only follow-up records the prior verified SHA and does not transfer PASS to its own SHA. No independent acceptance claimed. Native privileged and real-provider obligations unchanged.
+
 ## Next action
 
-Verify exact R3 candidate workflows, compare against R3 implementation baseline using the existing optional benchmark, inspect actual final artifacts and submit repeat independent review. Preserve prior criteria and native obligations; do not merge or claim acceptance.
+Submit repeat independent review of C04 through R3, including visual approval. Verify any documentation-only follow-up CI separately. Preserve prior acceptance criteria and native obligations; do not merge or claim acceptance.
