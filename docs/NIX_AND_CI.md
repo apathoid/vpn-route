@@ -1,43 +1,51 @@
-# Nix, установка и CI
+# Nix, installation and CI
 
-## Flake
+## Flake outputs
 
-- `packages.x86_64-linux.{default,vpn-route}` — CLI, immutable helpers и shell completion.
-- `apps.x86_64-linux.{default,vpn-route}` — entrypoint CLI.
-- `devShells.x86_64-linux.default` — Python, Bash, coreutils, ShellCheck, Git.
-- `checks.x86_64-linux` — regression suite, package build, installed smoke, module evaluation.
-- `nixosModules.{default,vpn-route}` — alias одного NixOS-модуля, использует `pkgs` системы (возможен `inputs.nixpkgs.follows = "nixpkgs"`).
+- packages.x86_64-linux.{default,vpn-route}: CLI, immutable helpers and shell completion.
+- apps.x86_64-linux.{default,vpn-route}: CLI entrypoint.
+- devShells.x86_64-linux.default: Python, Bash, coreutils, ShellCheck, Git, curl and OpenSSL.
+- checks.x86_64-linux: package, regression, module, proxySchema, smoke.
+- nixosModules.{default,vpn-route}: aliases of one NixOS module using system pkgs (inputs.nixpkgs.follows = "nixpkgs" is possible).
 
-Lock pin заимствован из reference Role Orchestrator; не обновлять произвольно ради успешной сборки. Совместимость конкретных версий vopono, sing-box, amneziawg-tools и amneziawg-go должна быть подтверждена отдельно. Целевая архитектура initial flake — x86_64-linux. Сам модуль не ограничивает список архитектур, но остальные не проверены.
+The lock pin was taken from the Role Orchestrator reference and must not be changed arbitrarily to pass builds. Native compatibility of particular vopono, sing-box, amneziawg-tools and amneziawg-go versions requires separate verification. The flake targets x86_64-linux; the module does not impose an architecture list, but other architectures are unverified.
 
-## NixOS
+## NixOS requirements
 
-Включить модуль как в [README](../README.md). Параметры `services.vpn-route.enable` (default false), `users` (по умолчанию никому не выдаются полномочия; при enable нужен явный список non-root user names), `profileDir` (default `/mnt/vpn/profiles`, абсолютный строковый путь вне store). Если профильный каталог является symlink на store, проверка строкового префикса не обнаружит это; хранение данных вне store — ответственность администратора. Убедитесь, что реально установленный package и sudo rule относятся к одному store path. Используйте один `vopono-daemon`, удалите конфликтующие объявления. При переходе со старого локального модуля UID 1000 больше не предполагается. Не используйте параллельно два независимых модуля; завершите активные сессии перед обновлением/restart.
+Enable as described in [getting started](GETTING_STARTED.md). services.vpn-route.enable defaults false; users defaults to no authority and requires an explicit nonempty non-root username list when enabled; profileDir defaults /mnt/vpn/profiles, absolute path outside store. A string-prefix check cannot detect a symlink target inside the store: administrator must keep data external. Installed package and sudo rule must match the same store path. Use exactly one vopono-daemon; remove conflicting declarations. Migration from old local module no longer assumes UID 1000. Close active sessions before switch/restart; do not use independent modules concurrently.
 
-Нужен работающий daemon, NixOS sudo wrapper `/run/wrappers/bin/sudo`, Linux network namespaces, TUN, kernel WireGuard (для обычного WG), user namespace/bubblewrap для NSS isolation, nftables. Проверьте `sudo nft list chain inet filter forward`: в исходной конфигурации существовала chain с `policy drop`. Модуль намеренно не навязывает nftables/firewall/NAT policy. Если chain отсутствует или другой firewall переопределяет политику, не включайте туннель до согласованной настройки. Не создавайте blind allow-all rule.
+Requires daemon, NixOS sudo wrapper /run/wrappers/bin/sudo, Linux network namespaces, TUN, kernel WireGuard for WG, user namespaces/bubblewrap for NSS isolation and nftables. Inspect `sudo nft list chain inet filter forward` (original chain policy drop). Module deliberately does not impose global nftables/firewall/NAT policy. If chain absent or overridden by another firewall, do not enable tunnels before agreed compatible configuration; never blindly allow all.
 
-Установка пакета отдельно — для build/help/completion; без эквивалентной настройки daemon и sudo запуск туннеля не готов. Default profileDir пакета совпадает с историческим; модуль может собрать другой derivation. `VPN_ROUTE_PROFILE_DIR` подставляется wrapper-ом, а не пользовательским CLI-флагом. Не меняйте `VPN_ROUTE_*_BIN` как public extension API.
+Package-only installation supports build/help/completion, not ready tunnel execution without equivalent daemon/sudo/firewall setup. Default package profileDir matches historical default; module may build a different derivation. VPN_ROUTE_PROFILE_DIR comes from wrapper rather than a CLI option; VPN_ROUTE_*_BIN is not a public extension API.
 
-## Локальные проверки
+Subscription modules are immutable Nix linkFarm entries; runtime uses Python stdlib, existing curl, sing-box and packaged CA bundle. No runtime downloads, new NixOS options, sudo authority or service units for subscription sync.
+
+## Native sing-box selection and evidence
+
+nix/sing-box.nix is the single backend selection used for both wrapper and proxySchema. Locked 1.14.4 receives exact upstream REALITY backport [39501357a](https://github.com/SagerNet/sing-box/commit/39501357a); >=1.14.5 uses native nixpkgs package, older versions rejected. This is intentionally a common package requirement even for WG/AWG-only use; no arbitrary historic nixpkgs compatibility guarantee. On 1.14.4 exact forced-direction reverse dry-run after downstream patches detects already applied fix; otherwise patch without fuzz then mandatory reverse check. Incompatible partial source is rejected. Lock unchanged.
+
+With nixpkgs.follows actual version changes: alternative evaluation pin 60b0e9b47256a75be59276a980d97f222abafe73 selected 1.14.7 and evaluated module derivation (CI 47386715870); not an alternative build/handshake result. Offline native fixture covers manual options, batch schema (including invalid non-final outbound), inline TLS cert/pin/client cert/key using ephemeral synthetic OpenSSL key material, negative path fixtures, native Box.Start event without TUN/remote endpoint and 454-entry workload. None of these verifies remote handshake.
+
+## Local and CI checks
 
 ```bash
 nix develop
+bash scripts/check-static.sh
+bash scripts/check-regression.sh
 bash scripts/check.sh
 nix flake check --no-update-lock-file --print-build-logs
 nix build --no-update-lock-file .#vpn-route
-nix run --no-update-lock-file . -- --help
+nix run --no-update-lock-file .#vpn-route -- --help
 ```
 
-Без Nix: Python 3, Bash, Linux/PTY и стандартные coreutils. `bash scripts/check.sh` выполняет полный unittest discovery, AST parse, JSON sample validation и Bash syntax. Пакет `writeShellApplication` применяет shellcheck при сборке, с существующим узким исключением SC2016 в root helper. Не отключать предупреждения без конкретного основания. Flake check не поднимает настоящие VPN, не меняет host firewall и не требует реальных секретов. GitHub Actions выполняет rootless regression и Nix checks; отсутствие нативной проверки = UNVERIFIED, а не PASS. Проверка установленного CLI отделена от unit-тестов. При обновлении lock проверять все checks и отсутствие неожиданного изменения lock после сборки.
+Without Nix: Linux/PTY, Python 3, Bash, Git, standard coreutils, curl and OpenSSL. See [scripts](../scripts/README.md) for precise scopes, source-only Nix check and validator limits. Local aggregate requires both static and full unittest discovery. Package writeShellApplication enforces ShellCheck, with existing narrow SC2016 exception for root helper; do not suppress additional warnings without reason.
 
-Native acceptance отдельно в [матрице](../tests/ACCEPTANCE_MATRIX.md) и [DIAGNOSTICS](DIAGNOSTICS.md).
+| Workflow | Job | Scope |
+|---|---|---|
+| [Static checks](https://github.com/apathoid/vpn-route/actions/workflows/static.yml) | static | Python 3.12 ordinary Linux; AST/Bash/JSON and documentation checks |
+| [Regression](https://github.com/apathoid/vpn-route/actions/workflows/regression.yml) | regression | Python 3.12 ordinary Linux; full rootless unittest |
+| [Distribution](https://github.com/apathoid/vpn-route/actions/workflows/distribution.yml) | nix-distribution | locked Nix flake check, public package build, app help and lock integrity |
 
-## C02
+Independent push, pull_request and manual dispatch; no path filters, secrets or privileged VPN tests. Distribution retains all five checks: package build, full Nix regression with source-only static checks, module evaluation (immutable helper/authorization/scoped !use_pty/daemon), actual packaged native proxySchema, installed smoke (help/list/update --all/completion, no XDG state, Bash/Zsh artifacts). Lock comparison executes even after earlier failures if checkout succeeded. Actual Nix check does not start real VPNs or change host firewall. Installed CLI success is distinct from unit tests, actual system switch and native tunnel acceptance. See [STATUS](roadmap/STATUS.md) for exact evidence and [native acceptance](roadmap/NATIVE_ACCEPTANCE.md).
 
-Новые модули подписок размещены в immutable Nix linkFarm; runtime использует Python stdlib, existing curl и sing-box, пакетный CA bundle. Новых runtime downloads, NixOS options, sudo permissions и service units нет. `checks.x86_64-linux.proxySchema` выполняет offline synthetic sing-box schema check с locked binary. Installed smoke включает subscription help/list/update --all/completion без записи XDG state. Это не native VPN handshake. `nixpkgs.follows` может изменить фактический backend и требует отдельной проверки. См. [STATUS](roadmap/STATUS.md).
-
-## C02R
-
-`nix/sing-box.nix` — единый выбор native backend для обоих wrapper и proxySchema: locked 1.14.4 получает точный upstream backport [39501357a](https://github.com/SagerNet/sing-box/commit/39501357a), >=1.14.5 использует native nixpkgs package; более ранние неподтверждённые версии отклоняются: это сознательный общий package requirement (включая WG/AWG-only usage), поскольку поставляется один runtime с общим нативным schema contract. Не гарантируется произвольная историческая совместимость nixpkgs. Для 1.14.4 exact reverse dry-run с принудительным направлением после downstream patches определяет уже применённый fix; иначе применяется upstream patch без fuzz, затем обратная проверка обязательна. Частично несовместимый source отклоняется. Lock не меняется. При `nixpkgs.follows` проверяется фактическая версия: alternative evaluation pin `60b0e9b47256a75be59276a980d97f222abafe73` выбрал 1.14.7 и вычислил module derivation (CI 47386715870); это не build/handshake альтернативной системы. Offline native check проверяет также manual options и пакетную schema validation (включая invalid non-final outbound). Benchmark запускается отдельно: после `nix build .#vpn-route` выполните `VPN_ROUTE_SINGBOX_BIN="$(nix eval --raw .#packages.x86_64-linux.vpn-route.singBox.outPath)/bin/sing-box" python3 scripts/benchmark-subscriptions.py`. Он не использует сеть/реальные URL или credentials, измеряет conversion/identity/validation/publication/discovery/completion. Результаты — в STATUS, не performance gate.
-
-C02R.2 добавляет offline native fixtures для inline TLS cert/pin/client cert/key с ephemeral synthetic OpenSSL key material, отрицательные path fixtures и проверку native startup event на rootless direct config без TUN/remote endpoint. Benchmark использует разные UUID и более длинные labels; остаётся opt-in.
+Optional [subscription benchmark](../scripts/README.md#optional-subscription-benchmark) is not a CI gate. It uses synthetic URI labels/UUIDs, actual packaged sing-box schema, temporary state and no network/credentials; measures conversion/identity/validation/publication/discovery/completion and memory. No threshold or promise from historical performance data.
