@@ -935,6 +935,8 @@ def tunnel_session(name, kind, src, owner_pid, *, diagnostic=None):
                 previous = signal.signal(signal.SIGTERM, defer_term)
             try:
                 with (cancel.defer() if cancel else contextlib.nullcontext()), vopono_log.open("wb") as log:
+                    if cancel:
+                        cancel.check()
                     guardian = subprocess.Popen(vopono, stdin=subprocess.PIPE,
                                                 stdout=log, stderr=subprocess.STDOUT,
                                                 start_new_session=True)
@@ -1609,15 +1611,19 @@ def check_profile(name, entries, options, url, *, diagnostic=None):
                 cancel.check()
             label, ip, port = (point if len(point) == 3 else (name, *point))
             try:
-                result = subprocess.run(
-                    ["ping", "-4", "-n", "-c", "1", "-W", str(options.timeout), ip],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    timeout=options.timeout + 2, check=False)
-                success = result.returncode == 0
+                argv = ["ping", "-4", "-n", "-c", "1", "-W", str(options.timeout), ip]
+                if cancel:
+                    code = cancel.foreground(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                             timeout=options.timeout + 2)
+                else:
+                    code = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          timeout=options.timeout + 2, check=False).returncode
+                success = code == 0
             except subprocess.TimeoutExpired:
                 diagnostic["reason"] = "timeout"
                 success = False
             except OSError:
+                check_warning("Unable to start host ICMP probe", diagnostic)
                 success = False
             if not quiet:
                 verdict = check_styled("ICMP reply" if success else "ICMP no reply",
