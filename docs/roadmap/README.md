@@ -5,4 +5,5 @@
 - [Native acceptance](NATIVE_ACCEPTANCE.md): procedures and remaining product obligations; the sole criteria are in the [product matrix](../../tests/ACCEPTANCE_MATRIX.md).
 - [History](HISTORY.md): indexed historical decisions, checkpoints and evidence.
 - [C03 implementation record](C03_IMPLEMENTATION_RECORD.md): engineering verification and handoff, not a new product specification.
-- [C04 detailed plan and visual references](C04_CHECK_DASHBOARD_AND_PERSISTENT_RESULTS.md): authorized current implementation scope.
+- [C05 detailed plan](C05_PARALLEL_VPN_CHECKS.md): authorized current implementation scope.
+- [C04 detailed plan and visual references](C04_CHECK_DASHBOARD_AND_PERSISTENT_RESULTS.md): historical implementation and retained visual baseline.
