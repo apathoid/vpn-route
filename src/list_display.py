@@ -7,7 +7,7 @@ from rich.box import Box
 from rich.text import Text
 
 from check_display import (COLORS, console_for, mark, pair, rule, segments,
-                           styled, unicode_ok)
+                           styled, unicode_ok, check_type_label)
 
 STATUSES = ("PASS","FAIL","UNCHECKED","STALE")
 TITLES = {"PASS":"Passed","FAIL":"Failed","UNCHECKED":"Unchecked","STALE":"Stale"}
@@ -59,7 +59,60 @@ def context(result):
     return " · ".join(fields)
 
 
-def render(rows, options, stream, *, unavailable=False, now=None, console=None):
+def detail(row, dot):
+    result = row["result"]
+    fields = []
+    if row["status"] == "STALE":
+        fields.append("Previous: " + result["outcome"])
+        if row.get("stale_reason"):
+            fields.append(row["stale_reason"])
+    fields.append(context(result).replace(" · ", dot))
+    return dot.join(fields)
+
+
+def plain(rows, groups, options, console, unicode, now, unavailable):
+    dot = " · " if unicode else " | "
+    dash = "—" if unicode else "-"
+    def emit(value):
+        console.print(value if isinstance(value, Text) else Text(value), soft_wrap=True)
+    label = check_type_label(options)
+    emit("VPN profiles" + dot + ("Summary" + dot + label if options.summary else "Last check: " + label))
+    emit(f"{len(rows)} profiles{dot}{len(groups)} groups")
+    if unavailable:
+        emit("Last check results unavailable")
+    else:
+        total = counts(rows)
+        emit(dot.join(f"{total[s]} {TITLES[s].lower()}" for s in STATUSES))
+    for key, items in groups:
+        c = counts(items)
+        if options.summary:
+            line = Text(group_name(key) + dot + f"{len(items)} total" + dot)
+            line.append(dot.join(f"{c[s]} {TITLES[s].lower()}" for s in STATUSES) + dot)
+            line.append_text(segments([c[s] for s in STATUSES], STATUSES, 20, unicode,
+                                     monochrome=console.no_color or console.color_system is None))
+            line.append(f" {100*c['PASS']/len(items):.1f}%")
+            emit(line)
+            continue
+        emit("")
+        emit(group_name(key) + dot + f"{len(items)} profiles")
+        name_width = max(len(row["name"].rpartition("/")[2]) for row in items)
+        type_width = max(len(row["type"]) for row in items)
+        for row in items:
+            status, result = row["status"], row["result"]
+            text = (mark(status,unicode) + " " + (dash if status == "UNCHECKED" else status)
+                    if status in STATUSES else "Unavailable")
+            checked = relative_time(result["completed_at"], now) if result else dash
+            if not unicode:
+                checked = checked.replace("—", "-")
+            line = Text(f"  {row['name'].rpartition('/')[2]:<{name_width}}  {row['type']:<{type_width}}  ")
+            line.append(f"{text:<11}", COLORS[status])
+            line.append("  " + checked)
+            emit(line)
+            if options.verbose and result:
+                emit("    " + detail(row, dot))
+
+
+def render(rows, options, stream, *, unavailable=False, now=None, console=None, output="table"):
     console = console or console_for(stream, options.color)
     unicode = unicode_ok(stream)
     dot = " · " if unicode else " | "
@@ -69,9 +122,12 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None):
         console.print(Text("No profiles match the selected filters."))
         return
     groups = group_rows(rows)
+    if output == "plain":
+        return plain(rows, groups, options, console, unicode, now, unavailable)
     width = console.width
     if options.summary:
         console.print(Text("VPN profiles"+dot+"Summary"))
+        console.print(Text(check_type_label(options)))
         table = Table(box=Box("    \n    \n    \n    \n────\n    \n    \n    ") if unicode else Box("    \n    \n    \n    \n----\n    \n    \n    "), show_edge=False, expand=True, padding=(0,1))
         table.add_column("Group", ratio=2)
         for label in ("Total","Pass","Fail","Unknown","Stale"):
@@ -91,7 +147,7 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None):
         bar_width=max(1,int(width*.55)-8)
         for key,items in groups:
             c=counts(items)
-            bars.add_row(Text(group_name(key)),segments([c[s] for s in STATUSES],STATUSES,bar_width,unicode),
+            bars.add_row(Text(group_name(key)),segments([c[s] for s in STATUSES],STATUSES,bar_width,unicode,monochrome=console.no_color or console.color_system is None),
                          Text(f"{100*c['PASS']/len(items):.1f}%"))
         console.print(bars)
         return
@@ -130,9 +186,7 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None):
                 checked=checked.replace("—","-")
             last=styled(text,status)
             if options.verbose and result:
-                if status=="STALE":
-                    last.append(f" (previous {result['outcome']})")
-                last.append("\n"+context(result).replace(" · ",dot),style="default")
+                last.append("\n"+detail(row, dot),style="default")
             table.add_row(Text(row["name"].rpartition("/")[2]),Text(row["type"]),last,Text(checked))
         console.print(table)
         console.print()
