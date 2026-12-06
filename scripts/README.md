@@ -7,7 +7,7 @@ the development tools. CI uses Python 3.12 for the ordinary Linux checks.
 
 | Command | Scope |
 |---|---|
-| `bash scripts/check-static.sh` | Python AST, Bash syntax, JSON examples/fixtures, current tracked Markdown links and acceptance references, validator fixtures |
+| `bash scripts/check-static.sh` | Python AST, Bash syntax, JSON examples/fixtures, current tracked Markdown links and acceptance references, validator and empty-discovery fixtures |
 | `bash scripts/check-regression.sh` | All product unittest discovery, verbose test IDs and failures; empty discovery fails |
 | `bash scripts/check.sh` | Both local categories, fail-fast, no privileges or real VPN credentials |
 | `bash scripts/check-static.sh --source-only` | Syntax and JSON only; for the Nix regression derivation without the Git checkout or docs |

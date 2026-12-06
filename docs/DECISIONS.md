@@ -43,7 +43,7 @@ See [C02](roadmap/C02_PROXY_SUBSCRIPTION_MANAGEMENT.md), [SUBSCRIPTIONS](SUBSCRI
 | D20 | Exact upstream REALITY backport on locked sing-box 1.14.4; native >=1.14.5 | Known fix 39501357a is in v1.14.5 and subsequent verified tags; keep nixpkgs lock without fork or TLS compensation. Alternative 1.14.7 evaluation confirmed, handshake not confirmed. |
 | D21 | Reserve all prior slugs during update; atomically validate document before discovery merge | No historical registry; unknown schemes/invalid states do not become silent deletion; genuine manual conflict remains error. |
 | D22 | Safe native options under common contract; TUN readiness before optional probe; fixed safe diagnostic reasons | No arbitrary passthrough or raw logs; root-only snapshot retains known SIGKILL lifetime. |
-| D23 | Native schema validation bounded batches (64 / 512 KiB) после individual structural checks | Per-profile check reached 60s timeout at 1000 profiles. Upstream check invokes box.New, constructing all outbounds; invalid non-final outbound fixture confirms rejection. Runtime still validates exact single-outbound config; no cache/worker pool or discovery optimization without measured need. |
+| D23 | Native schema validation bounded batches (64 / 512 KiB) after individual structural checks | Per-profile check reached 60s timeout at 1000 profiles. Upstream check invokes box.New, constructing all outbounds; invalid non-final outbound fixture confirms rejection. Runtime still validates exact single-outbound config; no cache/worker pool or discovery optimization without measured need. |
 
 ## C02R.2 — final review remediation
 
