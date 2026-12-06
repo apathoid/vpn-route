@@ -1,4 +1,4 @@
-# STATUS — C03 planning
+# STATUS — C03 implementation in progress
 
 ## Current revision and product state
 
@@ -19,6 +19,6 @@ Real NixOS/native VPN connectivity and egress, WireGuard/AWG/sing-box including 
 
 ## Current work
 
-C03 planned on `feature/repository-organization`, baseline above. See [active plan](IMPLEMENTATION_PLAN.md) and [detailed authorized plan](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md). No runtime/dependency/privilege change authorized. No C03 implementation yet.
+C03 planned on `feature/repository-organization`, baseline above. See [active plan](IMPLEMENTATION_PLAN.md) and [detailed authorized plan](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md). No runtime/dependency/privilege change authorized. Engineering entrypoints and split CI were committed at `41f46d0a11b22912168390446ca5d28d32b81e10`. English public/agent guides and history navigation follow. C03 is not accepted; subject consolidation and candidate verification remain outstanding. See the [implementation record](C03_IMPLEMENTATION_RECORD.md).
 
-Next agreed action: implement C03.0–C03.8, produce C03-E01–C03-E22 evidence and submit for independent review before master merge.
+Next agreed action: finish C03.0–C03.8, verify C03-E01–C03-E22 on the candidate and submit for independent review before master merge.

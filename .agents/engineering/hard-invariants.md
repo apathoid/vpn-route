@@ -1,3 +1,3 @@
 # Hard invariants
 
-Блокируют acceptance подтверждённые нарушения: correctness; fail-closed и DNS/route policy; privileged trust/credentials; contract integrity; owner/lifecycle/cleanup; source-of-truth divergence; unintended host or unrelated user state mutation; ложные verification claims. Доказанное отсутствие test coverage не равно доказанному дефекту; необходимая непроведённая native проверка — UNVERIFIED, не PASS. Не ослаблять защиту для достижения доступности.
+Confirmed violations block acceptance: correctness; fail-closed and DNS/route policy; privileged trust/credentials; contract integrity; owner/lifecycle/cleanup; source-of-truth divergence; unintended host or unrelated user state mutation; false verification claims. Proven missing coverage is not a proven defect; necessary unperformed native checks are UNVERIFIED, not PASS. Do not weaken protection for availability.

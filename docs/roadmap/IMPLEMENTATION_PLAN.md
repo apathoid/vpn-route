@@ -1,6 +1,6 @@
 # Active implementation plan
 
-## C03 — Repository Organization & CI Architecture (PLANNED)
+## C03 — Repository Organization & CI Architecture (IMPLEMENTATION IN PROGRESS)
 
 - Branch: `feature/repository-organization`
 - Implementation baseline: `b1bcec560ca71a3e0366331c7f3c06c106dea44f` (C02 merged into master)
