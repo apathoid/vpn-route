@@ -1,5 +1,13 @@
 """C04R.2 targeted reproductions of CLI, rendering and ownership edge cases."""
 import contextlib
+import errno
+import fcntl
+import pty
+import select
+import struct
+import subprocess
+import termios
+import time
 import io
 import json
 import os
@@ -295,6 +303,83 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(list(directory.iterdir()),[])
 
 
+    def test_strict_ascii_live_tiny_final_persists_and_restores_cursor(self):
+        group="provider/europe/northern-region/long-parent"
+        folder=self.profiles/"wireguard"/group
+        folder.mkdir(parents=True)
+        for i in range(3):
+            (folder/("long-profile-name-"+str(i)+".conf")).write_text("[Peer]\nEndpoint=example.invalid:51820\n")
+        source=Path(cli.__file__).parent
+        program = """
+import sys,time
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+sys.stdout.reconfigure(encoding='ascii',errors='strict')
+sys.stderr.reconfigure(encoding='ascii',errors='strict')
+import cli
+from check_state import CheckStore,CheckStateError
+original=CheckStore.save
+def fake_run(argv,*,entries,diagnostic):
+    name=argv[1]
+    diagnostic['digest']=cli.profile_digest(cli.capture_profile(*entries[name],entries))
+    time.sleep(.16)
+    return 0
+def save(store,name,*args,**kwargs):
+    if name.endswith('-1'):
+        raise CheckStateError('private fixture')
+    if name.endswith('-2'):
+        return False
+    return original(store,name,*args,**kwargs)
+with patch.object(cli,'run',side_effect=fake_run),patch.object(CheckStore,'save',save):
+    sys.exit(cli.main(['check','--output','dashboard',sys.argv[2]]))
+"""
+        master,slave=pty.openpty()
+        try:
+            fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",4,24,0,0))
+            child=subprocess.Popen([sys.executable,"-c",program,str(source),group],
+                                   stdin=slave,stdout=slave,stderr=slave,close_fds=True)
+            os.close(slave)
+            slave=None
+            result=bytearray()
+            try:
+                until=time.monotonic()+10
+                while time.monotonic()<until:
+                    if select.select([master],[],[],.2)[0]:
+                        try:
+                            data=os.read(master,65536)
+                        except OSError as exc:
+                            if exc.errno==errno.EIO:
+                                break
+                            raise
+                        if not data:
+                            break
+                        result.extend(data)
+                    elif child.poll() is not None:
+                        break
+                self.assertEqual(child.wait(timeout=3),1,result[-3000:].decode("ascii"))
+                output=result.decode("ascii")
+                self.assertIn("\x1b[?25l",output)
+                self.assertIn("\x1b[?25h",output)
+                final=output[output.rfind("\x1b[?25h"):]
+                self.assertIn("Check completed",final)
+                self.assertIn("3/3 checked",final)
+                self.assertIn("3 passed",final)
+                self.assertIn("0 failed",final)
+                self.assertIn("1 results saved",final)
+                self.assertIn("1 save errors",final)
+                self.assertIn("1 superseded",final)
+                self.assertEqual(set(self.store.read("vpn")),{group+"/long-profile-name-0"})
+                self.assertNotIn("private fixture",output)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+        finally:
+            os.close(master)
+            if slave is not None:
+                os.close(slave)
+
+
 class EncodingTests(unittest.TestCase):
     def fixture(self,width,height,*,ascii=True):
         buffer=io.BytesIO()
@@ -341,3 +426,37 @@ class EncodingTests(unittest.TestCase):
                     for n in names:
                         self.assertIn(n,compact)
                     s.close()
+
+
+    def test_strict_ascii_list_and_summary_full_groups(self):
+        names=["provider/europe/northern-region/long-parent/"+n for n in ("finland","sweden")]
+        rows=[{"name":n+"/node","type":"WireGuard","status":"UNCHECKED","result":None} for n in names]
+        for width in (120,40,30):
+            for summary in (False,True):
+                for output in ("table","plain"):
+                    with self.subTest(width=width,summary=summary,output=output):
+                        d,c,s=self.fixture(width,24)
+                        opts=SimpleNamespace(color="never",summary=summary,verbose=True,ping_server=False)
+                        render(rows,opts,s,console=c,output=output)
+                        s.flush()
+                        result=s.buffer.getvalue().decode("ascii")
+                        compact="".join(result.split())
+                        for n in names:
+                            self.assertIn(n,compact)
+                        s.close()
+
+    def test_compact_final_fallback_for_long_counts(self):
+        d,c,s=self.fixture(30,8)
+        d.total=9876543210
+        d.snapshot=Snapshot(completed=d.total,passed=9876543208,failed=2,saved=9876543207,
+                            superseded=1,errors=2,final=True)
+        self.assertTrue(d.final_needs_plain())
+        d.print_summary(explicit_title=True)
+        s.flush()
+        result=s.buffer.getvalue().decode("ascii")
+        self.assertIn("9876543210/9876543210 checked",result)
+        self.assertIn("9876543208 passed",result)
+        self.assertIn("9876543207 results saved",result)
+        self.assertIn("2 save errors",result)
+        self.assertIn("1 superseded",result)
+        s.close()
