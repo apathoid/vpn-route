@@ -70,7 +70,7 @@ vpn-route list
 vpn-route status
 ```
 
-Slash-separated paths (provider/de) are equivalent; list/status show slash names. Longest match wins when a flat profile and nested profile share a prefix; use -- to separate application argv after the flat profile. Full logical names key shared sessions; provider/uk and another/uk never share one. Each component may contain ASCII letters, digits, underscore and hyphen. File and nested-directory symlinks are skipped. Discovery and completion reflect changes without rebuild. Duplicate relative paths across backend directories are errors.
+Slash-separated paths (provider/de) are equivalent; status and legacy TSV list show full slash names. Interactive list groups by flat full parent path and shows the profile basename. Longest match wins when a flat profile and nested profile share a prefix; use -- to separate application argv after the flat profile. Full logical names key shared sessions; provider/uk and another/uk never share one. Each component may contain ASCII letters, digits, underscore and hyphen. File and nested-directory symlinks are skipped. Discovery and completion reflect changes without rebuild. Duplicate relative paths across backend directories are errors.
 
 ### Managed proxy profiles
 
