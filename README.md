@@ -15,7 +15,7 @@ vpn-route is a Linux CLI that launches existing applications in a network namesp
 - **Native backends:** WireGuard, userspace AmneziaWG and supported VMess, VLESS (including REALITY), Trojan and Shadowsocks configurations.
 - **Experimental composite routing:** two connections, one default IPv4 route, explicit split CIDRs and DNS/DoH policy.
 - **Manual proxy subscriptions:** synchronize HTTPS plain/Base64 URI feeds on demand, then use their managed profiles through ordinary commands. No background updates.
-- **Familiar CLI:** dynamic profile discovery, status, check, stop, gc and Bash/Zsh completion.
+- **Familiar CLI:** dynamic profile discovery, status, sequential check dashboard, offline last-check results, stop, gc and Bash/Zsh completion.
 
 ## How it works
 

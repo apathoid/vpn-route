@@ -16,13 +16,13 @@
       in { default = app; vpn-route = app; });
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ python3 bash coreutils shellcheck git curl openssl ];
+          packages = with pkgs; [ (python3.withPackages (ps: [ ps.rich ])) bash coreutils shellcheck git curl openssl ];
         };
       });
       checks = forSystems (pkgs: {
         package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         regression = pkgs.runCommand "vpn-route-regression" {
-          nativeBuildInputs = with pkgs; [ python3 bash coreutils curl openssl ];
+          nativeBuildInputs = with pkgs; [ (python3.withPackages (ps: [ ps.rich ])) bash coreutils curl openssl ];
         } ''
           cp -r ${./src} src
           cp -r ${./tests} tests
