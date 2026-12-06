@@ -31,6 +31,12 @@ Implement only the agreed C04 scope: check dashboard/plain/verbose, optional --n
 - Add native short aliases, help/completion, preserve application argv; use a shared adaptive Rich container (160 cells including padding), left-aligned counters, unified running/completed/interrupted dashboard with bounded recent outcomes and concise ICMP labels. Authoritative public contracts: [CLI](../CLI.md) and [diagnostics](../DIAGNOSTICS.md).
 - No changes to SQLite, snapshots/freshness, cancellation, native lifecycle, privileged authority or machine-readable formats. Extend existing rootless/PTY/rendering and performance evidence only. Independent review, exact revision evidence and native obligations: [STATUS](STATUS.md).
 
+## C04R.4 — Final Correctness & Presentation Refinement (REMEDIATION CANDIDATE)
+
+- Remediation baseline: `e654d29d27cdd421dd1c8a52020f72a7e4e00aec` (340 regression IDs).
+- Scope C04R.4.0–C04R.4.6, criteria C04R4-E01–E18 supplement prior C04 criteria. Fix composite compiler input boundaries, restore compact group headers, separate TTY geometry from Live compatibility, abbreviate long previews by suffix, align own warnings and use one geometry snapshot per frame.
+- Local compiler/validator input checks and Rich rendering only; preserve SQLite, snapshot binding, cancellation, native runtime, privilege, short CLI aliases, machine output and existing CI. Public behavior in [CLI](../CLI.md) and [diagnostics](../DIAGNOSTICS.md); exact implementation and verification in [STATUS](STATUS.md).
+
 ## Previous work
 
 C03 merged in [PR #2](https://github.com/apathoid/vpn-route/pull/2). Its plan and remediations are historical: [C03](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md), [implementation record](C03_IMPLEMENTATION_RECORD.md), [previous active plan at merge](https://github.com/apathoid/vpn-route/blob/2516cf54e96e4dccbaa4d8e0e700398acd165f81/docs/roadmap/IMPLEMENTATION_PLAN.md). C02 [plan](C02_PROXY_SUBSCRIPTION_MANAGEMENT.md) and prior evidence remain historical, not execution authority.
