@@ -1384,9 +1384,10 @@ def run(argv, *, entries=None, diagnostic=None):
         check["cancel"].check()
     app = app_command(app, nss_default(kind, nss_isolate), composite=(kind == "composite"))
     if shared:
-        with timing_stage("shared/admission"):
-            conn, session = ensure_manager(name, kind, src, **kwargs)
+        conn = None
         try:
+            with (check["cancel"].defer() if check else contextlib.nullcontext()), timing_stage("shared/admission"):
+                conn, session = ensure_manager(name, kind, src, **kwargs)
             if check:
                 check["cancel"].check()
             if not check or not check.get("quiet"):
@@ -1407,7 +1408,8 @@ def run(argv, *, entries=None, diagnostic=None):
                     diagnostic["runtime_failed"] = True
             return result
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
     with tunnel_session(name, kind, src, os.getpid(), **kwargs) as session:
         with isolated_registration(session):
             with timing_stage("application"):
