@@ -446,7 +446,7 @@ class EncodingTests(unittest.TestCase):
                         s.close()
 
     def test_compact_final_fallback_for_long_counts(self):
-        d,c,s=self.fixture(30,8)
+        d,c,s=self.fixture(24,8)
         d.total=9876543210
         d.snapshot=Snapshot(completed=d.total,passed=9876543208,failed=2,saved=9876543207,
                             superseded=1,errors=2,final=True)
@@ -459,4 +459,18 @@ class EncodingTests(unittest.TestCase):
         self.assertIn("9876543207 results saved",result)
         self.assertIn("2 save errors",result)
         self.assertIn("1 superseded",result)
+        s.close()
+
+
+    def test_compact_progress_precedes_elapsed_when_counts_fit_exactly(self):
+        d,c,s=self.fixture(30,8)
+        d.total=9876543210
+        d.snapshot=Snapshot(completed=d.total,passed=9876543208,failed=2,saved=9876543207,
+                            superseded=1,errors=2,final=True)
+        self.assertFalse(d.final_needs_plain())
+        c.print(d.render())
+        s.flush()
+        result=s.buffer.getvalue().decode("ascii")
+        self.assertIn("9876543210/9876543210 checked",result)
+        self.assertIn("Errors 2 / Superseded 1",result)
         s.close()
