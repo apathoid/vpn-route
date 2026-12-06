@@ -55,14 +55,16 @@ class CheckCancellation:
         the owned foreground child if necessary and wait before unwinding.
         """
         self.check()
-        with self.defer():
-            child = subprocess.Popen(argv, **kwargs)
+        child = None
         try:
+            with self.defer():
+                child = subprocess.Popen(argv, **kwargs)
             self.check()
             return child.wait()
         except CheckInterrupted:
             with self.defer():
-                if child.poll() is None:
-                    child.send_signal(self.signum)
-                child.wait()
+                if child is not None:
+                    if child.poll() is None:
+                        child.send_signal(self.signum)
+                    child.wait()
             raise
