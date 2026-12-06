@@ -45,7 +45,7 @@ Internal optional --timing is accepted only at existing standalone helper entry 
 
 ## Check state
 
-Check-result state is separate from subscription credentials. Its private directory/database and sidecars are checked before SQLite access. Rows contain logical names, kind, digest, outcome, duration, UTC completion time and minimal check context, not raw configs, credential material, complete target URLs or native logs. --no-save does not access the check database. The result store has no privileged authority and does not authorize or deny tunnel admission. No new sudo rules are introduced.
+Check-result state is separate from subscription credentials. Its private directory/database and sidecars are checked before SQLite access. Rows contain logical names, kind, digest, outcome, duration, UTC completion time and minimal check context, not raw configs, credential material, complete target URLs or native logs. --no-save does not access the check database. The result store has no privileged authority and does not authorize or deny tunnel admission. Read-side semantic validation rejects malformed observations, without a full integrity scan or automatic database replacement. The existing bounded WG/AWG startup tail is available in verbose/timing mode; proxy/composite native logs remain filtered. Fixed critical cleanup reasons remain visible in compact and cancelled checks. No new sudo rules are introduced.
 
 ## Secrets and operation
 
