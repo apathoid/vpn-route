@@ -97,3 +97,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Independent static, regression and distribution workflows; retain the full rootless and Nix product suites, five Nix checks, installed smoke, public package/app and lock integrity.
 - Split local engineering entrypoints, validate current Markdown links and acceptance references, preserve optional synthetic subscription benchmark with current state version.
 - Engineering-only change: no product runtime, privilege, packaging dependency, configuration or native-readiness change.
+
+## Unreleased — C04 check dashboard and persistent results
+
+- Add Rich sequential check dashboard, compact/plain output, verbose diagnostics and explicit no-save checks.
+- Store scoped VPN/ICMP last results with atomic resets and conditional incremental commits; cancel active checks without recording a false failure.
+- Add offline grouped list, filters, summary and snapshot freshness; preserve legacy redirected TSV.
+- Package Rich for the CLI only; extend existing regression CI with rootless state, PTY, render captures and timing fixtures. Independent review and native acceptance remain outstanding.
