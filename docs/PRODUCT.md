@@ -1,31 +1,27 @@
-# Концепция продукта
+# Product concept
 
-vpn-route — координационный слой для запуска существующего Linux-приложения в сетевом окружении с явной VPN-политикой. Пользователь выбирает профиль, режим совместного использования и команду; сам VPN-протокол обслуживает соответствующий backend. Окружение не является OCI-контейнером, виртуальной машиной или песочницей исполнения кода.
+vpn-route coordinates existing Linux applications in a network environment with an explicit VPN policy. The user selects a profile, sharing mode and command; the native backend owns the VPN protocol. This environment is not an OCI container, VM or code-execution sandbox.
 
-## Цели
+## Goals
 
-- Не требовать переключения глобального VPN или настройки каждого приложения на отдельный прокси.
-- Предоставить стабильный CLI независимо от VPN-провайдера; использовать содержимое конфигурации и тип backend, а не имя сервиса/профиля.
-- Поддерживать shared namespace для совместно работающих приложений и isolated для независимых запусков. Preserve argv, exit status, stdin/out/err, TTY; приложения остаются обычными пользовательскими процессами.
-- Позволять декларативно выбрать default VPN и split VPN по IPv4 CIDR и DNS suffix, не дублируя ключи в политике.
-- Прозрачно сообщать об ошибках и различать готовность сетевой среды, достижимость сервера и прохождение прикладного запроса.
-- Устанавливать через воспроизводимый Nix flake и явно включаемый NixOS-модуль; профили остаются mutable/private.
+- Avoid switching the global VPN or configuring every application for a separate proxy.
+- Provide a stable provider-agnostic CLI using configuration contents and backend type, not service/profile names.
+- Support shared namespaces for cooperating applications and isolated namespaces for independent runs. Preserve argv, exit status, stdin/out/err and TTY; applications remain ordinary user processes.
+- Declaratively select a default VPN and split VPN by IPv4 CIDR and DNS suffix, without duplicating keys in the policy.
+- Report errors transparently and distinguish network environment readiness, endpoint reachability and application requests.
+- Install through a reproducible Nix flake and explicitly enabled NixOS module; profiles remain mutable/private.
 
 ## Backend-first
 
-По возможности делегировать создание и удержание namespace vopono, VPN-протокол нативному backend, пакетную фильтрацию nftables, маршруты iproute2, DNS suffix selection dnsmasq. Собственная ответственность vpn-route: связывание этих компонентов, выбор профиля, управление shared/isolated lifecycle, минимальная привилегированная граница, безопасная маршрутизация и наблюдаемая диагностика. Нативные ограничения не скрывать; не проектировать универсальный VPN-движок или новый слой сетевой виртуализации без конкретной необходимости.
+Delegate namespace creation and ownership to vopono, VPN protocols to native backends, packet filtering to nftables, routing to iproute2 and DNS suffix selection to dnsmasq where possible. vpn-route owns their integration, profile selection, shared/isolated lifecycle, minimal privileged boundary, safe routing and observable diagnostics. Do not hide native limits or design a universal VPN engine or new virtualization layer without a concrete need.
 
-## Нецели и ограничения текущего продукта
+## Non-goals and current limits
 
-- Не глобальный VPN для хоста; не средство обхода сетевой политики хоста. Работоспособность при смене глобального VPN, маршрутов и firewall не гарантирована.
-- Не полный sandbox: mount wrapper для NSS не обеспечивает изоляцию файловой системы, IPC, GUI, сокетов и других процессов.
-- Не управление VPN-аккаунтами, ключами или автоматическая загрузка провайдерских конфигов.
-- Не автоматический failover на direct/другой tunnel; не произвольное число hop или multi-hop. Composite сейчас ровно два соединения и одна группа split CIDR.
-- Не IPv6 VPN-решение, не обещание совместимости со всеми версиями vopono/sing-box/AWG или любыми native options.
-- Не гарантирует сетевую доступность удалённой системы лишь по ready marker. Не гарантирует privacy/security вне явно проверенных границ.
+- Not a global host VPN or bypass of host network policy; operation during global VPN, route or firewall changes is not guaranteed.
+- Not a complete sandbox: the NSS mount wrapper does not isolate filesystems, IPC, GUI, sockets or other processes.
+- No VPN account/key management or automatic provider configuration downloads. Manual HTTPS proxy subscription sync is an additional profile source, not a new backend, service, timer, failover or provider-specific registry.
+- No automatic direct/other-tunnel fallback, arbitrary hop count or multi-hop. Composite is exactly two connections and one split CIDR group.
+- Not an IPv6 VPN solution; no claim of compatibility with arbitrary vopono/sing-box/AWG versions or native options.
+- A ready marker does not guarantee remote reachability. No privacy/security guarantee beyond explicitly verified boundaries.
 
-См. [конфигурацию](CONFIGURATION.md), [архитектуру](ARCHITECTURE.md), [безопасность](SECURITY.md), [матрицу приёмки](../tests/ACCEPTANCE_MATRIX.md).
-
-## Подписки
-
-C02 добавляет источник обычных proxy profiles из HTTPS URI feeds; только ручное управление, без новых backend, service, timer, failover или provider-specific rules. [SUBSCRIPTIONS](SUBSCRIPTIONS.md).
+See [configuration](CONFIGURATION.md), [architecture](ARCHITECTURE.md), [security](SECURITY.md), [subscriptions](SUBSCRIPTIONS.md) and the [acceptance matrix](../tests/ACCEPTANCE_MATRIX.md).

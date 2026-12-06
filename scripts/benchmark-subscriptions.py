@@ -19,6 +19,7 @@ src = Path(os.environ.get("VPN_ROUTE_SUBSCRIPTION_MODULES", Path(__file__).resol
 sys.path.insert(0, str(src))
 import subscriptions as sub
 from subscription_converter import convert
+from subscription_state import STATE_VERSION
 
 cli_file = Path(os.environ.get("VPN_ROUTE_CLI_SOURCE", src / "cli.py"))
 spec = importlib.util.spec_from_file_location("benchmark_cli", cli_file)
@@ -41,7 +42,7 @@ def feed(count, prefix="node"):
 
 
 def publish(store, name, profiles):
-    document = {"version":1,"url":url,"user_agent":None,"last_attempt_at":None,
+    document = {"version":STATE_VERSION,"url":url,"user_agent":None,"last_attempt_at":None,
                 "last_success_at":None,"last_result":"success","profiles":profiles}
     with store.writer(name) as writer:
         writer.publish(document)

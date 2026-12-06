@@ -1,31 +1,31 @@
-# vpn-route — архитектурный контракт
+# vpn-route — architectural contract
 
-Проект импортирован из существующего Python/Bash приложения на базе vopono. Сохраняй действующие контракты и изучай текущие исходники; не переписывай runtime без конкретной причины. Источники требований — задача пользователя, предметные документы в `docs/` и фактическое состояние.
+This project was imported from an existing Python/Bash application using vopono. Preserve current contracts and inspect the actual source; do not rewrite the runtime without a concrete reason. Requirements come from the user's authorization, current subject documents in [docs](docs/README.md), and observed implementation state. Historical plans record evidence and decisions; they are not new execution authority.
 
-## Неизменяемые границы
+## Invariants
 
-1. **Backend-first.** Сначала выясни нативные возможности vopono, WireGuard/AWG, sing-box, iproute2, nftables и dnsmasq. Используй минимальный мост; не реализуй VPN-протокол, универсальный firewall или собственный DNS engine там, где достаточно существующего механизма. Различия backend локализуй, не лишай пользователей нативных возможностей без конкретного технического или security основания.
-2. **Profile-agnostic.** Никаких специальных веток по именам профилей, VPN-провайдера, группам, UID или путям конкретного хоста. Идентичность профиля — логический путь + каталог; backend определяется форматом/типом. Действующие границы схемы explicit.
-3. **Изоляция сетевого окружения — обязанность продукта.** Не изменяй глобальный VPN/default route хоста ради запуска команды. Не расширяй scope до sandbox файлов/IPC, OCI runtime или управления системой. Не обещай поддержанное поведение за пределами проверенной сетевой политики.
-4. **Fail closed.** Не разрешай fallback direct или через неправильный tunnel. Не ослабляй guard, DNS policy, endpoint pinning или privilege drop ради доступности/зелёных тестов. При несовместимой среде — честная ошибка.
-5. **Explicit privileged authority.** Только явно разрешённый immutable helper. Root independently validates inputs, ownership and lifecycle; user argv/environment исполняется только после privilege drop. Не расширяй sudo authority, не используй глобальный !use_pty, не исполняй произвольные shell hooks. Риски inherited baseline не замалчивай.
-6. **Native application semantics.** Прямой controlling TTY, stdin/stdout/stderr, argv и exit code; не создавай новый PTY relay. Shared и isolated — явные режимы, а не принудительные стадии.
-7. **Ownership/lifecycle.** Определи владельца namespace, tunnel backend, nftables rules, routes, PID, socket, FIFO, tmpfiles, DNS relay. Cleanup idempotent и scoped; не flush host firewall; не останавливай чужие процессы/сессии. Не смешивай status connection с attachment.
-8. **Credentials вне исходников и store.** Реальные профили остаются внешними, mutable и private. Не публикуй исходные диагностические логи; fixtures только синтетические.
-9. **Честная готовность.** Readiness, transport handshake, прикладная reachability, native routing/leak verification — разные факты. Разделяй regression verified, package verified и native integration verified. Не выдавай mocked test за end-to-end.
+1. **Backend-first.** First investigate native capabilities of vopono, WireGuard/AWG, sing-box, iproute2, nftables and dnsmasq. Use the smallest bridge; do not implement a VPN protocol, universal firewall or DNS engine when an existing mechanism suffices. Localize backend differences and do not remove native capabilities without a concrete technical or security reason.
+2. **Profile-agnostic.** No special cases for profile names, VPN providers, groups, UIDs or host-specific paths. Profile identity is logical path plus directory; backend is determined by format/type. Keep schema boundaries explicit.
+3. **Network environment isolation is a product responsibility.** Do not change the host's global VPN/default route to launch a command. Do not expand scope to filesystem/IPC sandboxing, OCI runtime or system management. Do not promise behavior outside verified network policy.
+4. **Fail closed.** Never allow direct fallback or fallback through the wrong tunnel. Do not weaken guards, DNS policy, endpoint pinning or privilege drop for availability or passing tests. Report incompatible environments honestly.
+5. **Explicit privileged authority.** Only explicitly authorized immutable helpers. Root independently validates inputs, ownership and lifecycle; user argv/environment is executed only after privilege drop. Do not expand sudo authority, use global !use_pty, or execute arbitrary shell hooks. Report inherited baseline risks.
+6. **Native application semantics.** Direct controlling TTY, stdin/stdout/stderr, argv and exit status; no new PTY relay. Shared and isolated are explicit modes, not mandatory stages.
+7. **Ownership/lifecycle.** Identify the owner of namespaces, tunnel backends, nftables rules, routes, PIDs, sockets, FIFOs, temporary files and DNS relays. Cleanup is idempotent and scoped; never flush the host firewall or stop unrelated processes/sessions. Distinguish connection status from attachment.
+8. **Credentials outside source and store.** Real profiles remain external, mutable and private. Never publish raw diagnostic logs; fixtures are synthetic only.
+9. **Honest readiness.** Setup readiness, transport handshake, application reachability and native routing/leak verification are distinct facts. Separate regression, package and native integration evidence. Never claim a mocked test is end-to-end.
 
-## Работа агента разработки
+## Engineering work
 
-Runtime: Python stdlib и Bash, Nix flake для packaging/system integration. Перед существенными изменениями прочитай [STATUS](docs/roadmap/STATUS.md), [план](docs/roadmap/IMPLEMENTATION_PLAN.md), [REASONING](.agents/REASONING.md) и применимые инструкции `.agents/engineering/`, [архитектуру](docs/ARCHITECTURE.md), [безопасность](docs/SECURITY.md) и [матрицу](tests/ACCEPTANCE_MATRIX.md). До изменения установи owner, source of truth, lifetime, границы полномочий, пользовательский эффект и проверяемый критерий. Выбирай минимальное целостное решение. Не создавай искусственных workflow, новых registry или runtime layers только ради симметрии с Role Orchestrator.
+The runtime uses Python stdlib and Bash; Nix flake handles packaging/system integration. Before substantial changes, read [STATUS](docs/roadmap/STATUS.md), [active plan](docs/roadmap/IMPLEMENTATION_PLAN.md), [REASONING](.agents/REASONING.md), applicable [engineering instructions](.agents/engineering/README.md), [architecture](docs/ARCHITECTURE.md), [security](docs/SECURITY.md) and [acceptance matrix](tests/ACCEPTANCE_MATRIX.md). Establish owner, source of truth, lifetime, authority boundaries, user impact and verifiable criterion before changing code. Choose the simplest coherent solution. Do not create artificial workflows, registries or runtime layers just for symmetry with Role Orchestrator.
 
-Сохраняй чужие изменения. Не запускай реальные привилегированные сетевые проверки на непредназначенном хосте. Для них требуется явно согласованная среда, synthetic credentials и безопасный rollback. Unit/fixture tests запускать без root: `bash scripts/check.sh`; Nix checks — отдельная проверка.
+Preserve unrelated changes. Do not run real privileged network tests on an unapproved host. Such tests require an explicitly agreed environment, synthetic/test credentials and safe rollback. Run rootless fixtures with `bash scripts/check.sh`; Nix checks are separate. See [engineering entrypoints](scripts/README.md).
 
-## Консолидация знаний
+## Knowledge consolidation
 
-- Новый/изменённый public contract → предметный документ в `docs/`; значимое продуктовое изменение → `CHANGELOG.md`.
-- Архитектурное решение и отвергнутые альтернативы → `docs/DECISIONS.md` или ADR.
-- Исполняемый контракт → регрессии и единая `tests/ACCEPTANCE_MATRIX.md`; native acceptance не заменять моками.
-- Фактическое состояние, команда/exit, версия/commit/CI, следующий шаг и ограничения → `docs/roadmap/STATUS.md`. Historical PASS не подтверждает новый HEAD.
-- Одноразовые traces и private logs → временное окружение, не Git. Долговременное знание консолидировать без дублирования нормативных текстов.
+- New/changed public contract: current subject document in docs; meaningful product change: CHANGELOG.md.
+- Architecture decision and rejected alternatives: docs/DECISIONS.md or ADR.
+- Executable contract: regressions and the single tests/ACCEPTANCE_MATRIX.md; do not replace native acceptance with mocks.
+- Actual state, command/exit, version/commit/CI, next action and limitations: docs/roadmap/STATUS.md. Historical PASS is not evidence for a new HEAD.
+- Transient traces and private logs: temporary environment, not Git. Consolidate durable knowledge without duplicating normative text.
 
-Не требуется раскрывать скрытые рассуждения. Достаточны краткое основание решения, проверяемые свидетельства, результат проверок и существенные ограничения. Эти инструкции относятся к coding agent, не превращать их в новые runtime gates.
+Hidden reasoning is not required. Provide concise rationale, verifiable evidence, test results and material limitations. These are coding-agent instructions, not new runtime gates.

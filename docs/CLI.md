@@ -1,129 +1,92 @@
-# CLI и жизненный цикл
+# CLI and lifecycle
 
-## Запуск
+## Run
 
 ```bash
 vpn-route list
 vpn-route run wrk zsh
 vpn-route run wrk -- firefox-wrk
 vpn-route run --isolated wrk -- curl https://ifconfig.me
-vpn-route run xeovo-uk -- firefox --no-remote
+vpn-route run example-uk -- firefox --no-remote
 vpn-route run vless-eu -- curl --noproxy '*' https://1.1.1.1/cdn-cgi/trace
 vpn-route status
-vpn-route check wrk  # HTTPS-проверка через новый временный туннель
-vpn-route stop wrk  # если сейчас нет подключённых приложений
+vpn-route check wrk
+vpn-route stop wrk
 vpn-route gc
 ```
 
-### Универсальная команда `status`
+Profile paths use slash or separate components; see [configuration](CONFIGURATION.md). Explicit run is required for a profile colliding with a reserved command such as subscription. Run accepts --shared (default), --isolated, --nss-isolate and --no-nss-isolate. Options precede the profile path; everything after the final path component and optional -- passes unchanged to the application. Legacy --tty and --no-tty are accepted but have no effect: input and controlling TTY are always inherited directly. An interactive shell needs an interactive originating terminal.
 
-`vpn-route status` показывает **все активные сессии данного каталога профилей**:
-общие (`shared`) и изолированные (`isolated`). Каждая сессия выводится
-отдельной строкой, поэтому несколько `--isolated` одного профиля не
-объединяются:
+## Status
 
 ```bash
-vpn-route status                 # все активные сессии
-vpn-route status --shared        # только общие сессии
-vpn-route status --isolated      # только изолированные сессии
-vpn-route status --help          # справка
+vpn-route status
+vpn-route status --shared
+vpn-route status --isolated
+vpn-route status --help
 ```
 
-Столбцы: `PROFILE`, `MODE`, `PROTOCOL`, `NAMESPACE`, `ENDPOINT`. Для sing-box
-показывается конкретный протокол (`vmess`, `vless`, `trojan`, `shadowsocks`),
-для WireGuard — `wireguard`, для AmneziaWG — `amneziawg`.
+Status shows all active sessions of this profile directory, shared and isolated; each isolated session has its own row even for the same profile. Columns: PROFILE, MODE, PROTOCOL, NAMESPACE, ENDPOINT. Proxy protocol is vmess/vless/trojan/shadowsocks; WG and AWG show wireguard/amneziawg. Shared sessions are discovered through live Unix sockets. Isolated sessions register after readiness in private $XDG_RUNTIME_DIR/vpn-route/isolated/ and unregister after command completion. Status checks PID, start time, named namespace and readiness, removes stale registry records but does not change networking. No sudo, DNS or VPN startup. It does not show unrelated namespaces. After abnormal termination, gc may remove owned tagged host rules for missing namespaces; status does not do so.
 
-Общие сессии обнаруживаются через их живые Unix-сокеты. Изолированные
-регистрируются **после готовности туннеля** в приватной директории
-`$XDG_RUNTIME_DIR/vpn-route/isolated/` и удаляются после завершения команды.
-При каждом выводе `status` изолированные записи проверяются по PID,
-времени запуска процесса и существованию именованного network namespace;
-устаревшие записи удаляются из реестра, без изменения сетевых правил.
-Команде `status` не нужны `sudo`, DNS или запуск VPN.
+## Shared and isolated sessions
 
-Команда не показывает сторонние namespaces. После аварийного завершения родительского процесса можно использовать `vpn-route gc` для очистки остаточных хостовых nftables-правил — `status` их не изменяет.
+Shared runs of the same profile and user use one namespace while the user manager retains it; applications can communicate via localhost inside that namespace. Different users/profiles remain separate. Isolated creates a separate namespace and owns cleanup on exit.
 
-### Совместное использование namespace и время запуска
+The unprivileged manager starts on first run; each CLI owns an open AF_UNIX attachment while the application executes. The final attachment closing starts the default 30-second idle timer; EOF on CLI crash releases the attachment. Status/control and incomplete handshakes do not count as applications or reset idle. Set VPN_ROUTE_SHARED_IDLE_SECONDS when first starting the manager (0–86400; e.g. 90). Stop rejects while applications are attached. A successful stop prints `vpn-route: shared tunnel stop requested for PROFILE`, acknowledging admission closure, not completed teardown; no later attachment is accepted by that manager, including in the same selector batch. Earlier accepted attachments still cause stop refusal.
 
-**По умолчанию — `--shared`.** Две независимые команды `vpn-route run wrk ...` используют **один** namespace, пока shared manager удерживает namespace. Например, одновременно запущенные через профиль `wrk` Firefox и dev-сервер смогут обращаться друг к другу через `localhost` в рамках этого namespace. Разные профили и пользователи разделяются. Команда `--isolated` создаёт независимый namespace и уничтожает его при завершении соответствующего приложения.
+After NixOS upgrade a live manager retains its previous implementation/protocol; close its applications and wait for removal or stop an idle manager before starting a new one. Warm attach does not repeat endpoint DNS, backend start, handshake, nftables setup or probe. The application enters the namespace after privilege drop. Changed digest is refused, not hot-reloaded; wait for removal or run isolated. Subscription update/remove does not stop existing sessions; status/stop use session identity even if profile disappeared. Shared disconnect detected after foreground command is reported without replacing its exit status or restarting/killing the application.
 
-Общий менеджер — непривилегированный процесс пользователя; он создаётся при первом запуске и держит VPN и правила FORWARD только пока это необходимо. Каждый CLI хранит открытым соединение с Unix-сокетом менеджера на время работы приложения. Когда закрывается **последнее** приложение, начинается 30-секундный idle timeout (по умолчанию), после чего ресурсы очищаются. Диагностические `vpn-route status` и управляющие `vpn-route stop` используют отдельные типы соединений и **не сбрасывают** этот таймер. Даже незавершённое подключение к сокету не учитывается как приложение. При аварийном завершении CLI ядро закрывает файловый дескриптор, а менеджер освобождает attachment по EOF. Длительность настраивается переменной `VPN_ROUTE_SHARED_IDLE_SECONDS` при **первом** запуске менеджера. Например, `VPN_ROUTE_SHARED_IDLE_SECONDS=90 vpn-route run wrk zsh`. Чтобы остановить простаивающую сессию немедленно, используй `vpn-route stop wrk`. Команда откажется завершать общую сессию, пока работают другие приложения.
+Cold readiness means local root-helper/guard setup; proxy additionally needs native start event, TUN and live process. No mandatory external HTTPS by default, no remote-handshake guarantee. To request a connectivity gate on new tunnel creation use VPN_ROUTE_PROBE_URL=https://example.com/. It is not rerun on warm attach. Use VPN_ROUTE_DEBUG_TIMING=1 for stage durations; manager logs are private under $XDG_RUNTIME_DIR/vpn-route/. See [diagnostics](DIAGNOSTICS.md). Ordinary run preserves application status independently of cleanup diagnostics.
 
-После обновления конфигурации NixOS уже запущенный менеджер продолжает работать со **старой версией протокола** до завершения. Чтобы новое поведение применилось к действующему профилю, сначала закрой его приложения и дождись автоматического удаления (не полагаясь на состояние старого процесса) либо выполни `vpn-route stop ИМЯ`, если приложений больше нет. После следующего `vpn-route run` запустится новый менеджер.
+## NSS isolation
 
-При повторном присоединении не выполняются повторно DNS lookup endpoint, WireGuard handshake, sing-box start, nftables и health probe — приложение запускается сразу через `ip netns exec` (после безопасного сброса привилегий). Если профиль изменился, уже работающий туннель **не подменяется**; закрой приложения и дождись освобождения сессии либо используй `--isolated`.
+Standalone WG/AWG/proxy defaults to no application NSS overlay. Use --nss-isolate to hide host nscd sockets (/run/nscd and /var/run/nscd) without masking the system resolver. Composite defaults to NSS isolation by backend kind, also masking systemd-resolved sockets and preserving local resolver as required for split DNS. --no-nss-isolate permits possible host DNS/NSS bypass; avoid for composite split DNS. Applications using their own DNS, including DoH, can bypass DNS suffix selection even with NSS isolation enabled. Disable application-level DoH when split DNS is required and verify actual resolver use. The flag affects only the launched application, not the tunnel or shared namespace. Names never determine the default.
 
-Холодный старт тоже сокращён: по умолчанию готовность означает, что настроен kill switch и root-helper; обязательная внешняя HTTPS-проверка отключена. Это **не гарантирует**, что удалённый peer уже ответил, но прямой fallback остаётся заблокированным. Для строгой проверки перед запуском укажи `VPN_ROUTE_PROBE_URL=https://1.1.1.1/cdn-cgi/trace`. Эта проверка действует лишь при создании туннеля; для повторного присоединения она не запускается.
-
-Чтобы понять, на что тратится время, выполни `VPN_ROUTE_DEBUG_TIMING=1 vpn-route run --isolated wrk zsh`. Выводятся длительности подготовки/резолвинга и инициализации сетевой среды. Логи общего менеджера находятся в приватном `$XDG_RUNTIME_DIR/vpn-route/`.
-
-**NSS-изоляция больше не включается по имени профиля.** Одиночные WireGuard, AmneziaWG и proxy-профили по умолчанию запускаются без `bubblewrap`-изоляции NSS. Для профиля, которому нужно скрыть хостовые сокеты `nscd`, укажи `vpn-route run --nss-isolate ИМЯ_ПРОФИЛЯ -- КОМАНДА`: скрываются только `/run/nscd` и `/var/run/nscd`, без маскирования системного resolver. Для составных профилей NSS-изоляция включена по умолчанию по **типу backend** (`composite`), чтобы защитить split DNS; `--no-nss-isolate` её отключает, но может позволить обход корпоративной DNS-политики. Флаг применяется к запускаемому приложению, не изменяя сам VPN-туннель или shared namespace.
-
-Ранее существовавшие флаги `--tty` и `--no-tty` принимаются для совместимости, но больше не создают и не отключают дополнительный PTY: **весь пользовательский ввод всегда идёт напрямую**. Для интерактивного shell терминал должен быть исходно интерактивным.
-
-## Справка и автодополнение Bash/Zsh
-
-CLI теперь показывает полную справку, не запуская VPN:
+## Help and completion
 
 ```bash
-vpn-route --help             # обзор всех команд
-vpn-route help run           # параметры запуска
-vpn-route run --help         # эквивалент предыдущей команды
+vpn-route --help
+vpn-route help run
+vpn-route run --help
 vpn-route list --help
 vpn-route status --help
 vpn-route check --help
 vpn-route stop --help
 vpn-route gc --help
+vpn-route subscription --help
 ```
 
-`run` принимает `--shared` (по умолчанию), `--isolated`, `--nss-isolate`,
-`--no-nss-isolate`. Устаревшие `--tty` и `--no-tty` принимаются ради
-совместимости, но ничего не меняют: TTY всегда наследуется напрямую.
-Опции `vpn-route` должны идти **перед** путём профиля; всё после его
-последнего компонента и необязательного `--` передаётся приложению без
-изменений.
+Help does not start VPNs. Completion installed with package:
+- Bash: $out/share/bash-completion/completions/vpn-route
+- Zsh: $out/share/zsh/site-functions/_vpn-route
 
-Комплишены устанавливаются вместе с пакетом автоматически:
-
-- Bash: `$out/share/bash-completion/completions/vpn-route`
-- Zsh: `$out/share/zsh/site-functions/_vpn-route`
-
-После `nh os switch` открой новый shell. Требуются включённые стандартные
-completion-механизмы (`programs.bash.completion.enable` для NixOS Bash,
-`programs.zsh.enableCompletion` либо пользовательский `compinit` для Zsh).
-NixOS-модуль подключает `/share/bash-completion` и `/share/zsh` к системному
-профилю. Можно проверить установку командой:
+Open a new shell after system switch. Enable normal completion mechanisms (programs.bash.completion.enable for NixOS Bash, programs.zsh.enableCompletion or compinit for Zsh). Module links /share/bash-completion and /share/zsh into the system profile.
 
 ```bash
 ls /run/current-system/sw/share/bash-completion/completions/vpn-route
 ls /run/current-system/sw/share/zsh/site-functions/_vpn-route
 ```
 
-Примеры Tab:
-
 ```text
-vpn-route <TAB>                 # run, list, status, check, stop, gc, профили и help
-vpn-route run --<TAB>           # параметры run
-vpn-route run wr<TAB>           # плоский профиль
-vpn-route run mul<TAB>          # имя группы mullvad
-vpn-route run mullvad mul<TAB>  # профиль внутри группы
-vpn-route run xeovo europe <TAB> # профиль на втором уровне вложенности
-vpn-route stop mullvad <TAB>     # профиль для остановки
-vpn-route stop wr<TAB>           # плоский профиль для остановки
-vpn-route check --<TAB>          # параметры проверки
-vpn-route check mul<TAB>         # имя профиля или группы
-vpn-route run wrk -- fir<TAB>   # исполняемые программы из PATH
-vpn-route run wrk -- ./scr<TAB> # исполняемые пути в текущем каталоге
+vpn-route <TAB>
+vpn-route run --<TAB>
+vpn-route run wr<TAB>
+vpn-route run provider <TAB>
+vpn-route run provider europe <TAB>
+vpn-route stop provider <TAB>
+vpn-route stop wr<TAB>
+vpn-route check --<TAB>
+vpn-route check provider<TAB>
+vpn-route run wrk -- fir<TAB>
+vpn-route run wrk -- ./scr<TAB>
 ```
 
-Список профилей **динамический** — при добавлении файлов или подкаталогов
-любой глубины внутри `wireguard/`, `amneziawg/`, `proxy/` или `routes/` достаточно следующего нажатия
-Tab, без `nh os switch`.
-Completion вызывает скрытый read-only интерфейс `vpn-route __complete`, который
-не создаёт namespace, не требует `sudo` и не выполняет DNS-запросов.
-После имени исполняемой программы используются обычные дополнения файлов,
-а не принудительная обработка аргументов дочернего приложения.
+Discovery is dynamic at arbitrary depth under wireguard/, amneziawg/, proxy/ and routes/ and includes local managed profiles. No rebuild for new files/directories. The hidden read-only vpn-route __complete interface does not create namespaces, require sudo or perform DNS. After executable selection use ordinary file completion rather than forcing child argument handling.
 
-## Ручная синхронизация подписок
+## Check
 
-`subscription add NAME [--url-stdin] [--user-agent UA]`, `subscription list`, `subscription update NAME`, `subscription update --all`, `subscription remove NAME`. Для URL — скрытый terminal input или явный stdin. Нет сетевых действий при list/completion/remove. Все управляемые профили видны обычному list/run/check. [Примеры и семантика](SUBSCRIPTIONS.md).
+By default check performs a complete HTTP(S) GET via a new temporary isolated tunnel. --shared checks through an existing/new shared attachment. --ping-server instead sends host ICMP to endpoint(s), without VPN. --url, --timeout (1–60 seconds; default 10), --group, --color=auto/always/never and --no-color control checking. Host ICMP cannot be combined with --url or --shared. Exact profile wins over group unless --group. Group checks sequentially continue after failures; aggregate zero only if all pass. Isolated check owns runtime teardown and fails on cleanup failure; shared check observes its attachment without owning teardown. Managed group catalog is captured once; concurrent subscription changes do not replace captured bytes or cancel the check. See [diagnostics](DIAGNOSTICS.md) for precise exit, color and reporting semantics.
+
+## Subscriptions
+
+`subscription add NAME [--url-stdin] [--user-agent UA]`, `subscription list`, `subscription update NAME`, `subscription update --all`, `subscription remove NAME`. Hidden URL prompt or explicit stdin. No network activity for list/completion/remove; managed names are ordinary list/run/check inputs. See [subscriptions](SUBSCRIPTIONS.md).

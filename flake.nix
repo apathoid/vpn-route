@@ -16,7 +16,7 @@
       in { default = app; vpn-route = app; });
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ python3 bash coreutils shellcheck git ];
+          packages = with pkgs; [ python3 bash coreutils shellcheck git curl openssl ];
         };
       });
       checks = forSystems (pkgs: {
@@ -30,7 +30,8 @@
           cp -r ${./examples} examples
           cp -r ${./scripts} scripts
           chmod -R u+w src tests completions examples scripts
-          bash scripts/check.sh
+          bash scripts/check-static.sh --source-only
+          bash scripts/check-regression.sh
           touch "$out"
         '';
         module = let

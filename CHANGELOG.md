@@ -90,3 +90,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 
 - Use one bounded nonblocking regular-file diagnostic reader for safe reasons, teardown timings and WG/AWG startup log tails; skip FIFOs, symlinks and other unsupported objects without changing runtime outcome.
 - Report connectivity failure without assuming curl started; document that removing a subscription does not cancel an in-progress isolated group check using its captured managed catalog.
+
+## Unreleased — C03 repository organization and CI architecture
+
+- English public guides, agent/contributor documentation and consolidated current subject contracts; indexed historical C01/C02 evidence and native acceptance obligations.
+- Independent static, regression and distribution workflows; retain the full rootless and Nix product suites, five Nix checks, installed smoke, public package/app and lock integrity.
+- Split local engineering entrypoints, validate current Markdown links and acceptance references, preserve optional synthetic subscription benchmark with current state version.
+- Engineering-only change: no product runtime, privilege, packaging dependency, configuration or native-readiness change.

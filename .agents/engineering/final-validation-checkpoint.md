@@ -1,3 +1,3 @@
 # Final validation
 
-Проверь scope и diff, запусти применимые проверки, отдели фактически выполненные checks от неподтверждённых. Проверь cleanup, regression, credentials и native contracts, обнови документы и STATUS согласно AGENTS. Укажи версии, команды, exits, blockers и следующий шаг. Не выдавай наличие package за успешный NixOS switch, наличие интерфейса за handshake, ping за HTTPS или unit-test за leak test. Не публикуй секреты и не требуй скрытых рассуждений.
+Check scope and diff, run applicable checks, distinguish executed checks from unverified ones. Check cleanup, regression, credentials and native contracts; update documents and STATUS according to AGENTS. State versions, commands, exits, blockers and next action. Do not confuse package availability with successful NixOS switch, interface existence with handshake, ping with HTTPS, or unit tests with leak tests. Do not publish secrets or demand hidden reasoning.

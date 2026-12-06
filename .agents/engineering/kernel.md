@@ -1,3 +1,3 @@
-# Engineering Core
+# Engineering core
 
-Сохраняй profile-agnostic/backend-first, explicit authority, fail-closed и native app semantics. Lower-level contract не должен знать конкретный профиль или use case. Данные профилей/manifest не являются полномочиями root. Не создавай независимых routing policies там, где composite уже владеет маршрутизацией. Привилегированная граница не доверяет только пользовательской компиляции. Выбирай проверку, отличающую competing hypotheses, а не broad probe без основания. Различай observed, supported, hypothesis, unverified.
+Preserve profile-agnostic/backend-first, explicit authority, fail-closed and native application semantics. Lower-level contracts must not know a specific profile or use case. Profile/manifest data is not root authority. Do not introduce independent routing policies where composite already owns routing. The privileged boundary does not trust user-side compilation alone. Choose checks that distinguish competing hypotheses instead of broad probes without reason. Distinguish observed, supported, hypothesis and unverified.
