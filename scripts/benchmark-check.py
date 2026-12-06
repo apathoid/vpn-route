@@ -62,16 +62,22 @@ def populate(root, manual, managed, composite):
                 "version":1,"connections":{"work":left[i%len(left)],"personal":right[(i//2)%len(right)]}}))
 
 
-def dashboard_frame(count):
+def dashboard_frame(count, width=120, height=30, *, final=False):
     from rich.console import Console
     from check_display import CheckDisplay, Snapshot
     stream=io.StringIO()
-    console=Console(file=stream,width=120,height=30,force_terminal=True,color_system="truecolor")
+    console=Console(file=stream,width=width,height=height,force_terminal=True,color_system="truecolor")
     opts=SimpleNamespace(color="always",output="plain",verbose=False,no_save=False,ping_server=False)
     names=tuple(f"g/node-{i:04}" for i in range(count))
     d=CheckDisplay(stream,"g",names,True,opts,console=console,clock=lambda:154.0)
     d.snapshot=Snapshot(completed=144,passed=126,failed=18,active=names[144],
                         active_since=152.2,recent_pass=names[134:144],recent_fail=names[10:20],saved=144)
+    if final:
+        # Valid bounded final snapshot, independent of the total catalog size.
+        from dataclasses import replace
+        passed=count-64
+        d.snapshot=replace(d.snapshot,completed=count,passed=passed,failed=64,active=None,final=True,
+                           saved=count,recent_pass=names[-20:-10],recent_fail=names[-10:])
     # Construct display only once; measure refresh, not initial catalog copy.
     def draw():
         console.print(d.render())
@@ -110,5 +116,10 @@ for name,manual,managed,composite in workloads:
                     row[key]=measure(lambda:cli.main(["list",*args]))
             results.append(row)
 frames={str(n):dashboard_frame(n) for n in (420,1200)} if candidate else {}
+wide={f"{n}-{w}x{h}":dashboard_frame(n,w,h) for n in (420,1200)
+      for w,h in ((240,50),(320,60))} if candidate else {}
+finals={f"{n}-{w}x{h}":dashboard_frame(n,w,h,final=True) for n in (420,1200)
+        for w,h in ((120,30),(240,50),(320,60))} if candidate else {}
 print(json.dumps({"candidate":candidate,"repeats":REPEATS,"milliseconds":results,
-                  "dashboard_frame_ms_median_30":frames},indent=2))
+                  "dashboard_frame_ms_median_30":frames,"wide_frame_ms_median_30":wide,
+                  "completed_frame_ms_median_30":finals},indent=2))
