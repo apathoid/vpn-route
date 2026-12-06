@@ -640,7 +640,7 @@ def namespace_exists(namespace):
 def isolated_registration(metadata, *, cancel=None):
     """Register an isolated tunnel for the exact lifetime of its application.
 
-    Use atomic replacement so concurrent `status` never sees partial JSON.
+    Publish a complete file atomically, without replacing an existing entry.
     A crashed parent leaves an entry, but status validates PID+starttime and
     the actual namespace and prunes that entry when it is no longer active.
     """
@@ -673,9 +673,6 @@ def isolated_registration(metadata, *, cancel=None):
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        with (cancel.defer() if cancel else contextlib.nullcontext()):
-            os.close(fd)
-            fd = None
         if cancel:
             cancel.check()
         os.link(temp_path, destination)
@@ -685,18 +682,21 @@ def isolated_registration(metadata, *, cancel=None):
         yield
     finally:
         with (cancel.defer() if cancel else contextlib.nullcontext()):
-            if fd is not None:
-                os.close(fd)
-            if temp_path is not None:
-                Path(temp_path).unlink(missing_ok=True)
-            if owned is not None:
-                try:
-                    info = destination.lstat()
-                except FileNotFoundError:
-                    pass
-                else:
-                    if (info.st_dev, info.st_ino) == owned:
-                        destination.unlink(missing_ok=True)
+            try:
+                if temp_path is not None:
+                    Path(temp_path).unlink(missing_ok=True)
+                if owned is not None:
+                    try:
+                        info = destination.lstat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if (info.st_dev, info.st_ino) == owned:
+                            destination.unlink(missing_ok=True)
+            finally:
+                # The open inode cannot be reused while we verify ownership.
+                if fd is not None:
+                    os.close(fd)
 
 
 def isolated_status():
@@ -817,9 +817,11 @@ def capture_profile(kind, source, entries=None):
                 fail("Profile configuration unavailable")
         elif kind == "amneziawg":
             try:
-                captured.read_text()
-                if isinstance(source, Path) and source.is_relative_to(profile_dir() / "wireguard") and not is_amneziawg(captured):
-                    fail("Profile kind changed during capture")
+                if isinstance(source, Path) and source.is_relative_to(profile_dir() / "wireguard"):
+                    if not is_amneziawg(captured):
+                        fail("Profile kind changed during capture")
+                else:
+                    captured.read_text()
             except UnicodeDecodeError:
                 fail("Profile configuration unavailable")
         return captured
@@ -1939,6 +1941,7 @@ def list_profiles(argv):
         kind, source = entries[name]
         result = results.get(name)
         captured = None
+        configuration_unavailable = kind is None
         status = "UNAVAILABLE" if unavailable else "UNCHECKED"
         stale_reason = None
         if result is not None:
@@ -1958,12 +1961,18 @@ def list_profiles(argv):
                         stale_reason = "Configuration changed"
                 except (ValueError,OSError,TypeError,KeyError,RecursionError):
                     stale_reason = "Current configuration unavailable"
+                    configuration_unavailable = True
         if options.status_filter and status != options.status_filter:
             continue
         if output == "tsv":
             print(f"{name}\t{kind or 'unavailable'}")
             continue
         label = labels.get(kind, "Unavailable")
+        if options.verbose and kind is not None and captured is None and not configuration_unavailable:
+            try:
+                captured = capture_profile(kind, source, entries)
+            except (ValueError, OSError):
+                configuration_unavailable = True
         if kind == "proxy":
             try:
                 data = json.loads((captured or capture_bytes(source)).read_text())
@@ -1972,7 +1981,7 @@ def list_profiles(argv):
             except (ValueError,OSError,TypeError,RecursionError):
                 pass
         rows.append({"name":name,"type":label,"status":status,"result":result,"stale_reason":stale_reason,
-                     "configuration_unavailable":kind is None})
+                     "configuration_unavailable":configuration_unavailable})
     if output != "tsv":
         from list_display import render
         render(rows, options, sys.stdout, unavailable=unavailable, output=output)
