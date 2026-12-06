@@ -126,3 +126,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Keep running, completed and interrupted dashboard composition unified: final Passed/Failed previews retain the last ten current outcomes without reloading saved results; cancelled active checks remain Unchecked. Show accurate hidden counts, frozen elapsed and safe short list hints.
 - Use compact left-aligned counters, concise ICMP labels, no redundant VPN headings, one top row and adaptive left-aligned 160-cell interactive container. Preserve ASCII/monochrome, complete nested group names, redirected plain/TSV and native application/diagnostic output.
 - Extend actual strict-encoder/PTY, visual and performance evidence. SQLite, runtime, cancellation and existing CI workflow architecture unchanged.
+
+## Unreleased — C04R.4 final correctness and presentation refinement
+
+- Reject invalid composite routing defaults and proxy dependency parse/shape/depth errors at their existing validation boundaries. Continue independent group checks without swallowing cancellation or unexpected runtime defects.
+- Restore single-row grouped list headings when full names and statistics fit. Keep TTY padding and width cap with TERM=dumb plain fallback, preserving machine and native output.
+- Retain distinguishing suffixes in long dashboard previews, align own safe warnings and sample geometry once per frame. Preserve unified dashboard, SQLite and native runtime contracts.
+- Extend compiler, real PTY, rendering, capture and comparison evidence using the existing CI.
