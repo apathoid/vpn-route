@@ -32,10 +32,10 @@ class AsciiTTY(io.TextIOWrapper):
         return True
 
 
-def capture(name, draw, width=120, height=30, *, color=True, ascii=False):
+def capture(name, draw, width=120, height=30, *, color=True, ascii=False, dumb=False):
     stream = AsciiTTY(io.BytesIO(),encoding="ascii",errors="strict") if ascii else CaptureTTY()
     console = Console(file=stream, width=width, height=height, record=True,
-                      force_terminal=True, color_system="truecolor" if color else None, no_color=not color, markup=False,
+                      force_terminal=not dumb, color_system="truecolor" if color else None, no_color=not color, markup=False,
                       highlight=False)
     draw(console, stream)
     (out / (name+".svg")).write_text(console.export_svg(title=name, clear=False))
@@ -115,10 +115,10 @@ opts=SimpleNamespace(color="never",summary=False,verbose=True,ping_server=True)
 capture("list-icmp-verbose",lambda c,s:render(icmp_rows,opts,s,now=now,console=c,output="plain"),color=False)
 
 long_group="provider/europe/northern-region/long-parent/region"
-long_targets=tuple(long_group+f"/nested/very-long-profile-name-{i:04}" for i in range(420))
+long_targets=tuple(long_group+f"/europe/northern-region/long-parent/server-{i:04}" for i in range(420))
 long_running=replace(running,active=long_targets[144],
-                     recent_pass=tuple(n.rpartition("/")[2] for n in long_targets[134:144]),
-                     recent_fail=tuple(n.rpartition("/")[2] for n in long_targets[10:20]))
+                     recent_pass=tuple(n[len(long_group)+1:] for n in long_targets[134:144]),
+                     recent_fail=tuple(n[len(long_group)+1:] for n in long_targets[10:20]))
 for label,width,height in (("dashboard-ascii-long-name",80,24),("dashboard-ascii-compact",30,8)):
     capture(label,lambda c,s:dashboard(c,s,long_running,long_targets,long_group),width,height,color=False,ascii=True)
 
@@ -188,7 +188,13 @@ capture("dashboard-completed-120x30",lambda c,s:dashboard(c,s,completed))
 capture("dashboard-interrupted-120x30",lambda c,s:dashboard(c,s,interrupted))
 capture("dashboard-completed-no-save",lambda c,s:dashboard(c,s,replace(completed,saved=0),
         opts=SimpleNamespace(**{**vars(options),"no_save":True})))
-capture("dashboard-completed-save-errors",lambda c,s:dashboard(c,s,replace(completed,saved=418,errors=2)))
+def completed_save_errors(c,s):
+    d=CheckDisplay(s,"xeovo",targets,True,options,console=c,clock=lambda:522.0)
+    d.started=0
+    d.snapshot=replace(completed,saved=418,errors=2)
+    d.warn("Result save failed; commit outcome may be unconfirmed")
+    c.print(d.render())
+capture("dashboard-completed-save-errors",completed_save_errors)
 capture("dashboard-completed-superseded",lambda c,s:dashboard(c,s,replace(completed,saved=418,superseded=2)))
 capture("dashboard-completed-compact",lambda c,s:dashboard(c,s,completed),60,20)
 capture("dashboard-wide-240x50",lambda c,s:dashboard(c,s,running),240,50)
@@ -202,4 +208,28 @@ for summary,ping,verbose,label,w,h in (
         (True,False,False,"list-summary",120,30),(False,True,False,"list-icmp",120,30)):
     opts=SimpleNamespace(color="always",summary=summary,verbose=verbose,ping_server=ping)
     capture(label,lambda c,s:render(icmp_rows if ping else rows,opts,s,now=now,console=c),w,h)
+# R4: actual production render paths with dumb-terminal TTY streams, not Live.
+def dumb_list(c,s):
+    with patch.dict(os.environ,{"TERM":"dumb"}):
+        opts=SimpleNamespace(color="never",summary=False,verbose=False,ping_server=False)
+        render(rows,opts,s,now=now,console=c)
+capture("list-dumb-terminal",dumb_list,240,50,color=False,ascii=True,dumb=True)
+
+def dumb_check(c,s):
+    with patch.dict(os.environ,{"TERM":"dumb"}):
+        opts=SimpleNamespace(**{**vars(options),"output":"dashboard","color":"never"})
+        d=CheckDisplay(s,"xeovo",targets[:3],True,opts,console=c,clock=lambda:154.0)
+        d.started=145
+        with d:
+            for index,name in enumerate(targets[:3]):
+                d.begin(name)
+                d.finish(name,22 if index==1 else 0,.25,saved=True)
+            d.end()
+capture("check-dumb-terminal",dumb_check,240,50,color=False,ascii=True,dumb=True)
+
+long_completed=replace(completed,
+    recent_pass=tuple(n[len(long_group)+1:] for n in long_targets[400:410]),
+    recent_fail=tuple(n[len(long_group)+1:] for n in long_targets[410:420]))
+capture("dashboard-completed-long-name",
+        lambda c,s:dashboard(c,s,long_completed,long_targets,long_group),80,24)
 print(f"C04 captures: {out}")
