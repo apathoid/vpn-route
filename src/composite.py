@@ -174,6 +174,7 @@ def compile_policy(policy_file, lookup, workdir, resolver, *, adapters=None):
     compilers = {'wireguard': parse_wg}
     compilers.update(adapters or {})
     manifest_connections = {}
+    proxy_configs = {}
     for index, (label, profile) in enumerate(connections.items()):
         if profile not in lookup:
             error('missing referenced profile: ' + profile)
@@ -182,6 +183,8 @@ def compile_policy(policy_file, lookup, workdir, resolver, *, adapters=None):
             error(f'{kind} is not yet supported in composite routing (needs separate adapter); profile {profile}')
         target = workdir / (f'px-{index}.json' if kind == 'proxy' else f'wg-{index}.conf')
         manifest_connections[label] = compilers[kind](path, target, resolver)
+        if kind == 'proxy':
+            proxy_configs[label] = json.loads(target.read_text(encoding='utf-8'))
     if len({(c['endpoint'], c['port']) for c in manifest_connections.values()}) != 2:
         error('connections must have different endpoints')
     # No policy route can capture an endpoint; these must stay on the veth.
@@ -198,7 +201,7 @@ def compile_policy(policy_file, lookup, workdir, resolver, *, adapters=None):
         error('split destination not covered by peer AllowedIPs: ' + str(uncovered))
     try:
         dns, dns_paths = dns_contract_module().normalize_policy(
-            obj['dns'], manifest_connections, default, other, cidrs)
+            obj['dns'], manifest_connections, default, other, cidrs, proxy_configs=proxy_configs)
     except ValueError as exc:
         error(str(exc))
     # Make DNS route selection explicit and unambiguous.

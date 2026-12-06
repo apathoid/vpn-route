@@ -78,6 +78,7 @@ class CLITests(unittest.TestCase):
                 captured['stdin_closed'] = True
 
         class FakeGuardian:
+            pid = os.getpid()
             stdin = FakeStdin()
             def __init__(self, argv, **kwargs):
                 captured['vopono'] = argv
@@ -87,6 +88,7 @@ class CLITests(unittest.TestCase):
                 parts = __import__('shlex').split(argv[-1])
                 captured['session_args'] = parts
                 ready = conf.parent / 'session-ready'
+                (conf.parent / 'helper-ready').touch()
                 ready.touch()
                 # Open FIFO read-side asynchronously, exactly as the guardian
                 # does after its readiness marker is published.
@@ -137,9 +139,11 @@ class CLITests(unittest.TestCase):
         src = self.root / 'wireguard' / 'other.conf'
         src.write_text('[Interface]\nAddress=10.0.0.2/24\n[Peer]\nEndpoint = vpn.example:51888\n')
         class FakeGuardian:
+            pid = os.getpid()
             def __init__(self, argv, **kwargs):
                 self.stdin = mock.Mock()
                 config = Path(argv[argv.index('--custom')+1])
+                (config.parent/'helper-ready').touch()
                 (config.parent/'session-ready').touch()
                 import threading
                 def drain():

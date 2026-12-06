@@ -4,6 +4,10 @@ import importlib.util
 import io
 import json
 import os
+import shlex
+import socket
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -35,6 +39,307 @@ class CheckTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_isolated_check_uses_one_catalog_and_observes_cleanup_after_exit(self):
+        for cleanup_failed in (False, True):
+            with self.subTest(cleanup_failed=cleanup_failed):
+                session = {"namespace": "fixture"}
+
+                @contextlib.contextmanager
+                def tunnel(*args):
+                    yield session
+                    if cleanup_failed:
+                        session["guardian_cleanup_failed"] = True
+
+                with mock.patch.object(m, "profiles", wraps=m.profiles) as discovery, \
+                     mock.patch.object(m, "tunnel_session", side_effect=tunnel), \
+                     mock.patch.object(m, "isolated_registration", return_value=contextlib.nullcontext()), \
+                     mock.patch.object(m, "run_user_application", return_value=0), \
+                     contextlib.redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(m.main(["check", "wrk"]), int(cleanup_failed))
+                    discovery.assert_called_once_with()
+                    self.assertEqual(m.run(["--isolated", "wrk", "--", "true"]), 0)
+                self.assertEqual("Tunnel cleanup failed" in log.getvalue(), cleanup_failed)
+
+    def test_group_passes_same_captured_catalog_and_continues_after_cleanup_failure(self):
+        expected = self.make_group()
+        calls = []
+
+        def launch(argv, *, entries, diagnostic):
+            calls.append((argv[1], entries))
+            if argv[1] == expected[0]:
+                diagnostic["cleanup_failed"] = True
+            return 0
+
+        with mock.patch.object(m, "profiles", wraps=m.profiles) as discovery, \
+             mock.patch.object(m, "run", side_effect=launch), \
+             contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(m.main(["check", "xeovo"]), 1)
+        discovery.assert_called_once_with()
+        self.assertEqual([name for name, _ in calls], expected)
+        self.assertTrue(all(entries is calls[0][1] for _, entries in calls))
+        self.assertIn("Tunnel cleanup failed", log.getvalue())
+        self.assertNotIn("connectivity check failed", log.getvalue())
+        self.assertIn("group xeovo: 4/5 passed, 1 failed", log.getvalue())
+
+    def test_shared_check_observes_disconnect_but_does_not_stop_manager(self):
+        for disconnected in (False, True):
+            conn = mock.Mock()
+            if disconnected:
+                conn.recv.return_value = b""
+            else:
+                conn.recv.side_effect = BlockingIOError
+            with self.subTest(disconnected=disconnected), \
+                 mock.patch.object(m, "profiles", wraps=m.profiles) as discovery, \
+                 mock.patch.object(m, "ensure_manager", return_value=(conn, {"namespace": "fixture"})), \
+                 mock.patch.object(m, "tunnel_session") as tunnel, \
+                 mock.patch.object(m, "run_user_application", return_value=0), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(m.main(["check", "--shared", "wrk"]), int(disconnected))
+                discovery.assert_called_once_with()
+                tunnel.assert_not_called()
+                conn.close.assert_called_once_with()
+
+    def test_check_timing_is_opt_in_and_does_not_include_credentials(self):
+        for enabled in ("0", "1"):
+            with mock.patch.dict(os.environ, {"VPN_ROUTE_DEBUG_TIMING": enabled}), \
+                 mock.patch.object(m, "run", return_value=0), \
+                 contextlib.redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(m.main(["check", "wrk"]), 0)
+            output = log.getvalue()
+            for stage in ("profile/discovery", "total"):
+                self.assertEqual(f"timing {stage} " in output, enabled == "1")
+            self.assertNotIn("secret", output)
+
+    def test_actual_session_timing_and_guardian_outcome_with_rootless_fixture(self):
+        self._exercise_actual_session()
+
+    def test_guardian_cleanup_failure_with_diagnostic_fifo_is_nonblocking(self):
+        # Exercise the actual check -> run -> tunnel_session teardown in a
+        # separate process so a regressed blocking reader cannot hang CI.
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "CheckTests._exercise_guardian_fifo"],
+            capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def _exercise_guardian_fifo(self):
+        self._exercise_actual_session(fifo=True)
+
+    def _exercise_actual_session(self, *, fifo=False):
+        runtime = self.root / "runtime"
+        runtime.mkdir(mode=0o700)
+        cases = ((0, 1, 1),) if fifo else ((0, 0, 0), (0, 1, 1), (22, 1, 22))
+        for app_status, guardian_status, expected in cases:
+            with self.subTest(app_status=app_status, guardian_status=guardian_status):
+                readers = set()
+
+                def launch(argv, **kwargs):
+                    # Fake only the external guardian; execute the actual
+                    # tunnel_session lifecycle, FIFO and runtime outcome path.
+                    args = shlex.split(argv[-1])
+                    self.assertEqual(args[-2:], ["hold", "--timing"])
+                    work = Path(args[2]).parent
+                    fd = os.open(args[7], os.O_RDONLY | os.O_NONBLOCK)
+                    readers.add(fd)
+                    (work / "helper-ready").touch()
+                    (work / "session-ready").touch()
+
+                    def finish():
+                        self.assertEqual(os.read(fd, 64), b"stop\n")
+                        if fifo:
+                            os.mkfifo(work / "privileged.log", 0o600)
+                        else:
+                            (work / "privileged.log").write_text(
+                                "secret-native-log\n"
+                                "vpn-route: timing teardown/forwarding 0.02s\n"
+                                "vpn-route: timing teardown/backend 0.13s\n"
+                                "vpn-route: timing teardown/interface 0.01s\n"
+                                "vpn-route: timing teardown/unknown 0.02s\n"
+                                "vpn-route: timing teardown/backend secret\n")
+                        os.close(fd)
+                        readers.remove(fd)
+                        return guardian_status
+
+                    guardian = mock.Mock(pid=os.getpid())
+                    guardian.poll.return_value = None
+                    guardian.wait.side_effect = finish
+                    return guardian
+
+                def prepare(src, work):
+                    return work / "config.conf", "192.0.2.1", 51820, "udp", ""
+
+                try:
+                    with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime),
+                            "VPN_ROUTE_SESSION_BIN": "/fixture/session",
+                            "VPN_ROUTE_VOPONO_BIN": "/fixture/vopono",
+                            "VPN_ROUTE_PROBE_URL": "", "VPN_ROUTE_DEBUG_TIMING": "1"}), \
+                         mock.patch.object(m, "read_wireguard", side_effect=prepare), \
+                         mock.patch.object(m.subprocess, "Popen", side_effect=launch), \
+                         mock.patch.object(m, "run_user_application", return_value=app_status), \
+                         contextlib.redirect_stderr(io.StringIO()) as log:
+                        self.assertEqual(m.main(["check", "wrk"]), expected)
+                    output = log.getvalue()
+                    for stage in ("profile/discovery", "profile/capture", "prepare/resolve",
+                                  "namespace/firewall/startup", "application", "teardown", "total"):
+                        self.assertRegex(output, rf"timing {stage} [0-9]+\.[0-9]{{3}}s")
+                    for stage in ("forwarding", "backend", "interface"):
+                        if fifo:
+                            self.assertNotIn(f"timing teardown/{stage}", output)
+                        else:
+                            self.assertRegex(output, rf"timing teardown/{stage} [0-9]+\.[0-9]{{2}}s")
+                    if fifo:
+                        self.assertIn("Namespace guardian cleanup failed", output)
+                        self.assertIn("wrk: FAIL", output)
+                    self.assertNotIn("timing teardown/unknown", output)
+                    self.assertEqual("Tunnel cleanup failed" in output, bool(guardian_status))
+                    self.assertEqual("connectivity check failed" in output, bool(app_status))
+                    self.assertNotIn("secret", output)
+                    self.assertFalse(readers)
+                finally:
+                    for fd in readers:
+                        os.close(fd)
+
+    def test_diagnostic_reader_rejects_nonregular_objects_in_subprocess(self):
+        regular = self.root / "regular"
+        regular.write_bytes(b"vpn-route: sing-box exited unexpectedly\n")
+        no_writer = self.root / "no-writer"
+        with_writer = self.root / "with-writer"
+        os.mkfifo(no_writer)
+        os.mkfifo(with_writer)
+        regular_link = self.root / "regular-link"
+        regular_link.symlink_to(regular)
+        fifo_link = self.root / "fifo-link"
+        fifo_link.symlink_to(no_writer)
+        socket_path = self.root / "socket"
+        # A writer with actual pending bytes must not turn a FIFO into a log.
+        with contextlib.ExitStack() as stack:
+            reader = os.open(with_writer, os.O_RDONLY | os.O_NONBLOCK)
+            stack.callback(os.close, reader)
+            writer = os.open(with_writer, os.O_WRONLY | os.O_NONBLOCK)
+            stack.callback(os.close, writer)
+            os.write(writer, regular.read_bytes())
+            sock = stack.enter_context(socket.socket(socket.AF_UNIX))
+            sock.bind(str(socket_path))
+            objects = [no_writer, with_writer, regular_link, fifo_link,
+                       self.root / "missing", self.root, socket_path, Path("/dev/null")]
+            program = r"""
+import importlib.util
+import os
+import sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("vpnroute_fixture", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+os.environ["VPN_ROUTE_DEBUG_TIMING"] = "1"
+for value in sys.argv[2:]:
+    path = Path(value)
+    assert m.read_diagnostic_tail(path) == b"", value
+    assert m.safe_startup_reason([path]) is None, value
+    m.emit_teardown_timings(path)
+"""
+            result = subprocess.run(
+                [sys.executable, "-c", program, str(MODULE), *map(str, objects)],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stderr, "")
+            # No diagnostic reader consumed bytes from the active FIFO.
+            self.assertEqual(os.read(reader, 4096), regular.read_bytes())
+
+    def test_diagnostic_reader_bounds_and_offsets(self):
+        path = self.root / "diagnostic.log"
+        data = b"old\n" + b"x" * 17000 + b"\nnew\n"
+        path.write_bytes(data)
+        self.assertEqual(m.read_diagnostic_tail(path), data[-16384:])
+        self.assertEqual(m.read_diagnostic_tail(path, offset=len(data)-4), b"new\n")
+        self.assertEqual(m.read_diagnostic_tail(path, offset=len(data)), b"")
+        self.assertEqual(m.read_diagnostic_tail(path, offset=len(data)+100), b"")
+        with mock.patch.object(m.os, "open", side_effect=PermissionError):
+            self.assertEqual(m.read_diagnostic_tail(path), b"")
+            self.assertIsNone(m.safe_startup_reason([path]))
+
+    def test_diagnostic_reader_closes_descriptor_on_error_and_success(self):
+        path = self.root / "diagnostic.log"
+        path.write_bytes(b"example")
+        real_open = os.open
+        for operation in (None, "fstat", "lseek", "read"):
+            with self.subTest(operation=operation):
+                opened = []
+
+                def track_open(*args, **kwargs):
+                    fd = real_open(*args, **kwargs)
+                    opened.append(fd)
+                    return fd
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(m.os, "open", side_effect=track_open))
+                    if operation:
+                        stack.enter_context(mock.patch.object(m.os, operation, side_effect=OSError))
+                    self.assertEqual(m.read_diagnostic_tail(path), b"" if operation else b"example")
+                self.assertEqual(len(opened), 1)
+                with self.assertRaises(OSError):
+                    os.fstat(opened[0])
+
+    def test_diagnostic_allowlists_priority_offsets_and_secrets(self):
+        path = self.root / "diagnostic.log"
+        old = b"vpn-route: sing-box exited unexpectedly\n"
+        path.write_bytes(old)
+        self.assertEqual(m.safe_startup_reason([path]), "sing-box exited unexpectedly")
+        self.assertIsNone(m.safe_startup_reason([path], offset=len(old)))
+        path.write_bytes(old + b"secret-native-output\n"
+                         b"vpn-route: namespace egress closure unconfirmed\n"
+                         b"vpn-route: backend process cleanup failed\n")
+        self.assertEqual(m.safe_startup_reason([path], offset=len(old)),
+                         "namespace egress closure unconfirmed")
+        path.write_bytes(old + b"vpn-route: backend process cleanup failed\n")
+        self.assertEqual(m.safe_startup_reason([path], offset=len(old)),
+                         "backend process cleanup failed")
+        path.write_bytes(old + b"secret-native-output\n"
+                         b"vpn-route: timing teardown/backend 0.12s\n"
+                         b"vpn-route: timing teardown/unknown 0.12s\n"
+                         b"vpn-route: timing teardown/backend secret\n")
+        self.assertIsNone(m.safe_startup_reason([path], offset=len(old)))
+        with mock.patch.dict(os.environ, {"VPN_ROUTE_DEBUG_TIMING": "1"}), \
+             contextlib.redirect_stderr(io.StringIO()) as log:
+            m.emit_teardown_timings(path)
+        self.assertEqual(log.getvalue(), "vpn-route: timing teardown/backend 0.12s\n")
+
+    def test_standalone_startup_diagnostics_keep_bounded_regular_log_only(self):
+        runtime = self.root / "runtime"
+        runtime.mkdir(mode=0o700)
+        for name, backend in (("wrk", "read_wireguard"), ("awg", "read_amneziawg")):
+            with self.subTest(name=name):
+                def launch(argv, **kwargs):
+                    work = Path(shlex.split(argv[-1])[2]).parent
+                    (work / "privileged.log").write_bytes(b"x" * 20000 + b"native diagnostic tail\n")
+                    # The other log was already opened by tunnel_session.
+                    # Replace its path with a symlink; never follow it.
+                    (work / "vopono.log").unlink()
+                    target = self.root / "outside.log"
+                    target.write_text("outside-secret")
+                    (work / "vopono.log").symlink_to(target)
+                    guardian = mock.Mock(pid=os.getpid(), stdin=None)
+                    guardian.poll.return_value = 1
+                    guardian.wait.return_value = 1
+                    return guardian
+
+                def prepare(src, work):
+                    return work / "config.conf", "192.0.2.1", 51820, "udp", ""
+
+                with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime),
+                        "VPN_ROUTE_SESSION_BIN": "/fixture/session",
+                        "VPN_ROUTE_VOPONO_BIN": "/fixture/vopono",
+                        "VPN_ROUTE_PROBE_URL": ""}), \
+                     mock.patch.object(m, backend, side_effect=prepare), \
+                     mock.patch.object(m.subprocess, "Popen", side_effect=launch), \
+                     mock.patch.object(m, "run_user_application") as app, \
+                     contextlib.redirect_stderr(io.StringIO()), \
+                     self.assertRaises(ValueError) as caught:
+                    m.main(["check", name])
+                app.assert_not_called()
+                message = str(caught.exception)
+                self.assertIn("native diagnostic tail", message)
+                self.assertNotIn("outside-secret", message)
+                self.assertLessEqual(len(message), 6100)
+
     def test_https_check_is_ephemeral_by_default_and_never_dumps_html(self):
         with mock.patch.object(m, 'run', return_value=0) as launch, \
              contextlib.redirect_stderr(io.StringIO()):
@@ -61,10 +366,17 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(params[params.index('--max-time') + 1], '12')
         self.assertEqual(params[-1], 'http://intranet.example/check')
 
-    def test_http_check_preserves_failures(self):
-        with mock.patch.object(m, 'run', return_value=22), \
-             contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(m.main(['check', 'wrk']), 22)
+    def test_connectivity_diagnostic_preserves_application_or_launcher_status(self):
+        # 22 is curl's HTTP failure; 2 can be a privileged entry rejection
+        # before curl runs. Neither status is reinterpreted by the check.
+        for status in (22, 2):
+            with self.subTest(status=status), \
+                 mock.patch.object(m, 'run', return_value=status), \
+                 contextlib.redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(m.main(['check', 'wrk']), status)
+            self.assertIn("connectivity check failed; see diagnostics above", log.getvalue())
+            self.assertNotIn("HTTP check failed", log.getvalue())
+            self.assertNotIn("see curl diagnostics", log.getvalue())
 
     def test_invalid_url_or_timeout_prevents_launch(self):
         invalid = ['ftp://server/file', 'https://u:p@example.com',

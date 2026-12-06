@@ -315,3 +315,11 @@ curl -4 --noproxy '*' --max-time 15 https://example.com/
 ```
 
 On DoH failure, name resolution fails (SERVFAIL) rather than leaking to a host/plaintext fallback. The supervisor cleans up if the DoH relay exits. `--no-nss-isolate` should not be used for composite split DNS.
+
+## Управляемые proxy-профили
+
+`vpn-route subscription add NAME` создаёт обычные логические профили NAME/slug в отдельном приватном XDG state, не в profileDir и не в Nix store. Ручные файлы не затрагиваются. Composite использует те же логические ссылки; удаление подписки не меняет policy. [Форматы, identity и конфликты](SUBSCRIPTIONS.md).
+
+### C02R: manual proxy compatibility
+
+Единый allowlist допускает native VMess/VLESS packet_encoding (включая пустое значение), пустой VLESS flow, TLS scalar/list options (versions, ALPN, ciphers, curves, handshake timeout, inline cert/key/pin), WS/HTTP/HTTPUpgrade/gRPC fields, gRPC permit_without_stream, native network list, multiplex и Shadowsocks UDP-over-TCP. Для ручного QUIC transport используется только UDP endpoint pin; у обычного stream transport — TCP. Native schema check остаётся обязательным для standalone. Не поддерживаются filesystem references, plugins, dial/routing overrides, TLS spoof/kernel acceleration, ECH (неявный DNS), non-Go TLS engines и неизвестные поля: они не входят в проверенную privileged/endpoint boundary. Это намеренно не полный passthrough исходного standalone JSON. Не все комбинации опций проверены реальными соединениями.

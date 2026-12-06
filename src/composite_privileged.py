@@ -17,10 +17,11 @@ import signal
 import subprocess
 import sys
 import time
+import threading
 
 
 def die(message):
-    raise RuntimeError('vpn-route composite: ' + message)
+    raise RuntimeError(message)
 
 
 def cmd(*args, capture=False, check=True):
@@ -69,11 +70,15 @@ def validate_proxy_runtime_config(config, peer, iface):
             die('unsafe composite proxy TUN configuration')
         outbound = config['outbounds'][0]
         contract.validate_outbound(outbound)
+        expected, _, _ = contract.tunnel_config(outbound, index)
+        if contract.canonical_json(config) != contract.canonical_json(expected):
+            die('unsafe composite proxy configuration')
+        contract.validate_endpoint_network(outbound, peer['network'])
         if (outbound['server'] != peer['endpoint'] or outbound['server_port'] != peer['port']):
             die('unsafe composite proxy endpoint mismatch')
         return True
     except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
-        die('unsafe composite proxy configuration: ' + str(exc))
+        die('unsafe composite proxy configuration')
 
 
 def host_forward_rules(connections, host_iface, tag):
@@ -101,15 +106,42 @@ def assert_backends_alive(proxy_processes, awg_processes):
         die('AmneziaWG process exited unexpectedly')
 
 
-def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes):
+START_EVENT = re.compile(rb'[+-][0-9]{4} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO sing-box started \([0-9]+(?:\.[0-9]+)?s\)')
+
+
+def scan_proxy_start(stream, started):
+    """Recognize only a complete native event; continuously discard logs."""
+    try:
+        with stream:
+            truncated = False
+            while not started.is_set():
+                line = stream.readline(4096)
+                if not line:
+                    return
+                complete = line.endswith(b'\n')
+                if complete and not truncated and START_EVENT.fullmatch(line[:-1]):
+                    started.set()
+                    break
+                truncated = not complete
+            while stream.read(65536):
+                pass
+    except OSError:
+        # No raw diagnostics. Missing event causes the existing startup failure.
+        pass
+
+
+def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes, *, captured, readers):
     """Start sing-box on a pre-authorized TUN without changing route tables.
 
     Pass a sealed in-memory config to avoid mutable user-owned config paths at
     the root execution boundary. Bind upstream dialing to the WAN veth.
     """
-    config = json.loads(Path(peer['config']).read_text(encoding='utf-8'))
+    # Production passes the object captured and validated before network effects.
+    config = captured
     validate_proxy_runtime_config(config, peer, iface)
     config['route']['default_interface'] = wan_iface
+    # Root-owned final config is checked and run with the same INFO threshold.
+    config['log']['level'] = 'info'
     encoded = (json.dumps(config, ensure_ascii=False, sort_keys=True)+'\n').encode('utf-8')
     if len(encoded) > 65536:
         die('oversized composite sing-box runtime configuration')
@@ -124,20 +156,32 @@ def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes):
         cmd_result = subprocess.run([singbox, 'check', '-c', fdpath], pass_fds=(fd,),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if cmd_result.returncode != 0:
-            die('sing-box rejected composite TUN config: ' + (cmd_result.stderr or cmd_result.stdout).strip())
-        proc = subprocess.Popen([singbox, 'run', '-c', fdpath], pass_fds=(fd,),
-                                stdin=subprocess.DEVNULL)
+            die('sing-box rejected composite TUN config')
+        proc = subprocess.Popen([singbox, '--disable-color', 'run', '-c', fdpath], pass_fds=(fd,),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proxy_processes.append(proc)
+        # The validated interface name belongs to this backend in the owned
+        # namespace. Register it before constructing/starting its reader:
+        # the native process may already have created the TUN.
+        created.append(iface)
     finally:
         os.close(fd)
-    proxy_processes.append(proc)
+    try:
+        started = threading.Event()
+        reader = threading.Thread(target=scan_proxy_start, args=(proc.stdout, started), daemon=True)
+        # Register before start so interruption cannot lose a started reader.
+        readers.append(reader)
+        reader.start()
+    except RuntimeError:
+        die('backend output reader startup failed')
     for _ in range(100):
         if proc.poll() is not None:
             die('sing-box exited before TUN initialization')
-        if cmd(ip, 'link', 'show', 'dev', iface, check=False).returncode == 0:
-            created.append(iface)
+        if (started.is_set() and cmd(ip, 'link', 'show', 'dev', iface, check=False).returncode == 0
+                and proc.poll() is None):
             return
         time.sleep(0.1)
-    die('sing-box TUN interface did not become ready: ' + iface)
+    die('sing-box TUN initialization timed out')
 
 
 def first_uncovered_route(destinations, allowed_ips):
@@ -376,6 +420,76 @@ def validate_compiled_config_files(connections, directory, invoking_uid):
         die('missing or duplicated compiled VPN configuration')
 
 
+def cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_iface,
+                    host, tag, created, processes, readers):
+    """Best-effort scoped teardown; report failures without skipping later actions."""
+    failed = False
+
+    def attempt(action, reason):
+        nonlocal failed
+        try:
+            action()
+            return True
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            failed = True
+            print('vpn-route composite: ' + reason, file=sys.stderr)
+            return False
+
+    attempt(lambda: subprocess.run(marker_command + [sys.executable, '-I', '-c',
+            'from pathlib import Path; import sys; Path(sys.argv[1]).unlink(missing_ok=True)',
+            str(ready_file)], check=True), 'unable to revoke helper readiness')
+    if guard_installed:
+        def close_egress():
+            try:
+                cmd(nft, 'insert', 'rule', 'inet', 'vpn_route_guard', 'output',
+                    'counter', 'drop', 'comment', '"vpn-route:teardown"')
+            except (OSError, subprocess.SubprocessError):
+                cmd(ip, 'link', 'set', 'dev', wan_iface, 'down')
+        attempt(close_egress, 'namespace egress closure unconfirmed')
+
+    # Remove the scoped WAN exceptions before waiting on any backend.
+    def remove_forwarding():
+        ruleset = json.loads(host(nft, '-j', '-a', 'list', 'chain', 'inet', 'filter', 'forward', capture=True))
+        for item in ruleset.get('nftables', []):
+            rule = item.get('rule', {})
+            if str(rule.get('comment', '')).startswith(tag+':'):
+                attempt(lambda: host(nft, 'delete', 'rule', 'inet', 'filter', 'forward',
+                                    'handle', str(rule['handle'])), 'scoped forwarding cleanup failed')
+    if guard_installed:
+        attempt(remove_forwarding, 'scoped forwarding cleanup failed')
+
+    def stop(proc):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    for proc in processes:
+        if proc is not None:
+            attempt(lambda: stop(proc), 'backend cleanup failed')
+    for reader in readers:
+        try:
+            reader.join(timeout=3)
+            incomplete = reader.is_alive()
+        except RuntimeError:
+            # Thread.start may have failed before the thread was launched.
+            # Do not let join failure skip other readers or interface cleanup.
+            incomplete = True
+        if incomplete:
+            failed = True
+            print('vpn-route composite: backend output cleanup incomplete', file=sys.stderr)
+    for iface in reversed(created):
+        def remove_interface():
+            if cmd(ip, 'link', 'show', 'dev', iface, check=False).returncode == 0:
+                cmd(ip, 'link', 'del', 'dev', iface)
+        attempt(remove_interface, 'interface cleanup failed')
+    if failed:
+        die('runtime cleanup incomplete')
+
+
 def main():
     if len(sys.argv) != 6 or sys.argv[1] != 'composite' or os.geteuid() != 0:
         die('usage: composite-privileged composite CONFIG none 1 both')
@@ -408,7 +522,8 @@ def main():
     directory = file.parent
     if directory.is_symlink() or directory.stat().st_uid != int(invoking_uid) or (directory.stat().st_mode & 0o777) != 0o700:
         die('unsafe runtime directory')
-    plan = json.loads(file.read_text(encoding='utf-8'))
+    contract = proxy_contract_module()
+    plan = contract.strict_json(contract.capture_private_file(file, int(invoking_uid), 1024 * 1024))
     if set(plan) != {'version','default','split','routes','connections','dns'} or type(plan['version']) is not int or plan['version'] != 1:
         die('invalid manifest keys')
     connections = plan['connections']
@@ -436,6 +551,7 @@ def main():
         return value
     validate_compiled_config_files(connections, directory, invoking_uid)
     ifaces = {}
+    captured_proxies = {}
     for i, (role, peer) in enumerate(connections.items()):
         if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', role)
                 or set(peer) != {'kind', 'config', 'endpoint', 'port', 'network', 'addresses', 'mtu', 'allowed', 'dns'}
@@ -446,8 +562,8 @@ def main():
         if type(peer['port']) is not int or not 1 <= peer['port'] <= 65535:
             die('invalid transport port')
         conf = Path(peer['config'])
-        content = conf.read_text(encoding='utf-8')
         if peer['kind'] != 'proxy':
+            content = conf.read_text(encoding='utf-8')
             # Pin-check actual config. `wg setconf` never runs shell hooks.
             actual = [line.split('=', 1)[1].strip() for line in content.splitlines()
                       if re.match(r'^\s*Endpoint\s*=', line, re.I)]
@@ -471,7 +587,9 @@ def main():
         if peer['kind'] == 'proxy':
             proxy_index = Path(peer['config']).stem.split('-')[-1]
             ifaces[role] = f'vrpx{proxy_index}'
-            validate_proxy_runtime_config(json.loads(content),peer,ifaces[role])
+            config = contract.strict_json(contract.capture_private_file(conf, int(invoking_uid)))
+            validate_proxy_runtime_config(config, peer, ifaces[role])
+            captured_proxies[role] = config
         else:
             ifaces[role] = (f'vrag{namespace[5:11]}{i}' if peer['kind'] == 'amneziawg'
                             else f'vrwg{i}')
@@ -498,7 +616,7 @@ def main():
     # canonical, with no implicit host DNS lookup or fallback.
     try:
         normalized_dns, desired_dns_routes = dns_contract_module().normalize_policy(
-            dns, connections, plan['default'], plan['split'], routes)
+            dns, connections, plan['default'], plan['split'], routes, proxy_configs=captured_proxies)
     except (ValueError, TypeError, KeyError) as exc:
         die('unsafe DNS policy: ' + str(exc))
     if normalized_dns != dns:
@@ -538,32 +656,14 @@ def main():
     proxy_processes = []
     dns_process = None
     doh_processes = []
+    guard_installed = False
 
-    def cleanup():
-        nonlocal dns_process
-        if dns_process is not None:
-            dns_process.terminate()
-            try: dns_process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                dns_process.kill(); dns_process.wait()
-        for proc in reversed(doh_processes + proxy_processes + awg_processes):
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill(); proc.wait()
-        for iface in reversed(created):
-            if cmd(ip, 'link', 'show', 'dev', iface, check=False).returncode == 0:
-                cmd(ip, 'link', 'del', 'dev', iface, check=False)
-        try:
-            ruleset = json.loads(host(nft, '-j', '-a', 'list', 'chain', 'inet', 'filter', 'forward', capture=True))
-            handles = [rule['rule']['handle'] for rule in ruleset.get('nftables', [])
-                       if 'rule' in rule and str(rule['rule'].get('comment', '')).startswith(tag+':')]
-            for handle in handles:
-                host(nft, 'delete', 'rule', 'inet', 'filter', 'forward', 'handle', str(handle))
-        except (subprocess.CalledProcessError, KeyError, ValueError) as exc:
-            print(f'vpn-route: WARNING cleanup failed: {exc}', file=sys.stderr)
+    proxy_readers = []
+    ready_file = directory / 'helper-ready'
+    marker_command = [os.environ['VPN_ROUTE_SETPRIV'], '--reuid', invoking_uid,
+                      '--regid', os.environ['SUDO_GID'], '--clear-groups',
+                      '--bounding-set=-all', '--inh-caps=-all', '--ambient-caps=-all',
+                      '--no-new-privs']
 
     def terminate(signum, _frame):
         raise InterruptedError(f'signal {signum}')
@@ -574,6 +674,7 @@ def main():
         # Fail closed BEFORE installing host forwarding permissions.
         script = guard_script(ifaces, connections, wan_iface, plan['split'], routes, desired_dns_routes)
         subprocess.run([nft, '-f', '-'], input=script, text=True, check=True)
+        guard_installed = True
         # Install endpoint routes on veth even after the default VPN route changes.
         for peer in connections.values():
             cmd(ip, '-4', 'route', 'replace', f'{peer["endpoint"]}/32', 'via', gateway, 'dev', wan_iface)
@@ -582,7 +683,7 @@ def main():
             host(nft, *rule)
         for role, peer in connections.items():
             if peer['kind'] == 'proxy':
-                start_proxy(peer, ifaces[role], wan_iface, ip, singbox, created, proxy_processes)
+                start_proxy(peer, ifaces[role], wan_iface, ip, singbox, created, proxy_processes, captured=captured_proxies[role], readers=proxy_readers)
             else:
                 start_tunnel(peer, ifaces[role], ip, wg, awg, awg_go, created, awg_processes)
         cmd(ip, '-4', 'route', 'replace', 'default', 'dev', ifaces[plan['default']])
@@ -608,10 +709,13 @@ def main():
         time.sleep(0.2)
         if dns_process.poll() is not None:
             die('DNS forwarder failed to start')
-        # Detect an already-dead resolver before advertising readiness.
-        ready_file = directory / 'helper-ready'
-        ready_file.touch(mode=0o600)
-        os.chmod(ready_file, 0o600)
+        # Detect any already-dead required process before advertising readiness.
+        assert_backends_alive(proxy_processes, awg_processes)
+        if any(process.poll() is not None for process in doh_processes):
+            die('DoH forwarder exited unexpectedly')
+        subprocess.run(marker_command + [sys.executable, '-I', '-c',
+                        'import os,sys; os.umask(0o077); from pathlib import Path; Path(sys.argv[1]).touch(mode=0o600)',
+                        str(ready_file)], check=True)
         while True:
             assert_backends_alive(proxy_processes, awg_processes)
             if any(process.poll() is not None for process in doh_processes):
@@ -624,12 +728,22 @@ def main():
             if ready:  # supervisor wrote stop or closed control FIFO
                 break
     finally:
-        cleanup()
+        # A second signal must not interrupt the safety operations.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_iface,
+                        host, tag, created, [dns_process] + list(reversed(doh_processes + proxy_processes + awg_processes)),
+                        proxy_readers)
 
 
-if __name__ == '__main__':
+def entrypoint():
     try:
         main()
     except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError, InterruptedError) as exc:
         print('vpn-route composite:', exc, file=sys.stderr)
-        sys.exit(1)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(entrypoint())

@@ -22,6 +22,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import stat
 from urllib.parse import urlsplit
 
 KINDS = {"vmess", "vless", "trojan", "shadowsocks"}
@@ -65,7 +67,7 @@ def composite_module():
     return module
 
 
-def profiles():
+def manual_profiles(*, allow_duplicates=False):
     """Discover profiles recursively under wireguard/, amneziawg/ and proxy/.
 
     The transport directory is not part of the public profile name:
@@ -93,10 +95,52 @@ def profiles():
                     continue
                 parts = (*folder.relative_to(base).parts, path.stem)
                 name = "/".join(parts)
+                if name in result and allow_duplicates:
+                    continue
                 if name in result:
                     fail(f"Duplicate profile name: {name} (across wireguard/, amneziawg/ and proxy/)")
                 detected = "amneziawg" if (kind == "wireguard" and is_amneziawg(path)) else kind
                 result[name] = (detected, path)
+    return dict(sorted(result.items()))
+
+
+def subscription_module():
+    # The packaged path is immutable. Source-tree invocation uses sibling modules.
+    directory = os.environ.get("VPN_ROUTE_SUBSCRIPTION_MODULES", str(Path(__file__).parent))
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    import subscriptions
+    return subscriptions
+
+
+def profiles():
+    result = manual_profiles()
+    subscriptions = subscription_module()
+    try:
+        store = subscriptions.SubscriptionStore(profile_dir())
+        names = store.names()
+    except (ValueError, OSError):
+        print("vpn-route: subscription state unavailable", file=sys.stderr)
+        return result
+    for name in names:
+        try:
+            document = store.load(name)
+            try:
+                subscriptions.validate_public_names(document)
+            except subscriptions.StateError:
+                print(f"vpn-route: subscription {name} has sensitive profile names; update or remove it", file=sys.stderr)
+                continue
+            managed = {name + "/" + slug: ("proxy", ProfileBytes(subscriptions.encode(entry["outbound"])))
+                       for slug, entry in document["profiles"].items()}
+        except FileNotFoundError:
+            continue
+        except (ValueError, OSError):
+            print(f"vpn-route: invalid subscription state: {name}", file=sys.stderr)
+            continue
+        collisions = result.keys() & managed.keys()
+        if collisions:
+            fail(f"Duplicate profile name: {min(collisions)} (manual and managed)")
+        result.update(managed)
     return dict(sorted(result.items()))
 
 
@@ -326,7 +370,7 @@ def compile_composite_proxy(src, target, resolver):
         fail('Proxy profile too large')
     module = proxy_contract_module()
     outbound, endpoint, port, network = module.prepare_outbound(
-        json.loads(src.read_text(encoding='utf-8')), resolver)
+        module.strict_json(src.read_bytes()), resolver)
     index = int(target.stem.rsplit('-', 1)[1])
     config, iface, address = module.tunnel_config(outbound, index)
     target.write_text(json.dumps(config, ensure_ascii=False, sort_keys=True) + "\n", encoding='utf-8')
@@ -337,48 +381,115 @@ def compile_composite_proxy(src, target, resolver):
 
 
 def read_proxy(src, directory):
-    obj = json.loads(src.read_text(encoding="utf-8"))
-    if not isinstance(obj, dict) or obj.get("type") not in KINDS:
-        fail("Proxy JSON must contain a sing-box vmess/vless/trojan/shadowsocks outbound")
-    host = obj.get("server")
-    if not isinstance(host, str) or not host:
-        fail("Proxy outbound requires server (hostname)")
-    port = valid_port(obj.get("server_port"))
-    protocol = obj["type"]
-    if protocol in ("vmess", "vless") and not isinstance(obj.get("uuid"), str):
-        fail(f"{protocol}: UUID missing")
-    if protocol == "trojan" and not isinstance(obj.get("password"), str):
-        fail("trojan: password missing")
-    if protocol == "shadowsocks" and (not isinstance(obj.get("password"), str) or not isinstance(obj.get("method"), str)):
-        fail("shadowsocks: method/password missing")
-    # Metadata is stripped before sing-box reads the config.
-    metadata = obj.pop("_vpn_route", {})
-    if not isinstance(metadata, dict) or set(metadata) - {"endpoint_network"}:
-        fail("_vpn_route supports only endpoint_network")
-    network = metadata.get("endpoint_network", "both" if protocol == "shadowsocks" else "tcp")
-    if network not in ("tcp", "udp", "both"):
-        fail("endpoint_network must be tcp, udp, or both")
-    # Explicit override is useful for non-TCP transports, e.g. UDP-only protocols.
-    ip = resolve_ipv4(host)
-    obj["server"] = ip
-    obj["tag"] = "tunnel"
-    config = {
-        "log": {"level": os.environ.get("VPN_ROUTE_LOG_LEVEL", "warn"), "timestamp": True},
-        "dns": {
-            "servers": [{"tag": "remote-dns", "type": "https", "server": "1.1.1.1", "server_port": 443,
-                         "tls": {"enabled": True, "server_name": "cloudflare-dns.com"}, "detour": "tunnel"}],
-            "final": "remote-dns", "strategy": "ipv4_only"
-        },
-        "inbounds": [{"type": "tun", "tag": "tun-in", "interface_name": "tun0", "address": ["172.19.0.1/30"],
-                       "auto_route": True, "auto_redirect": True, "strict_route": True, "stack": "system"}],
-        "outbounds": [obj],
-        "route": {"auto_detect_interface": True, "rules": [{"protocol": "dns", "action": "hijack-dns"}], "final": "tunnel"}
-    }
-    file = directory / "sing-box.json"
-    file.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    file.chmod(0o600)
-    subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"], "check", "-c", str(file)], check=True)
+    contract = proxy_contract_module()
+    try:
+        obj = contract.strict_json(src.read_bytes())
+        protocol = obj.get("type") if isinstance(obj, dict) else None
+        if protocol not in ("vless", "vmess", "trojan", "shadowsocks"):
+            fail("Invalid or unsupported proxy protocol")
+        outbound, ip, port, network = contract.prepare_outbound(obj, resolve_ipv4)
+        config = contract.standalone_config(outbound, os.environ.get("VPN_ROUTE_LOG_LEVEL", "warn"))
+        file = directory / "sing-box.json"
+        data = contract.canonical_json(config)
+        if len(data) > 65536:
+            fail("Proxy runtime configuration too large")
+        file.write_bytes(data)
+        file.chmod(0o600)
+    except (ValueError, TypeError, KeyError, OSError, AttributeError, RecursionError) as exc:
+        if str(exc) == "proxy endpoint resolution failed":
+            fail("proxy endpoint resolution failed")
+        fail("Invalid or unsupported proxy profile")
+    try:
+        subprocess.run([os.environ["VPN_ROUTE_SINGBOX_BIN"], "check", "-c", str(file)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (KeyError, OSError, subprocess.SubprocessError):
+        fail("Invalid or unsupported " + protocol + " profile (sing-box schema check)")
     return file, ip, port, network, "172.19.0.2"
+
+
+# Only fixed messages emitted by our code may cross the diagnostics boundary.
+# Do not redact arbitrary native output or replay a previous startup's log.
+SAFE_STARTUP_REASONS = (
+    "Composite profile: Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role",
+    "unsafe DNS policy: Composite DNS policy requires UDP but the selected proxy supports TCP only; use a DoH upstream for this VPN role",
+    "Composite profile: Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream",
+    "unsafe DNS policy: Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream",
+    "backend output reader startup failed",
+    "backend output cleanup incomplete",
+    "Profile changed during tunnel startup",
+    "Profile disappeared during tunnel startup",
+    "Invalid or unsupported proxy profile",
+    "Invalid or unsupported vless profile (sing-box schema check)",
+    "Invalid or unsupported vmess profile (sing-box schema check)",
+    "Invalid or unsupported trojan profile (sing-box schema check)",
+    "Invalid or unsupported shadowsocks profile (sing-box schema check)",
+    "invalid private proxy runtime configuration",
+    "privileged sing-box schema check failed",
+    "sing-box rejected composite TUN config",
+    "sing-box exited before TUN initialization",
+    "sing-box TUN initialization timed out",
+    "sing-box exited unexpectedly",
+    "unsafe composite proxy configuration",
+    "unsafe composite proxy endpoint mismatch",
+    "tunnel validation failed; application was NOT launched.",
+    "Namespace guardian did not become ready",
+    "Namespace guardian exited unexpectedly",
+    "privileged helper exited unexpectedly",
+    "helper readiness revoked",
+    "namespace egress closure unconfirmed",
+    "unable to revoke helper readiness",
+    "scoped forwarding cleanup failed",
+    "backend process cleanup failed",
+    "AmneziaWG interface cleanup failed",
+    "runtime cleanup incomplete",
+    "AmneziaWG process exited unexpectedly",
+    "amneziawg-go exited unexpectedly",
+    "sing-box process exited unexpectedly",
+    "DNS forwarder exited unexpectedly",
+    "DoH forwarder exited unexpectedly",
+    "proxy endpoint resolution failed",
+    "unsafe composite proxy TUN configuration",
+)
+
+
+def read_diagnostic_tail(path, *, offset=0):
+    """Best-effort bounded read of a regular diagnostic file, without FIFO waits."""
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return b""
+        end = os.lseek(fd, 0, os.SEEK_END)
+        if offset >= end:
+            return b""
+        os.lseek(fd, max(offset, end - 16384), os.SEEK_SET)
+        return os.read(fd, 16384)
+    except OSError:
+        return b""
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def safe_startup_reason(paths, *, offset=0):
+    allowed = {"vpn-route: " + reason: reason for reason in SAFE_STARTUP_REASONS}
+    allowed.update({reason: reason for reason in SAFE_STARTUP_REASONS})
+    allowed.update({"vpn-route composite: " + reason: reason for reason in SAFE_STARTUP_REASONS})
+    allowed.update({"vpn-route: Namespace guardian did not become ready: " + reason: reason
+                    for reason in SAFE_STARTUP_REASONS})
+    for path in paths:
+        data = read_diagnostic_tail(path, offset=offset).decode("utf-8", errors="replace")
+        reasons = [allowed[line] for line in reversed(data.splitlines()) if line in allowed]
+        # Do not let a generic final cleanup error hide the explicit failure
+        # of both egress protection operations in this same startup/log slice.
+        if "namespace egress closure unconfirmed" in reasons:
+            return "namespace egress closure unconfirmed"
+        if reasons:
+            return reasons[0]
+    return None
 
 
 def encode_command(argv):
@@ -439,6 +550,31 @@ def process_identity(pid):
         return int(fields[19])  # /proc/PID/stat field 22: starttime
     except (OSError, ValueError, IndexError):
         return None
+
+
+def session_alive(metadata):
+    """Observe the existing guardian, never create a second supervisor."""
+    pid = metadata.get("guardian_pid")
+    if pid is None:
+        return True  # legacy isolated status records / rootless fixtures
+    ticks = process_identity(pid) if type(pid) is int and pid > 0 else None
+    return (ticks is not None
+            and ticks == metadata.get("guardian_start_ticks")
+            and isinstance(metadata.get("guardian_ready"), str)
+            and Path(metadata["guardian_ready"]).is_file()
+            and ("guardian_helper_ready" not in metadata or
+                 (isinstance(metadata["guardian_helper_ready"], str) and
+                  Path(metadata["guardian_helper_ready"]).is_file())))
+
+
+def session_failure_reason(metadata):
+    marker = metadata.get("guardian_ready")
+    if marker:
+        directory = Path(marker).parent
+        reason = safe_startup_reason([directory / "privileged.log", directory / "vopono.log"])
+        if reason:
+            return reason
+    return "Namespace guardian exited unexpectedly"
 
 
 def namespace_exists(namespace):
@@ -508,6 +644,7 @@ def isolated_status():
                      and type(data.get("port")) is int
                      and isinstance(data.get("ip"), str)
                      and process_identity(pid) == data.get("start_ticks")
+                     and session_alive(data)
                      and namespace_exists(namespace))
             if valid:
                 active.append(data)
@@ -544,20 +681,64 @@ def shared_status():
             continue
     return active
 
+class ProfileBytes:
+    """Immutable content used by both digest and the existing profile compilers."""
+    def __init__(self, data, dependencies=None):
+        self.data = bytes(data)
+        self.dependencies = dependencies if dependencies is not None else {}
+
+    def read_bytes(self):
+        return self.data
+
+    def read_text(self, encoding="utf-8"):
+        return self.data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+
+    def stat(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(st_size=len(self.data))
+
+
+def capture_bytes(source):
+    if isinstance(source, ProfileBytes):
+        return source
+    with source.open("rb") as stream:
+        data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        fail("Profile exceeds 1 MiB")
+    return ProfileBytes(data)
+
+
+def capture_profile(kind, source, entries=None):
+    if isinstance(source, ProfileBytes) and (kind != "composite" or source.dependencies):
+        return source
+    captured = capture_bytes(source)
+    if kind != "composite":
+        return captured
+    document = json.loads(captured.read_text())
+    refs = document.get("connections") if isinstance(document, dict) else None
+    if not isinstance(refs, dict) or len(refs) != 2 or not all(isinstance(v, str) for v in refs.values()):
+        fail("Invalid composite dependencies")
+    known = profiles() if entries is None else entries
+    dependencies = {}
+    for reference in refs.values():
+        if reference not in known or known[reference][0] == "composite":
+            fail("Missing or unsupported composite dependency: " + reference)
+        dep_kind, dep_source = known[reference]
+        dependencies[reference] = (dep_kind, capture_bytes(dep_source))
+    return ProfileBytes(captured.data, dependencies)
+
+
 def profile_digest(path):
+    if not isinstance(path, ProfileBytes):
+        kind = "composite" if path.is_relative_to(profile_dir() / "routes") else "ordinary"
+        path = capture_profile(kind, path)
     digest = hashlib.sha256(path.read_bytes())
-    # Shared composite sessions must notice changes to either referenced VPN.
-    if path.parent == profile_dir() / "routes" or "routes" in path.relative_to(profile_dir()).parts[:1]:
-        document = json.loads(path.read_text(encoding="utf-8"))
-        if document.get("version") == 1 and isinstance(document.get("connections"), dict):
-            known = profiles()
-            for reference in sorted(document["connections"].values()):
-                if not isinstance(reference, str) or reference not in known:
-                    fail("Missing composite dependency: " + str(reference))
-                # Hash contents, name and type: replacing an endpoint profile
-                # is not allowed to silently reuse an old shared namespace.
-                kind, src = known[reference]
-                digest.update(reference.encode()); digest.update(kind.encode()); digest.update(src.read_bytes())
+    # Preserve the existing digest format for unchanged manual profiles.
+    if path.dependencies:
+        document = json.loads(path.read_text())
+        for reference in sorted(document["connections"].values()):
+            kind, src = path.dependencies[reference]
+            digest.update(reference.encode()); digest.update(kind.encode()); digest.update(src.read_bytes())
     return digest.hexdigest()
 
 
@@ -615,10 +796,47 @@ def run_user_application(namespace, app):
             signal.signal(signal.SIGINT, previous)
 
 
+def timing_start():
+    return time.monotonic() if os.environ.get("VPN_ROUTE_DEBUG_TIMING") == "1" else None
+
+
+def timing_end(stage, started_at):
+    if started_at is not None:
+        try:
+            print(f"vpn-route: timing {stage} {time.monotonic()-started_at:.3f}s",
+                  file=sys.stderr)
+        except OSError:
+            # Opt-in diagnostics must not change the execution outcome.
+            pass
+
+
+def emit_teardown_timings(path):
+    if os.environ.get("VPN_ROUTE_DEBUG_TIMING") != "1":
+        return
+    # The existing private helper log may contain native output. Never
+    # replay it: accept only the fixed stage names and numeric durations.
+    try:
+        for line in read_diagnostic_tail(path).splitlines():
+            if re.fullmatch(rb"vpn-route: timing teardown/(?:forwarding|backend|interface) [0-9]{1,12}\.[0-9]{2}s", line):
+                print(line.decode("ascii"), file=sys.stderr)
+    except OSError:
+        pass
+
+
+@contextlib.contextmanager
+def timing_stage(stage):
+    started_at = timing_start()
+    try:
+        yield
+    finally:
+        timing_end(stage, started_at)
+
+
 @contextlib.contextmanager
 def tunnel_session(name, kind, src, owner_pid):
     os.umask(0o077)
-    started_at = time.monotonic()
+    started_at = timing_start()
+    src = capture_profile(kind, src)
     with tempfile.TemporaryDirectory(prefix="vpn-route-tunnel-", dir=runtime_dir()) as tmp:
         work = Path(tmp)
         if kind == "composite":
@@ -631,7 +849,7 @@ def tunnel_session(name, kind, src, owner_pid):
                     config_name=target.name, metadata_name=target.stem + ".meta.json",
                     details=True)
             conf, plan = module.compile_policy(
-                src, profiles(), work, resolve_ipv4,
+                src, src.dependencies, work, resolve_ipv4,
                 adapters={"amneziawg": awg_adapter, "proxy": compile_composite_proxy})
             ip, port, network, dns = "none", 1, "both", "127.0.0.1"
         elif kind == "wireguard":
@@ -644,8 +862,8 @@ def tunnel_session(name, kind, src, owner_pid):
         # category "proxy". Persist it while the original profile is present.
         protocol = (json.loads(conf.read_text(encoding="utf-8"))["outbounds"][0]["type"]
                     if kind == "proxy" else "composite" if kind == "composite" else kind)
-        if os.environ.get("VPN_ROUTE_DEBUG_TIMING") == "1":
-            print(f"vpn-route: prepare/resolve {time.monotonic()-started_at:.3f}s", file=sys.stderr)
+        timing_end("prepare/resolve", started_at)
+        started_at = timing_start()
         namespace = "vo_vr" + secrets.token_hex(3)
         actual_namespace = f"{namespace}-u{os.getuid()}"
         # Network readiness is indicated by installed kill switch + helper.
@@ -656,6 +874,8 @@ def tunnel_session(name, kind, src, owner_pid):
         os.mkfifo(stop_fifo, 0o600)
         cmd = [os.environ["VPN_ROUTE_SESSION_BIN"], kind, str(conf), ip, str(port), network,
                probe_url, str(stop_fifo), str(owner_pid), "hold"]
+        if started_at is not None and kind != "composite":
+            cmd.append("--timing")
         vopono = [os.environ["VPN_ROUTE_VOPONO_BIN"], "exec", "--firewall", "nftables",
                   "--disable-ipv6", "--custom-netns-name", namespace]
         if kind == "wireguard":
@@ -669,58 +889,125 @@ def tunnel_session(name, kind, src, owner_pid):
                           if kind == "composite" else f"{ip}:{port} ({network})")
         print(f"vpn-route: {name} [{kind}] {endpoint_label}, namespace {namespace}", file=sys.stderr)
         vopono_log = work / "vopono.log"
-        with vopono_log.open("wb") as log:
-            guardian = subprocess.Popen(vopono, stdin=subprocess.PIPE,
-                                        stdout=log, stderr=subprocess.STDOUT,
-                                        start_new_session=True)
+        guardian = None
         stop_fd = None
+        session_metadata = None
+        # A SIGTERM delivered while Popen returns must not strand the child
+        # before the enclosing cleanup owns its handle.
+        deferred = False
+        previous = None
+        def defer_term(_sig, _frame):
+            nonlocal deferred
+            deferred = True
         try:
+            if (threading.current_thread() is threading.main_thread()
+                    and callable(signal.getsignal(signal.SIGTERM))):
+                previous = signal.signal(signal.SIGTERM, defer_term)
+            try:
+                with vopono_log.open("wb") as log:
+                    guardian = subprocess.Popen(vopono, stdin=subprocess.PIPE,
+                                                stdout=log, stderr=subprocess.STDOUT,
+                                                start_new_session=True)
+            finally:
+                if previous is not None:
+                    signal.signal(signal.SIGTERM, previous)
+            if deferred:
+                signal.raise_signal(signal.SIGTERM)
             deadline = time.monotonic() + 105
             ready_file = work / "session-ready"
             while time.monotonic() < deadline:
                 if guardian.poll() is not None:
                     break
-                if ready_file.is_file():
+                if stop_fd is None:
                     try:
                         stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
-                        break
                     except OSError as exc:
                         if exc.errno != errno.ENXIO:
                             raise
+                if stop_fd is not None and ready_file.is_file() and (work / "helper-ready").is_file():
+                    break
                 time.sleep(0.1)
-            if stop_fd is None:
+            if (stop_fd is None or guardian.poll() is not None or not ready_file.is_file()
+                    or not (work / "helper-ready").is_file()):
+                if kind in ("proxy", "composite"):
+                    reason = safe_startup_reason([work / "privileged.log", vopono_log])
+                    fail("Namespace guardian did not become ready" + (": " + reason if reason else ""))
                 diagnostics = []
                 for path in (work / "privileged.log", vopono_log):
-                    if path.is_file():
-                        diagnostics.append(f"{path.name}:\n" + path.read_text(errors="replace")[-6000:])
+                    data = read_diagnostic_tail(path)
+                    if data:
+                        diagnostics.append(f"{path.name}:\n" + data.decode("utf-8", errors="replace")[-6000:])
                 fail("Namespace guardian did not become ready. " + "\n".join(diagnostics))
             print(f"vpn-route: tunnel ready ({kind} {endpoint_label})", file=sys.stderr)
-            if os.environ.get("VPN_ROUTE_DEBUG_TIMING") == "1":
-                print(f"vpn-route: namespace/firewall/startup {time.monotonic()-started_at:.3f}s", file=sys.stderr)
-            yield {"namespace": actual_namespace, "profile": name, "kind": kind,
+            timing_end("namespace/firewall/startup", started_at)
+            session_metadata = {"namespace": actual_namespace, "profile": name, "kind": kind,
                    "protocol": protocol, "ip": ip, "port": port, "network": network,
-                   "endpoint_summary": endpoint_label}
+                   "endpoint_summary": endpoint_label,
+                   "guardian_pid": guardian.pid,
+                   "guardian_start_ticks": process_identity(guardian.pid),
+                   "guardian_ready": str(ready_file),
+                   "guardian_helper_ready": str(work / "helper-ready")}
+            yield session_metadata
         finally:
-            if stop_fd is not None:
+            teardown_started = timing_start()
+            if guardian is not None:
+                # A revoking guardian may already have closed its stop reader.
+                # In that case EPIPE is not permission to kill vopono while
+                # its privileged helper is still shutting down.
+                cleanup_signals = {}
+                if threading.current_thread() is threading.main_thread():
+                    for sig in (signal.SIGINT, signal.SIGTERM):
+                        cleanup_signals[sig] = signal.signal(sig, signal.SIG_IGN)
                 try:
-                    os.write(stop_fd, b"stop\n")
-                except OSError:
-                    pass
-                os.close(stop_fd)
-            if guardian.stdin is not None:
-                guardian.stdin.close()
-            try:
-                guardian.wait(timeout=12)
-            except subprocess.TimeoutExpired:
-                guardian.terminate()
-                try:
-                    guardian.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    guardian.kill()
-                    guardian.wait()
+                    observed = stop_fd is not None or (work / "owner.fifo").is_fifo()
+                    # Use the old pre-guardian grace period to discover a late
+                    # FIFO reader; don't kill a guardian once it owns a helper.
+                    until = time.monotonic() + 12
+                    while stop_fd is None and guardian.poll() is None:
+                        try:
+                            stop_fd = os.open(stop_fifo, os.O_WRONLY | os.O_NONBLOCK)
+                            observed = True
+                        except OSError:
+                            observed = (work / "owner.fifo").is_fifo()
+                            if observed or time.monotonic() >= until:
+                                break
+                            time.sleep(0.1)
+                    if stop_fd is not None:
+                        try:
+                            os.write(stop_fd, b"stop\n")
+                        except OSError:
+                            pass
+                        os.close(stop_fd)
+                    if observed:
+                        # Keep the owner and runtime files alive through
+                        # helper cleanup. No forced timeout on active teardown.
+                        status = guardian.wait()
+                    else:
+                        # No guardian was observed within the grace period.
+                        if guardian.stdin is not None:
+                            guardian.stdin.close()
+                        if guardian.poll() is None:
+                            guardian.terminate()
+                        try:
+                            status = guardian.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            guardian.kill()
+                            status = guardian.wait()
+                    if guardian.stdin is not None and observed:
+                        guardian.stdin.close()
+                    if status:
+                        if session_metadata is not None:
+                            session_metadata["guardian_cleanup_failed"] = True
+                        reason = safe_startup_reason([work / "privileged.log", vopono_log])
+                        print("vpn-route: " + (reason or "Namespace guardian cleanup failed"), file=sys.stderr)
+                    emit_teardown_timings(work / "privileged.log")
+                finally:
+                    for sig, handler in cleanup_signals.items():
+                        signal.signal(sig, handler)
+                    timing_end("teardown", teardown_started)
 
 
-def connect_manager(path, timeout=1.0, *, purpose="attach"):
+def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None):
     """Open a typed session. Only `attach` holds the shared namespace alive.
 
     Send the purpose before receiving metadata: a status/control socket must
@@ -735,9 +1022,11 @@ def connect_manager(path, timeout=1.0, *, purpose="attach"):
         # The directory is private, and Linux peer credentials check guards
         # against an unexpected server even if the socket was replaced.
         peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-        _pid, uid, _gid = struct.unpack("3i", peer)
+        pid, uid, _gid = struct.unpack("3i", peer)
         if uid != os.getuid():
             fail("Shared manager belongs to a different UID")
+        if expected_pid is not None and pid != expected_pid:
+            fail("Shared startup socket belongs to another manager")
         conn.sendall((purpose + "\n").encode("ascii"))
         line = bytearray()
         while not line.endswith(b"\n") and len(line) < 8192:
@@ -757,59 +1046,123 @@ def connect_manager(path, timeout=1.0, *, purpose="attach"):
         raise
 
 
+SHARED_STARTUP_SECONDS = 110
+
+
+def socket_identity(path):
+    try:
+        info = path.lstat()
+        if not stat.S_ISSOCK(info.st_mode):
+            fail("Refusing non-socket manager path")
+        return info.st_dev, info.st_ino
+    except FileNotFoundError:
+        return None
+
+
+def unlink_owned_socket(path, identity):
+    if identity is not None and socket_identity(path) == identity:
+        path.unlink(missing_ok=True)
+
+
 def ensure_manager(name, kind, src):
     socket_path, lock_path, log_path = session_paths(name)
     digest = profile_digest(src)
-    # Synchronize startup across shells so one endpoint gets one tunnel.
+    # The per-profile lock covers failed startup cancellation/cleanup too.
     with lock_path.open("a+b") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        identity = socket_identity(socket_path)
         try:
             conn, data = connect_manager(socket_path)
             if data["digest"] != digest:
                 conn.close()
                 fail(f"Profile {name} changed while shared tunnel is active; close its apps and wait, or use --isolated")
             return conn, data
-        except (ConnectionError, FileNotFoundError, OSError):
-            if socket_path.is_symlink():
-                fail("Refusing symlinked manager socket")
-            socket_path.unlink(missing_ok=True)
-        # No live manager. The subprocess is deliberately detached and keeps
-        # all privileged network resources until the last attached client ends.
-        with log_path.open("ab") as log:
-            proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
-                                     "_manager", name, digest], stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=subprocess.STDOUT,
-                                    start_new_session=True, close_fds=True)
-        deadline = time.monotonic() + 110
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                break
-            if socket_path.exists():
-                try:
-                    return connect_manager(socket_path)
-                except (ConnectionError, OSError):
-                    pass
-            time.sleep(0.1)
-        diagnostics = log_path.read_text(errors="replace")[-6000:] if log_path.exists() else ""
-        fail(f"Shared tunnel {name} failed to start:\n{diagnostics}")
+        except (FileNotFoundError, ConnectionRefusedError):
+            unlink_owned_socket(socket_path, identity)
+        except (ConnectionError, OSError):
+            # A live manager may be withdrawing readiness. Do not unlink a
+            # socket merely because a greeting timed out or was refused.
+            fail("Shared tunnel is unavailable or shutting down; retry startup")
+
+        proc = None
+        attached = None
+        handed_off = False
+        cancelled = False
+        previous = {}
+        def request_cancel(_signum, _frame):
+            nonlocal cancelled
+            cancelled = True
+
+        # Defer asynchronous interruption across Popen and the greeting
+        # handoff so the just-created child is always accounted for.
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                previous[sig] = signal.signal(sig, request_cancel)
+        try:
+            deadline = time.monotonic() + SHARED_STARTUP_SECONDS
+            with log_path.open("ab") as log:
+                start_offset = log.seek(0, os.SEEK_END)
+                proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                                         "_manager", name, digest], stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT,
+                                        start_new_session=True, close_fds=True)
+            while not cancelled and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if socket_path.exists():
+                    try:
+                        attached, data = connect_manager(socket_path, expected_pid=proc.pid,
+                                                         timeout=min(1.0, max(0.01, deadline-time.monotonic())))
+                        if data.get("digest") != digest:
+                            fail("Profile changed during tunnel startup")
+                        if cancelled:
+                            break
+                        # A valid greeting from our child wins the deadline race.
+                        handed_off = True
+                        return attached, data
+                    except (ConnectionError, OSError):
+                        pass
+                time.sleep(0.1)
+            if cancelled:
+                fail("Shared tunnel startup cancelled")
+            reason = safe_startup_reason([log_path], offset=start_offset)
+            fail(f"Shared tunnel {name} failed to start" + (": " + reason if reason else ""))
+        finally:
+            try:
+                if not handed_off:
+                    if attached is not None:
+                        attached.close()
+                    if proc is not None and proc.poll() is None:
+                        print("vpn-route: cancelling shared startup; waiting for owned runtime cleanup", file=sys.stderr)
+                        proc.terminate()
+                        # Never release the startup lock while this child can
+                        # still publish a socket. Native cleanup may delay return.
+                        proc.wait()
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
 
 
 def manager_main(name, expected_digest):
     entries = profiles()
     if name not in entries:
-        fail(f"Unknown profile {name!r}")
+        fail("Profile disappeared during tunnel startup")
     kind, src = entries[name]
+    src = capture_profile(kind, src, entries)
     if profile_digest(src) != expected_digest:
         fail("Profile changed during tunnel startup")
     socket_path, _, _ = session_paths(name)
     with tunnel_session(name, kind, src, os.getpid()) as metadata:
-        metadata = {"ok": True, **metadata, "digest": expected_digest}
+        # Guardian identity remains internal, not part of the greeting.
+        session = metadata
+        metadata = {"ok": True, **{k: v for k, v in session.items() if not k.startswith("guardian_")}, "digest": expected_digest}
         greeting = (json.dumps(metadata) + "\n").encode()
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.setblocking(False)
         if socket_path.exists():
             fail("Manager socket already exists")
         server.bind(str(socket_path))
+        bound_identity = socket_identity(socket_path)
         os.chmod(socket_path, 0o600)
         server.listen(32)
         selector = selectors.DefaultSelector()
@@ -853,6 +1206,9 @@ def manager_main(name, expected_digest):
                     disconnect(conn)
                     return False
                 pending.pop(conn)
+                if not session_alive(session):
+                    disconnect(conn)
+                    fail(session_failure_reason(session))
                 try:
                     conn.sendall(greeting)
                 except OSError:
@@ -894,6 +1250,8 @@ def manager_main(name, expected_digest):
             if not 0 <= idle_seconds <= 86400:
                 fail("VPN_ROUTE_SHARED_IDLE_SECONDS must be between 0 and 86400")
             while True:
+                if not session_alive(session):
+                    fail(session_failure_reason(session))
                 now = time.monotonic()
                 for conn, (_data, accepted_at) in list(pending.items()):
                     if now - accepted_at >= handshake_seconds:
@@ -910,6 +1268,8 @@ def manager_main(name, expected_digest):
                 events = selector.select(timeout=timeout)
                 stop = False
                 for key, _mask in events:
+                    if not session_alive(session):
+                        fail(session_failure_reason(session))
                     if key.fileobj is server:
                         try:
                             conn, _ = server.accept()
@@ -928,7 +1288,9 @@ def manager_main(name, expected_digest):
                             except BlockingIOError:
                                 first = None
                             if first is not None:
-                                stop = serve(conn, first) or stop
+                                stop = serve(conn, first)
+                                if stop:
+                                    break
                         except OSError:
                             continue
                     else:
@@ -939,9 +1301,11 @@ def manager_main(name, expected_digest):
                             continue
                         except OSError:
                             received = b""
-                        stop = serve(conn, received) or stop
+                        stop = serve(conn, received)
+                        if stop:
+                            break
                 if stop:
-                    return 0
+                    break
                 if expired and not applications:
                     # Process the batch queued at the deadline, then expire.
                     # Repeated status calls must not postpone teardown.
@@ -952,11 +1316,14 @@ def manager_main(name, expected_digest):
             selector.unregister(server)
             selector.close()
             server.close()
-            socket_path.unlink(missing_ok=True)
-    return 0
+            unlink_owned_socket(socket_path, bound_identity)
+    # Control stop is an acceptance acknowledgement, not teardown proof.
+    # A manager with failed cleanup exits nonzero; the user app exit code is
+    # independent and remains untouched in the isolated path.
+    return 1 if session.get("guardian_cleanup_failed") else 0
 
 
-def run(argv):
+def run(argv, *, entries=None, diagnostic=None):
     if not argv:
         fail("Missing profile name")
     nss_isolate = None
@@ -970,24 +1337,53 @@ def run(argv):
         # Old tty flags are accepted but ignored: terminal always inherited.
     if not argv:
         fail("Missing profile")
-    entries = profiles()
+    if entries is None:
+        with timing_stage("profile/discovery"):
+            entries = profiles()
     name, app = select_profile(argv, entries)
     if app and app[0] == "--":
         app = app[1:]
     if not app:
         fail("Missing application command")
     kind, src = entries[name]
+    with timing_stage("profile/capture"):
+        src = capture_profile(kind, src, entries)
     app = app_command(app, nss_default(kind, nss_isolate), composite=(kind == "composite"))
     if shared:
-        conn, session = ensure_manager(name, kind, src)
+        with timing_stage("shared/admission"):
+            conn, session = ensure_manager(name, kind, src)
         try:
             print(f"vpn-route: reusing shared namespace {session['namespace']} ({name})", file=sys.stderr)
-            return run_user_application(session["namespace"], app)
+            with timing_stage("application"):
+                result = run_user_application(session["namespace"], app)
+            # Inspect only this attachment, not a log that a new manager may
+            # already have reused. No thread or modification of app TTY/exit.
+            try:
+                disconnected = not conn.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            except BlockingIOError:
+                disconnected = False
+            except OSError:
+                disconnected = True
+            if disconnected:
+                print("vpn-route: shared runtime disconnected while application was running", file=sys.stderr)
+                if diagnostic is not None:
+                    diagnostic["runtime_failed"] = True
+            return result
         finally:
             conn.close()
     with tunnel_session(name, kind, src, os.getpid()) as session:
         with isolated_registration(session):
-            return run_user_application(session["namespace"], app)
+            with timing_stage("application"):
+                result = run_user_application(session["namespace"], app)
+            if not session_alive(session):
+                print("vpn-route: " + session_failure_reason(session), file=sys.stderr)
+                if diagnostic is not None:
+                    diagnostic["runtime_failed"] = True
+    # The guardian outcome is populated only on context-manager exit. Keep
+    # it separate from the application exit code for ordinary run callers.
+    if diagnostic is not None and session.get("guardian_cleanup_failed"):
+        diagnostic["cleanup_failed"] = True
+    return result
 
 
 # Distinguish remote endpoint reachability (host-side ICMP) from actual
@@ -1072,13 +1468,17 @@ def check_endpoints(name, entries):
             result.extend((label, *point) for point in check_endpoints(ref, entries))
         return result
     if kind == "proxy":
-        data = json.loads(src.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("type") not in KINDS:
-            fail("Invalid proxy outbound")
-        host = data.get("server")
-        if not isinstance(host, str) or not host:
-            fail("Proxy outbound requires server (hostname)")
-        port = valid_port(data.get("server_port"))
+        try:
+            data = proxy_contract_module().strict_json(src.read_bytes())
+            if not isinstance(data, dict) or data.get("type") not in KINDS:
+                fail("Invalid proxy outbound")
+            host = data.get("server")
+            if not isinstance(host, str) or not host:
+                fail("Invalid proxy endpoint")
+            port = valid_port(data.get("server_port"))
+            return [(resolve_ipv4(host), port)]
+        except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError):
+            fail("Invalid or unresolved proxy endpoint")
     else:
         section = None
         matches = []
@@ -1153,13 +1553,25 @@ def check_profile(name, entries, options, url):
     mode = "--shared" if options.shared else "--isolated"
     print(f"vpn-route: checking {url} through {name} ({'shared' if options.shared else 'isolated'} tunnel)",
           file=sys.stderr)
-    result = run([mode, name, "--", *curl])
+    diagnostic = {}
+    result = run([mode, name, "--", *curl], entries=entries, diagnostic=diagnostic)
     if result:
-        print("vpn-route: HTTP check failed; see curl diagnostics above", file=sys.stderr)
+        print("vpn-route: connectivity check failed; see diagnostics above", file=sys.stderr)
+    if diagnostic.get("cleanup_failed"):
+        print("vpn-route: Tunnel cleanup failed", file=sys.stderr)
+        return result or 1
+    if diagnostic.get("runtime_failed"):
+        print("vpn-route: Tunnel runtime failed during check", file=sys.stderr)
+        return result or 1
     return result
 
 
 def check_vpn(argv):
+    with timing_stage("total"):
+        return _check_vpn(argv)
+
+
+def _check_vpn(argv):
     parser = help_parser("check")
     options = parser.parse_args(argv)
     if not 1 <= options.timeout <= 60:
@@ -1169,7 +1581,8 @@ def check_vpn(argv):
         fail("--ping-server cannot be combined with --url or --shared")
     # Validate all common inputs before starting the first group member.
     url = None if options.ping_server else check_url(options.url)
-    entries = profiles()
+    with timing_stage("profile/discovery"):
+        entries = profiles()
     name = profile_name(options.profile)
     targets, group = check_targets(name, entries, force_group=options.group)
     if not group:
@@ -1213,7 +1626,7 @@ def stop_shared(name):
         reply = json.loads(result)
         if not reply.get("ok"):
             fail(reply.get("error", "Unable to stop shared tunnel"))
-    print(f"vpn-route: stopped shared tunnel for {name}", file=sys.stderr)
+    print(f"vpn-route: shared tunnel stop requested for {name}", file=sys.stderr)
     return 0
 
 
@@ -1237,6 +1650,7 @@ def show_status(mode=None):
 
 # CLI commands and descriptions are shared by --help and the shell completers.
 COMMANDS = {
+    "subscription": "Manage HTTPS proxy subscriptions (manual synchronization)",
     "run": "Launch an application in a VPN namespace (shared by default)",
     "list": "List WireGuard, AmneziaWG, sing-box and composite profiles",
     "status": "Show active shared and isolated VPN namespaces",
@@ -1255,6 +1669,8 @@ RUN_OPTIONS = {
 
 
 def help_parser(command=None):
+    if command == "subscription":
+        return subscription_module().parser()
     if command is None:
         parser = argparse.ArgumentParser(
             prog="vpn-route",
@@ -1310,7 +1726,7 @@ def help_parser(command=None):
                 "Related environment variables:\n"
                 "  VPN_ROUTE_SHARED_IDLE_SECONDS   Shared idle timeout (default: 30)\n"
                 "  VPN_ROUTE_PROBE_URL             Optional VPN health check URL\n"
-                "  VPN_ROUTE_DEBUG_TIMING          Set to 1 to print startup timings\n"
+                "  VPN_ROUTE_DEBUG_TIMING          Set to 1 to print runtime stage timings\n"
                 "  VPN_ROUTE_LOG_LEVEL             sing-box logging level"
             ),
         )
@@ -1423,6 +1839,9 @@ def completion_profile_position(tokens, entries, for_stop=False):
 
 def completion_suggestions(previous_words):
     """Return (kind, token, description), using no DNS/sudo/network actions."""
+    if previous_words and previous_words[0] == "subscription":
+        module = subscription_module()
+        return module.completion(module.SubscriptionStore(profile_dir()), previous_words[1:])
     suggest_commands = [("word", key, description) for key, description in COMMANDS.items()]
     suggest_help = [("word", token, "Show help") for token in ("-h", "--help", "help")]
     try:
@@ -1495,13 +1914,26 @@ def main(argv=None):
         elif len(args) == 2 and args[1] in COMMANDS:
             help_parser(args[1]).print_help()
         else:
-            fail("Usage: vpn-route help [run|list|status|check|stop|gc]")
+            fail("Usage: vpn-route help [run|list|status|check|stop|gc|subscription]")
         return 0
     if args[0] == "_manager":
         if len(args) != 3:
             fail("Invalid manager invocation")
-        return manager_main(args[1], args[2])
+        # Only the detached manager owns this signal handler. SIGTERM unwinds
+        # existing context managers rather than killing a live namespace owner.
+        def cancel_manager(_signum, _frame):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            raise SystemExit(143)
+        previous = signal.signal(signal.SIGTERM, cancel_manager)
+        try:
+            return manager_main(args[1], args[2])
+        finally:
+            signal.signal(signal.SIGTERM, previous)
     command = args[0]
+    if command == "subscription":
+        return subscription_module().main(args[1:], profile_dir(),
+                                          lambda: set(manual_profiles(allow_duplicates=True)),
+                                          proxy_contract_module())
     if command == "run":
         # Help is only recognized in the run-option section, i.e. before
         # PROFILE. `vpn-route run example -- curl --help` must reach curl.

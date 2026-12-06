@@ -109,6 +109,7 @@ class AWGTests(unittest.TestCase):
         class FakeIn:
             def close(self): pass
         class FakeGuardian:
+            pid = os.getpid()
             stdin = FakeIn()
             def __init__(self, args, **kwargs):
                 captured["cmd"] = args
@@ -117,6 +118,7 @@ class AWGTests(unittest.TestCase):
                 session_args = split(args[-1])
                 conf = Path(session_args[2])
                 captured["kind"] = session_args[1]
+                (conf.parent / 'helper-ready').touch()
                 (conf.parent / 'session-ready').touch()
                 import threading
                 def consume():
@@ -177,7 +179,7 @@ class AWGTests(unittest.TestCase):
         self.assertIn('"$VPN_ROUTE_AWG" setconf "$awg_iface" "$config"', body)
         self.assertIn('route replace "$server_ip/32" via "$wan_gateway"', body)
         self.assertIn('route replace default dev "$awg_iface"', body)
-        self.assertIn('kill -TERM "$awg_pid"', body)
+        self.assertIn('stop_child "$awg_pid"', body)
         self.assertIn('oifname "$vpn_iface" accept', body)
 
 

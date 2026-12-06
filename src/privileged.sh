@@ -7,6 +7,37 @@ set -euo pipefail
 host_ip()  { "$VPN_ROUTE_NSENTER" --net=/proc/1/ns/net -- "$VPN_ROUTE_IP" "$@"; }
 host_nft() { "$VPN_ROUTE_NSENTER" --net=/proc/1/ns/net -- "$VPN_ROUTE_NFT" "$@"; }
 
+# Consume native logs privately. The only retained information is a root-only
+# marker for the untagged Box.Start completion event. Drain the pipe after it.
+scan_proxy_start() {
+  local marker="$1" line
+  local event='^[+-][0-9]{4} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO sing-box started \([0-9]+(\.[0-9]+)?s\)$'
+  while IFS= read -r line; do
+    if [[ "$line" =~ $event ]]; then
+      : > "$marker"
+      cat >/dev/null
+      return
+    fi
+  done
+}
+
+wait_proxy_tun() {
+  local pid="$1" marker="$2" attempt
+  for ((attempt=0; attempt<100; attempt++)); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo 'vpn-route: sing-box exited before TUN initialization' >&2
+      return 1
+    fi
+    if [[ -f "$marker" ]] && "$VPN_ROUTE_IP" link show dev tun0 >/dev/null 2>&1 &&
+       kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo 'vpn-route: sing-box TUN initialization timed out' >&2
+  return 1
+}
+
 if [[ "$(id -u)" != 0 || -z "${SUDO_UID:-}" || "$SUDO_UID" == 0 ]]; then
   echo 'vpn-route: expected sudo from an authorized non-root user' >&2
   exit 2
@@ -53,8 +84,16 @@ if [[ "${1:-}" == '--enter' ]]; then
     echo 'vpn-route: namespace not found' >&2
     exit 2
   fi
-  if ! "$VPN_ROUTE_IP" netns exec "$target_ns" "$VPN_ROUTE_NFT" list chain inet vpn_route_guard output >/dev/null; then
+  if ! guard="$("$VPN_ROUTE_IP" netns exec "$target_ns" "$VPN_ROUTE_NFT" -j list chain inet vpn_route_guard output)"; then
     echo 'vpn-route: refusing entry: namespace kill switch is missing' >&2
+    exit 2
+  fi
+  # Check the privileged guard, not a caller-owned readiness marker.
+  if ! "$VPN_ROUTE_JQ" -e '
+    any(.nftables[]; .chain? | select(.name == "output" and .policy == "drop"))
+    and (any(.nftables[]; .rule? | select(.comment == "vpn-route:teardown")) | not)
+  ' <<< "$guard" >/dev/null; then
+    echo 'vpn-route: refusing entry: namespace guard is not accepting applications' >&2
     exit 2
   fi
   user_groups="$(id -G "$SUDO_USER" | tr ' ' ',')"
@@ -72,18 +111,19 @@ fi
 # Remove rules left by crashed sessions, but only for the invoking UID and
 # only if their namespace no longer exists. Never flush the ruleset.
 cleanup_by_tag() {
-  local tag="$1" handles handle
+  local tag="$1" handles handle result=0
   handles="$(host_nft -j -a list chain inet filter forward 2>/dev/null |
     "$VPN_ROUTE_JQ" -r --arg prefix "$tag:" '
       .nftables[].rule?
       | select(.comment != null and (.comment | startswith($prefix)))
       | .handle
-    ' 2>/dev/null)" || return 0
+    ' 2>/dev/null)" || return 1
   while IFS= read -r handle; do
     if [[ "$handle" =~ ^[0-9]+$ ]]; then
-      host_nft delete rule inet filter forward handle "$handle" 2>/dev/null || true
+      host_nft delete rule inet filter forward handle "$handle" 2>/dev/null || result=1
     fi
   done <<< "$handles"
+  return "$result"
 }
 
 gc_stale() {
@@ -94,7 +134,7 @@ gc_stale() {
     [[ "$netns" =~ ^vo_vr[0-9a-f]{6}-u([0-9]+)$ ]] || continue
     [[ "${BASH_REMATCH[1]}" == "$SUDO_UID" ]] || continue
     if ! grep -Fxq -- "$netns" <<< "$current"; then
-      cleanup_by_tag "vpn-route:$netns"
+      cleanup_by_tag "vpn-route:$netns" || true
     fi
   done < <(host_nft -j -a list chain inet filter forward 2>/dev/null |
     "$VPN_ROUTE_JQ" -r '.nftables[].rule?.comment? // empty | capture("^vpn-route:(?<ns>vo_vr[0-9a-f]{6}-u[0-9]+):").ns' 2>/dev/null | sort -u)
@@ -115,8 +155,11 @@ if [[ "${1:-}" == composite ]]; then
   gc_stale
   exec "$VPN_ROUTE_PYTHON" "$VPN_ROUTE_COMPOSITE_HELPER" "$@"
 fi
-if (( $# != 5 )); then
-  echo 'Usage: privileged wireguard|amneziawg|proxy CONFIG IPv4 PORT tcp|udp|both' >&2
+debug_timing=false
+if (( $# == 6 )) && [[ "$6" == --timing ]]; then
+  debug_timing=true
+elif (( $# != 5 )); then
+  echo 'Usage: privileged wireguard|amneziawg|proxy CONFIG IPv4 PORT tcp|udp|both [--timing]' >&2
   exit 2
 fi
 kind="$1"; config="$2"; server_ip="$3"; server_port="$4"; network="$5"
@@ -164,6 +207,7 @@ link_detail="$(host_ip -d -o link show dev "$host_iface")"
 [[ "$link_detail" == *"link-netns $ns_name"* ]] || { echo 'Host veth is attached to a different namespace' >&2; exit 1; }
 host_nft -j list chain inet filter forward >/dev/null || { echo 'Host inet filter forward missing' >&2; exit 1; }
 
+root_proxy_dir=''
 wg_iface=''
 awg_iface=''
 awg_mtu=''
@@ -224,44 +268,161 @@ elif [[ "$kind" == wireguard ]]; then
   done < <("$VPN_ROUTE_WG" show "$wg_iface" endpoints)
   (( count == 1 )) || { echo 'Expected exactly one WireGuard peer' >&2; exit 1; }
 else
-  # Restrict root-run sing-box to its known generated TUN mode and pinned endpoint.
-  "$VPN_ROUTE_JQ" -e --arg ip "$server_ip" --argjson port "$server_port" '
-    (keys|sort) == ["dns","inbounds","log","outbounds","route"]
-    and (.inbounds|length == 1)
-    and .inbounds[0].type == "tun"
-    and .inbounds[0].interface_name == "tun0"
-    and .inbounds[0].address == ["172.19.0.1/30"]
-    and .inbounds[0].auto_route == true
-    and .inbounds[0].auto_redirect == true
-    and .inbounds[0].strict_route == true
-    and (.outbounds|length == 1)
-    and (.outbounds[0].type as $t | ["vless","vmess","trojan","shadowsocks"] | index($t) != null)
-    and .outbounds[0].tag == "tunnel"
-    and .outbounds[0].server == $ip
-    and .outbounds[0].server_port == $port
-    and .route.final == "tunnel"
-    and .route.auto_detect_interface == true
-    and (.dns.servers|length == 1)
-    and .dns.servers[0].detour == "tunnel"
-  ' "$config" >/dev/null || { echo 'Untrusted sing-box runtime configuration' >&2; exit 2; }
+  # Copy and validate once in a root-only directory. The same canonical bytes
+  # are checked and consumed by sing-box, never the caller-owned path.
+  root_proxy_dir="$(mktemp -d /run/vpn-route-proxy.XXXXXXXX)"
+  trap 'rm -f -- "$root_proxy_dir/config.json"; rmdir -- "$root_proxy_dir"' EXIT
+  "$VPN_ROUTE_PYTHON" -I "$VPN_ROUTE_PROXY_CONTRACT" "$config" "$root_proxy_dir/config.json" "$server_ip" "$server_port" "$network"
+  config="$root_proxy_dir/config.json"
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  "$VPN_ROUTE_SINGBOX" check -c "$config" >/dev/null 2>&1 || { echo 'vpn-route: privileged sing-box schema check failed' >&2; exit 2; }
 fi
 
 # All guarded resource modifications below are cleaned on normal exit or signal.
 rule_tag="vpn-route:$ns_name"
 sing_pid=''
 awg_pid=''
+guard_installed=false
+stop_child() {
+  local pid="$1" attempt job
+  # Only running/stopped jobs count. Completed jobs may remain in Bash's
+  # job table until wait. Signal by jobspec, not an arbitrary numeric PID.
+  if job=$(active_child_job "$pid"); then
+    kill -TERM "$job" 2>/dev/null || true
+    for ((attempt=0; attempt<30; attempt++)); do
+      if ! active_child_job "$pid" >/dev/null; then break; fi
+      sleep 0.1
+    done
+    if job=$(active_child_job "$pid"); then
+      if ! kill -KILL "$job" 2>/dev/null && active_child_job "$pid" >/dev/null; then
+        echo 'vpn-route: backend process cleanup failed' >&2
+        return 1
+      fi
+    fi
+  fi
+  # A nonzero child exit status is normal after a termination signal.
+  # -f waits for termination, not merely a stopped state under job control.
+  wait -f "$pid" 2>/dev/null || true
+}
+
+active_child_job() {
+  local pid="$1" line listing
+  # One job-table snapshot avoids losing a job that transitions between
+  # stopped and running. Force the builtin's status labels to the C locale.
+  # Backends are single commands, not pipelines; without job control Bash
+  # can describe a stopped process as running, which also requires cleanup.
+  local pattern='^\[([0-9]+)\][+ -][[:space:]]+([0-9]+)[[:space:]]+(Running|Stopped)([[:space:]]|$)'
+  listing="$(LC_ALL=C jobs -l)"
+  while IFS= read -r line; do
+    if [[ "$line" =~ $pattern && "${BASH_REMATCH[2]}" == "$pid" ]]; then
+      printf '%%%s\n' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done <<< "$listing"
+  return 1
+}
+
+awg_interface_state() {
+  local iface="$1" listing line present=false
+  # A successful complete inventory establishes absence; a failed per-device
+  # lookup alone cannot distinguish ENODEV from an operational error.
+  local pattern='^[0-9]+: ([^:]+):[[:space:]]'
+  if ! listing=$("$VPN_ROUTE_IP" -o link show 2>/dev/null) || [[ -z "$listing" ]]; then
+    return 2
+  fi
+  while IFS= read -r line; do
+    if [[ ! "$line" =~ $pattern ]]; then return 2; fi
+    if [[ "${BASH_REMATCH[1]}" == "$iface" || "${BASH_REMATCH[1]}" == "$iface@"* ]]; then
+      present=true
+    fi
+  done <<< "$listing"
+  if [[ "$present" == true ]]; then return 0; fi
+  return 1
+}
+
+cleanup_awg_interface() {
+  local iface="$1" state
+  if awg_interface_state "$iface"; then
+    if "$VPN_ROUTE_IP" link del dev "$iface" 2>/dev/null; then return 0; fi
+    # The backend may have removed the interface between query and delete.
+    if awg_interface_state "$iface"; then state=0; else state=$?; fi
+  else
+    state=$?
+  fi
+  if [[ "$state" == 1 ]]; then return 0; fi
+  echo 'vpn-route: AmneziaWG interface cleanup failed' >&2
+  return 1
+}
+
+# Linux /proc/uptime is a monotonic boot-time clock. Read it with a builtin,
+# only for explicitly requested diagnostics; no extra root tool/dependency.
+teardown_clock() {
+  local uptime
+  if read -r uptime _ 2>/dev/null </proc/uptime &&
+      [[ "$uptime" =~ ^([0-9]+)\.([0-9]{2})$ ]]; then
+    printf '%d\n' "$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))" || true
+  fi
+  return 0
+}
+
+teardown_timing() {
+  local stage="$1" started="$2" finished elapsed
+  [[ -n "$started" ]] || return 0
+  finished="$(teardown_clock)"
+  [[ -n "$finished" ]] && (( finished >= started )) || return 0
+  elapsed=$((finished-started))
+  printf 'vpn-route: timing teardown/%s %d.%02ds\n' "$stage" \
+    "$((elapsed/100))" "$((elapsed%100))" >&2 || true
+}
+
 cleanup() {
+  local result=$? started=''
   trap - EXIT
-  if [[ -n "$sing_pid" ]]; then
-    kill -TERM "$sing_pid" 2>/dev/null || true
-    wait "$sing_pid" 2>/dev/null || true
+  trap '' INT TERM
+  # The guard is privileged; the caller-owned marker is not.
+  # Withdraw admission before waiting for any children, regardless of errors.
+  if ! "$VPN_ROUTE_SETPRIV" --reuid "$SUDO_UID" --regid "$sudo_gid" \
+      --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+      --no-new-privs rm -f -- "$workdir/helper-ready"; then
+    echo 'vpn-route: unable to revoke helper readiness' >&2
+    result=1
+  fi
+  if [[ "$guard_installed" == true ]]; then
+    if ! "$VPN_ROUTE_NFT" insert rule inet vpn_route_guard output counter drop comment '"vpn-route:teardown"' &&
+       ! "$VPN_ROUTE_IP" link set dev "$wan_iface" down; then
+      echo 'vpn-route: namespace egress closure unconfirmed' >&2
+      result=1
+    fi
+  fi
+  # Revoke pinned host exceptions even if both namespace operations failed.
+  # Never remove the original guard. Do not wait on a child before this step.
+  if [[ "${debug_timing:-false}" == true ]]; then started="$(teardown_clock)"; fi
+  if ! cleanup_by_tag "$rule_tag"; then
+    echo 'vpn-route: scoped forwarding cleanup failed' >&2
+    result=1
+  fi
+  teardown_timing forwarding "$started"
+  if [[ -n "$sing_pid" || -n "$awg_pid" ]]; then
+    if [[ "${debug_timing:-false}" == true ]]; then started="$(teardown_clock)"; fi
+    if [[ -n "$sing_pid" ]]; then
+      stop_child "$sing_pid" || result=1
+    fi
+    if [[ -n "$awg_pid" ]]; then
+      stop_child "$awg_pid" || result=1
+    fi
+    teardown_timing backend "$started"
   fi
   if [[ -n "$awg_pid" ]]; then
-    kill -TERM "$awg_pid" 2>/dev/null || true
-    wait "$awg_pid" 2>/dev/null || true
-    "$VPN_ROUTE_IP" link del dev "$awg_iface" 2>/dev/null || true
+    if [[ "${debug_timing:-false}" == true ]]; then started="$(teardown_clock)"; fi
+    cleanup_awg_interface "$awg_iface" || result=1
+    teardown_timing interface "$started"
   fi
-  cleanup_by_tag "$rule_tag"
+  if [[ -n "$root_proxy_dir" ]]; then
+    rm -f -- "$root_proxy_dir/config.json" "$root_proxy_dir/backend-started" || result=1
+    rmdir -- "$root_proxy_dir" || result=1
+  fi
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -282,6 +443,7 @@ if [[ "$kind" == wireguard || "$kind" == amneziawg ]]; then
    }
  }
 EOF
+  guard_installed=true
 else
   "$VPN_ROUTE_NFT" -f - <<EOF
  table inet vpn_route_guard {
@@ -293,6 +455,7 @@ else
    }
  }
 EOF
+  guard_installed=true
   if [[ "$network" == tcp || "$network" == both ]]; then
     "$VPN_ROUTE_NFT" add rule inet vpn_route_guard output oifname "$wan_iface" ip daddr "$server_ip" tcp dport "$server_port" accept
   fi
@@ -349,22 +512,26 @@ if [[ "$kind" == amneziawg ]]; then
   "$VPN_ROUTE_IP" -4 route replace "$server_ip/32" via "$wan_gateway" dev "$wan_iface"
   "$VPN_ROUTE_IP" -4 route replace default dev "$awg_iface"
 elif [[ "$kind" == proxy ]]; then
-  "$VPN_ROUTE_SINGBOX" run -c "$config" &
+  "$VPN_ROUTE_SINGBOX" --disable-color run -c "$config" </dev/null > >(scan_proxy_start "$root_proxy_dir/backend-started") 2>&1 &
   sing_pid=$!
+  wait_proxy_tun "$sing_pid" "$root_proxy_dir/backend-started"
 fi
-: > "$workdir/helper-ready"
-chmod 600 "$workdir/helper-ready"
+# All caller-owned readiness paths are touched after privilege drop.
+# This includes the existing WG/AWG branches, not just proxy.
+(umask 077; "$VPN_ROUTE_SETPRIV" --reuid "$SUDO_UID" --regid "$sudo_gid" \
+  --clear-groups --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+  --no-new-privs touch -- "$workdir/helper-ready")
 
 # stdin is a FIFO with one writer held by the unprivileged supervisor. EOF
 # marks its death/completion; never run the user application as root.
 while true; do
   if [[ -n "$sing_pid" ]] && ! kill -0 "$sing_pid" 2>/dev/null; then
     echo 'vpn-route: sing-box exited unexpectedly' >&2
-    break
+    exit 1
   fi
   if [[ -n "$awg_pid" ]] && ! kill -0 "$awg_pid" 2>/dev/null; then
     echo 'vpn-route: amneziawg-go exited unexpectedly' >&2
-    break
+    exit 1
   fi
   if IFS= read -r -t 0.5 _; then
     break

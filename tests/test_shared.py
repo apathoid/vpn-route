@@ -2,6 +2,9 @@
 import contextlib
 import importlib.util
 import os
+import io
+import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -35,7 +38,7 @@ class SharedTests(unittest.TestCase):
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
 
-    def start_manager(self):
+    def start_manager(self, guardian_metadata=None):
         digest = m.profile_digest(self.root / 'profiles' / 'wireguard' / 'wrk.conf')
         entered = threading.Event()
         exited = threading.Event()
@@ -46,7 +49,8 @@ class SharedTests(unittest.TestCase):
             entered.set()
             try:
                 yield dict(namespace='vo_vr123abc-u' + str(os.getuid()),
-                           profile=name, kind=kind, ip='192.0.2.1', port=443, network='udp')
+                           profile=name, kind=kind, ip='192.0.2.1', port=443, network='udp',
+                           **(guardian_metadata or {}))
             finally:
                 exited.set()
 
@@ -79,6 +83,257 @@ class SharedTests(unittest.TestCase):
         self.assertTrue(greeting_received, 'shared manager never accepted connections')
         return thread, exited, error
 
+    def test_guardian_exit_closes_active_manager_and_allows_restart(self):
+        marker = self.root / "session-ready"
+        marker.touch()
+        guardian = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            metadata = dict(guardian_pid=guardian.pid,
+                            guardian_start_ticks=m.process_identity(guardian.pid),
+                            guardian_ready=str(marker))
+            thread, exited, errors = self.start_manager(metadata)
+            path, _, _ = m.session_paths("wrk")
+            with m.connect_manager(path)[0] as attached:
+                guardian.terminate()
+                guardian.wait(timeout=3)
+                # Race a new attachment against the existing selector loop.
+                with self.assertRaises((ValueError, OSError, ConnectionError)):
+                    m.connect_manager(path,timeout=2)
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertTrue(exited.is_set())
+                self.assertFalse(path.exists())
+                self.assertEqual(len(errors),1)
+                self.assertIn("guardian exited unexpectedly",str(errors[0]))
+                self.assertEqual(attached.recv(1),b"")
+                with mock.patch.object(m,"namespace_exists",return_value=True):
+                    self.assertEqual(m.shared_status(),[])
+            # Same profile/key can start a distinct fresh runtime.
+            thread, exited, errors = self.start_manager()
+            with m.connect_manager(path)[0]:
+                pass
+            m.stop_shared("wrk")
+            thread.join(3)
+            self.assertTrue(exited.is_set())
+            self.assertEqual(errors,[])
+        finally:
+            if guardian.poll() is None:
+                guardian.kill()
+                guardian.wait()
+
+    def test_helper_revocation_closes_admission_before_guardian_exit(self):
+        marker = self.root/"session-ready"
+        helper = self.root/"helper-ready"
+        marker.touch(); helper.touch()
+        guardian = subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"])
+        try:
+            meta = dict(guardian_pid=guardian.pid,guardian_start_ticks=m.process_identity(guardian.pid),
+                        guardian_ready=str(marker),guardian_helper_ready=str(helper))
+            thread, exited, errors = self.start_manager(meta)
+            path, _, _ = m.session_paths("wrk")
+            with m.connect_manager(path)[0] as app:
+                helper.unlink()
+                with self.assertRaises((ValueError,OSError,ConnectionError)):
+                    m.connect_manager(path)
+                thread.join(3)
+                self.assertTrue(exited.is_set())
+                self.assertEqual(len(errors),1)
+                self.assertTrue(marker.exists())
+                self.assertIsNone(guardian.poll())
+                self.assertEqual(app.recv(1),b"")
+                self.assertEqual(m.shared_status(),[])
+        finally:
+            guardian.terminate()
+            guardian.wait(timeout=3)
+
+    def test_startup_deadline_cancels_owned_process_and_holds_lock(self):
+        source = self.root/"profiles"/"wireguard"/"wrk.conf"
+        path, lock, _ = m.session_paths("wrk")
+        driver = self.root/"manager.py"
+        began = self.root/"began"
+        cleaned = self.root/"cleaned"
+        # Run the actual detached manager entrypoint and signal handler.
+        # The synthetic tunnel blocks before readiness and verifies the parent
+        # still holds the per-profile startup lock throughout unwinding.
+        driver.write_text("import sys, importlib.util, contextlib, time, fcntl\n"
+            "from pathlib import Path\n"
+            f"spec=importlib.util.spec_from_file_location('fixture_cli',{str(Path(m.__file__).resolve())!r})\n"
+            "m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "@contextlib.contextmanager\n"
+            "def tunnel(*args):\n"
+            f"    Path({str(began)!r}).touch()\n"
+            "    try:\n"
+            "        while True: time.sleep(.02)\n"
+            "        yield {}\n"
+            "    finally:\n"
+            f"        with open({str(lock)!r},'a+b') as lock:\n"
+            "            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+            f"            except BlockingIOError: Path({str(cleaned)!r}).touch()\n"
+            "            else: raise AssertionError('startup lock released before cleanup')\n"
+            "m.tunnel_session=tunnel\n"
+            "sys.exit(m.main())\n")
+        with mock.patch.object(m,"__file__",str(driver)), \
+             mock.patch.object(m,"SHARED_STARTUP_SECONDS",0.9), \
+             self.assertRaisesRegex(ValueError,"failed to start"):
+            m.ensure_manager("wrk","wireguard",source)
+        self.assertTrue(began.exists())
+        self.assertTrue(cleaned.exists())
+        self.assertFalse(path.exists())
+
+        # Exercise actual Ctrl+C during startup, not just a synthetic exception.
+        began.unlink()
+        cleaned.unlink()
+        done = threading.Event()
+        def interrupt():
+            deadline = time.monotonic() + 3
+            while not done.is_set() and time.monotonic() < deadline:
+                if began.exists():
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return
+                done.wait(.02)
+        sender = threading.Thread(target=interrupt, daemon=True)
+        sender.start()
+        try:
+            with mock.patch.object(m,"__file__",str(driver)), \
+                 mock.patch.object(m,"SHARED_STARTUP_SECONDS",4), \
+                 self.assertRaisesRegex(ValueError,"startup cancelled"):
+                m.ensure_manager("wrk","wireguard",source)
+        finally:
+            done.set()
+            sender.join(3)
+        self.assertTrue(cleaned.exists())
+        self.assertFalse(path.exists())
+        # A subsequent independently started manager can serve the same key.
+        thread, exited, errors = self.start_manager()
+        with m.connect_manager(path)[0]:
+            pass
+        m.stop_shared("wrk")
+        thread.join(3)
+        self.assertTrue(exited.is_set())
+        self.assertEqual(errors,[])
+
+    def test_actual_manager_guardian_helper_startup_cancel_and_revocation(self):
+        source = self.root/"profiles"/"wireguard"/"wrk.conf"
+        source.write_text("[Interface]\nAddress=10.0.0.2/24\n[Peer]\nEndpoint=192.0.2.1:51820\n")
+        helper = self.root/"helper"
+        helper.write_text("#!"+shutil.which("bash")+"\nset -eu\n"
+            'root="$FIXTURE_ROOT"; work="$(dirname "$2")"\n'
+            'touch "$root/helper-started"\n'
+            'if [[ ! -f "$root/allow-ready" ]]; then\n'
+            '  cat >/dev/null; touch "$root/cancel-cleaned"; exit 1\n'
+            'fi\n'
+            'touch "$work/helper-ready"\n'
+            'while [[ ! -f "$root/fail" ]]; do sleep .02; done\n'
+            'rm "$work/helper-ready"; touch "$root/revoked"\n'
+            'while [[ ! -f "$root/release" ]]; do sleep .02; done\n'
+            'touch "$root/teardown-done"; exit 1\n')
+        helper.chmod(0o700)
+        sudo = self.root/"sudo"
+        sudo.write_text("#!"+shutil.which("bash")+'\nshift\nexec "$@"\n')
+        sudo.chmod(0o700)
+        session = self.root/"session"
+        source_session = Path(m.__file__).with_name("session.sh")
+        session.write_text("#!"+shutil.which("bash")+"\n"+
+                           source_session.read_text().replace("/run/wrappers/bin/sudo",str(sudo)))
+        session.chmod(0o700)
+        vopono = self.root/"vopono"
+        vopono.write_text("#!"+sys.executable+"\nimport os,shlex,sys\nargs=shlex.split(sys.argv[-1])\nos.execv(args[0],args)\n")
+        vopono.chmod(0o700)
+        env = dict(VPN_ROUTE_SESSION_BIN=str(session),VPN_ROUTE_VOPONO_BIN=str(vopono),
+                   VPN_ROUTE_PRIVILEGED_BIN=str(helper),VPN_ROUTE_PROBE_URL="",FIXTURE_ROOT=str(self.root))
+        children=[]
+        real_popen=subprocess.Popen
+        def spawn(*args,**kwargs):
+            proc=real_popen(*args,**kwargs)
+            children.append(proc)
+            return proc
+        path,_,_=m.session_paths("wrk")
+        conn=None
+        with mock.patch.dict(os.environ,env), mock.patch.object(m.subprocess,"Popen",side_effect=spawn):
+            try:
+                # The actual child has entered the guardian before the
+                # deadline. Cancellation must close its existing FIFO.
+                with mock.patch.object(m,"SHARED_STARTUP_SECONDS",1.5):
+                    with self.assertRaisesRegex(ValueError,"failed to start"):
+                        m.ensure_manager("wrk","wireguard",source)
+                self.assertTrue((self.root/"helper-started").exists())
+                self.assertTrue((self.root/"cancel-cleaned").exists())
+                self.assertIsNotNone(children[0].poll())
+                self.assertFalse(path.exists())
+                # A fresh manager can now start; reusing it launches no child.
+                (self.root/"allow-ready").touch()
+                conn,meta=m.ensure_manager("wrk","wireguard",source)
+                with m.ensure_manager("wrk","wireguard",source)[0]:
+                    self.assertEqual(len(children),2)
+                self.assertTrue(path.exists())
+                (self.root/"fail").touch()
+                deadline=time.monotonic()+3
+                while not (self.root/"revoked").exists() and time.monotonic()<deadline:
+                    time.sleep(.02)
+                self.assertTrue((self.root/"revoked").exists())
+                with self.assertRaises((ValueError,OSError,ConnectionError)):
+                    m.connect_manager(path)
+                self.assertEqual(conn.recv(1),b"")
+                self.assertIsNone(children[1].poll(),"manager must await ongoing guardian teardown")
+                self.assertFalse((self.root/"teardown-done").exists())
+                (self.root/"release").touch()
+                self.assertNotEqual(children[1].wait(timeout=6),0)
+                self.assertTrue((self.root/"teardown-done").exists())
+                self.assertFalse(path.exists())
+            finally:
+                (self.root/"fail").touch()
+                (self.root/"release").touch()
+                if conn is not None:
+                    conn.close()
+                for proc in children:
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.wait(timeout=8)
+
+    def test_expected_startup_peer_and_socket_replacement(self):
+        thread, exited, errors = self.start_manager()
+        path,_,_=m.session_paths("wrk")
+        try:
+            with m.connect_manager(path)[0] as keeper:
+                with self.assertRaisesRegex(ValueError,"another manager"):
+                    m.connect_manager(path,expected_pid=os.getpid()+1)
+                self.assertTrue(thread.is_alive())
+                # A failed startup must not unlink a replacement socket.
+                old=m.socket_identity(path)
+                replacement=self.root/"replacement.sock"
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as other:
+                    other.bind(str(replacement))
+                    os.replace(replacement,path)
+                    m.unlink_owned_socket(path,old)
+                    self.assertTrue(path.is_socket())
+                    self.assertNotEqual(m.socket_identity(path),old)
+                    keeper.close()
+                    thread.join(3)
+                    self.assertTrue(exited.is_set())
+                    self.assertTrue(path.is_socket())
+                path.unlink()
+        finally:
+            thread.join(3)
+        self.assertEqual(errors,[])
+
+    def test_shared_runtime_disconnect_preserves_foreground_exit(self):
+        for disconnected in (False,True):
+            with self.subTest(disconnected=disconnected):
+                client, server = socket.socketpair()
+                def app(namespace, argv):
+                    if disconnected:
+                        server.close()
+                    return 42
+                try:
+                    with mock.patch.object(m,"ensure_manager",return_value=(client,{"namespace":"fixture"})), \
+                         mock.patch.object(m,"run_user_application",side_effect=app), \
+                         contextlib.redirect_stderr(io.StringIO()) as err:
+                        self.assertEqual(m.run(["wrk","--","zsh"]),42)
+                    self.assertEqual("shared runtime disconnected" in err.getvalue(),disconnected)
+                finally:
+                    server.close()
+                    client.close()
+
     def test_two_independent_clients_share_same_namespace(self):
         thread, exited, errors = self.start_manager()
         path, _, _ = m.session_paths('wrk')
@@ -94,6 +349,100 @@ class SharedTests(unittest.TestCase):
         self.assertTrue(exited.is_set())
         self.assertFalse(path.exists())
         self.assertEqual(errors, [])
+
+    def test_stop_and_attach_in_same_selector_batch(self):
+        # Drive the actual manager loop with a deterministic selector. Exercise
+        # both an already-pending attach and an immediate recv on accept.
+        import struct
+        from types import SimpleNamespace
+        def event(conn):
+            return (SimpleNamespace(fileobj=conn), 1)
+        def client(data):
+            conn=mock.Mock()
+            conn.getsockopt.return_value=struct.pack("3i",1,os.getuid(),0)
+            conn.recv.side_effect=data
+            return conn
+        for pending_attach in (False,True):
+            for stop_first in (True,False):
+                with self.subTest(pending_attach=pending_attach,stop_first=stop_first):
+                    control=client([b"control\n",b"stop\n"])
+                    attach=client(([BlockingIOError(),b"attach\n"] if pending_attach else [b"attach\n"])+[b""])
+                    final_control=client([b"control\n",b"stop\n"])
+                    server=mock.Mock()
+                    server.accept.side_effect=[(control,None),(attach,None),(final_control,None)]
+                    selector=mock.Mock()
+                    batches=[[event(server)]]
+                    if pending_attach:
+                        batches.append([event(server)])
+                    attachment_event=event(attach if pending_attach else server)
+                    stop_event=event(control)
+                    batches.append([stop_event,attachment_event] if stop_first else [attachment_event,stop_event])
+                    if not stop_first:
+                        batches.extend([[event(attach)],[event(server)],[event(final_control)]])
+                    selector.select.side_effect=batches
+                    exited=[]
+                    @contextlib.contextmanager
+                    def fake_tunnel(*args):
+                        try:
+                            yield {"namespace":"fixture","profile":"wrk","kind":"wireguard"}
+                        finally:
+                            exited.append(True)
+                    digest=m.profile_digest(self.root/"profiles"/"wireguard"/"wrk.conf")
+                    with mock.patch.object(m,"tunnel_session",fake_tunnel), \
+                         mock.patch.object(m.socket,"socket",return_value=server), \
+                         mock.patch.object(m.selectors,"DefaultSelector",return_value=selector), \
+                         mock.patch.object(m.os,"chmod"), \
+                         mock.patch.object(m,"socket_identity",return_value=None):
+                        self.assertEqual(m.manager_main("wrk",digest),0)
+                    self.assertEqual(exited,[True])
+                    if stop_first:
+                        self.assertEqual(control.sendall.call_args.args[0],b'{"ok": true}\n')
+                        attach.sendall.assert_not_called()
+                        if pending_attach:
+                            attach.close.assert_called_once()
+                        else:
+                            self.assertEqual(server.accept.call_count,1)
+                    else:
+                        self.assertIn(b"Other applications are still attached",control.sendall.call_args.args[0])
+                        attach.sendall.assert_called_once()
+                        self.assertIn(b'"ok": true',attach.sendall.call_args.args[0])
+                        self.assertEqual(final_control.sendall.call_args.args[0],b'{"ok": true}\n')
+                    server.close.assert_called_once()
+                    selector.close.assert_called_once()
+
+    def test_stop_acknowledgement_is_not_teardown_proof(self):
+        for response,reason in ((b'{"ok": true}\n',None),
+                                (b'{"ok": false, "error":"Other applications are still attached"}\n',"Other applications"),
+                                (b"","did not acknowledge"),(b"not-json\n","Expecting value")):
+            conn=mock.MagicMock()
+            conn.__enter__.return_value=conn
+            conn.recv.return_value=response
+            with mock.patch.object(m,"connect_manager",return_value=(conn,{})), \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                if reason:
+                    with self.assertRaisesRegex(ValueError,reason):
+                        m.stop_shared("wrk")
+                    self.assertNotIn("stop requested",err.getvalue())
+                else:
+                    self.assertEqual(m.stop_shared("wrk"),0)
+                    self.assertEqual(err.getvalue(),"vpn-route: shared tunnel stop requested for wrk\n")
+            conn.sendall.assert_called_once_with(b"stop\n")
+
+    def test_udp_only_dns_startup_reason_is_safe(self):
+        log=self.root/"startup.log"
+        reason="Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream"
+        for prefix in ("vpn-route: Composite profile: ","vpn-route composite: unsafe DNS policy: "):
+            log.write_text("private-sentinel\n"+prefix+reason+"\n")
+            self.assertEqual(m.safe_startup_reason([log]),prefix.split(": ",1)[1]+reason)
+            def launch(*args,**kwargs):
+                kwargs["stdout"].write(("private-sentinel\n"+prefix+reason+"\n").encode())
+                kwargs["stdout"].flush()
+                return mock.Mock(poll=lambda:1)
+            with mock.patch.object(m,"connect_manager",side_effect=FileNotFoundError), \
+                 mock.patch.object(m.subprocess,"Popen",side_effect=launch), \
+                 self.assertRaisesRegex(ValueError,"Composite DNS policy requires TCP") as caught:
+                m.ensure_manager("wrk","wireguard",self.root/"profiles"/"wireguard"/"wrk.conf")
+            self.assertNotIn("private-sentinel",str(caught.exception))
 
     def test_stop_refuses_to_break_another_application(self):
         thread, exited, errors = self.start_manager()

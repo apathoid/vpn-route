@@ -123,3 +123,7 @@ Completion вызывает скрытый read-only интерфейс `vpn-rou
 не создаёт namespace, не требует `sudo` и не выполняет DNS-запросов.
 После имени исполняемой программы используются обычные дополнения файлов,
 а не принудительная обработка аргументов дочернего приложения.
+
+## Ручная синхронизация подписок
+
+`subscription add NAME [--url-stdin] [--user-agent UA]`, `subscription list`, `subscription update NAME`, `subscription update --all`, `subscription remove NAME`. Для URL — скрытый terminal input или явный stdin. Нет сетевых действий при list/completion/remove. Все управляемые профили видны обычному list/run/check. [Примеры и семантика](SUBSCRIPTIONS.md).

@@ -18,3 +18,75 @@
 - Initial CLI: recursive profiles, immutable narrow privileged helper, direct TTY, common/shared and isolated namespaces, status/gc, Bash/Zsh completion.
 
 Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firewall/DNS acceptance not performed in its verification environment. Historical audit traces and checksum lists were not imported as active spec; see STATUS for provenance and current evidence.
+
+## Unreleased — C02 proxy subscription management
+
+- Add manual HTTPS subscriptions, plain/Base64 URI conversion, atomic private state and unified logical proxy profiles.
+- Capture selected profile/dependencies for shared digest and runtime compilation; preserve active sessions on update/remove.
+- Share strict proxy contract, preserve hostname-derived authority and bind privileged check/use to captured configuration; reject unsafe manual passthrough.
+- Add offline schema check and installed subscription smoke; correct Nix module assertion string context without changing sudo rules.
+- Native VPN acceptance remains unverified; see roadmap STATUS.
+
+## Unreleased — C02R review remediation
+
+- Backport upstream REALITY ClientHello fix for locked sing-box; select native fixed versions with alternative nixpkgs.
+- Prevent within-update identity reassignment; isolate corrupt subscription state, reject unknown URI schemes, preserve supported VLESS defaults and explicit empty packet encoding.
+- Restore safe manual native options including QUIC UDP pin; require live TUN before standalone readiness and drop privileges before all standalone readiness marker writes.
+- Preserve stage-specific safe diagnostics, add credential-name checks and process/lifecycle/composite regression fixtures.
+- Bound native schema batches after measured per-profile timeout; keep manual sync, single atomic JSON and existing session/runtime architecture. Native VPN acceptance remains UNVERIFIED.
+
+## Unreleased — C02R.2 final review remediation
+
+- Accept normal subscription URL path/query components and short credentials; preserve valid C02 v1 state and explicit recovery of sensitive legacy names.
+- Propagate backend/helper/guardian failure, reject new shared attachments to failed runtime and invalidate isolated status without killing user applications; retain guard and close egress before controlled teardown.
+- Require native Box.Start completion before standalone proxy readiness, align composite startup/probe budgets, preserve safe composite and endpoint diagnostic causes.
+- Define unified sing-box minimum and idempotent exact upstream backport; add targeted rootless and native schema fixtures, including inline TLS and QUIC UDP guard generation. Native VPN acceptance remains UNVERIFIED.
+
+## Unreleased — C02R.3 runtime lifecycle
+
+- Revoke helper readiness before waiting for backend teardown; shared/isolated status no longer treats a revoked runtime as ready, and privileged entry refuses terminal DROP.
+- Report unconfirmed egress closure if both guard insertion and WAN-down fail; continue scoped cleanup without removing original guard.
+- Require native Box.Start completion for each composite proxy, in addition to expected TUN and liveness.
+- Cancel only the manager created by an unsuccessful startup under the existing lock, wait for guardian cleanup, preserve application TTY and exit code; report shared disconnect after foreground exit.
+
+## Unreleased — R24 REALITY subscription compatibility
+
+- Accept REALITY share links containing Xray SpiderX (`spx`) without changing normalized profiles or digest. SpiderX behavior is not reproduced by sing-box. Reject nonempty `pqv` with a specific safe diagnostic, preserving last known good on failed update.
+
+## Unreleased — C02R.4 mixed subscription compatibility
+
+- Import SIP002 Shadowsocks with the built-in sing-box v2ray-plugin WebSocket subset, including explicit TLS authority; TCP-only endpoint policy, no external plugins.
+- Skip explicitly recognized unsupported capabilities with aggregated reasons, fail atomically on invalid input or previously supported identities becoming unsupported; preserve state v1 and last known good.
+- Report safe entry indices, known protocol and specific conversion reasons, without raw URI/options/credentials.
+
+## Unreleased — C02R.5 subscription format compatibility
+
+- Accept redundant VLESS/Trojan WebSocket URI path only when exactly equal to query path after single decoding; preserve logical names and profile digest.
+- Materialize SIP002 v2ray-plugin TLS host default; accept a single trailing SIP003 separator, classify recognized unsupported source options safely and keep manual/root restrictions.
+- Reject incompatible composite plaintext DNS via TCP-only plugin role before network setup; explicit DoH remains supported.
+- Provide specific safe conversion errors, all-unsupported aggregate reasons and skipped entry context on failed update.
+
+## Unreleased — C02R.6 composite network and runtime lifecycle
+
+- Validate composite DNS assignments against all proxy payload networks: plain DNS requires UDP, DoH requires TCP; endpoint transport is independent.
+- Stop accepting attachments immediately after shared stop acknowledgement; CLI reports stop requested, not teardown completed.
+- Keep composite cleanup progressing after output reader initialization/join failures, including expected TUN interface cleanup and safe failure diagnostics.
+
+## Unreleased — C02R.7 endpoint-aware identity
+
+- Import profiles sharing a provider label/protocol when their source endpoints differ. Endpoint changes now create a new identity; retained profiles preserve names through order, credential and transport changes.
+- State v2 records endpoint-aware identity; reads v1 without rewriting, upgrades atomically on successful update. Old builds cannot read v2; no automatic downgrade.
+- Report remaining duplicate identities using original entry indices and fixed safe reasons, without raw labels/endpoints/credentials.
+
+
+## Unreleased — C02R.8 runtime teardown and check diagnostics
+
+- Avoid waiting for completed backend jobs while retaining graceful termination and forced-stop fallback. Treat already absent AWG interfaces as cleaned only after successful state observation.
+- Reuse the captured profile catalog for check, preserve shared-manager digest validation, and report opt-in independent runtime stage durations.
+- Fail isolated checks on owned-runtime cleanup failure; preserve ordinary application exit codes and shared manager lifetime.
+
+
+## Unreleased — C02R.9 diagnostic robustness
+
+- Use one bounded nonblocking regular-file diagnostic reader for safe reasons, teardown timings and WG/AWG startup log tails; skip FIFOs, symlinks and other unsupported objects without changing runtime outcome.
+- Report connectivity failure without assuming curl started; document that removing a subscription does not cancel an in-progress isolated group check using its captured managed catalog.
