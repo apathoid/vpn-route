@@ -13,7 +13,7 @@ import uuid
 from subscription_state import DIR_FLAGS, FILE_FLAGS, _open_component
 
 _FILENAME = "results.sqlite3"
-_SCHEMA = """CREATE TABLE results (
+_SCHEMA_V1 = """CREATE TABLE results (
     profile_name TEXT NOT NULL,
     check_type TEXT NOT NULL CHECK (check_type IN ('vpn', 'icmp')),
     run_id TEXT NOT NULL,
@@ -42,6 +42,12 @@ _SCHEMA = """CREATE TABLE results (
               OR check_type = 'icmp' AND mode IS NULL AND custom_url IS NULL))
     )
 )"""
+# No new columns or backend: an unavailable configuration has no confirmed
+# kind or fingerprint, but can have a finalized failed observation.
+_SCHEMA = _SCHEMA_V1.replace(
+    "outcome IS NOT NULL AND kind IS NOT NULL AND completed_at IS NOT NULL",
+    "outcome IS NOT NULL AND (kind IS NOT NULL OR (outcome = 'FAIL' AND digest IS NULL))"
+    " AND completed_at IS NOT NULL")
 _FIELDS = ("kind", "outcome", "completed_at", "duration_ms", "exit_code",
            "reason", "digest", "timeout_seconds", "mode", "custom_url")
 
@@ -75,18 +81,30 @@ def _connect(path, mode):
 
 
 def _validate(conn):
-    if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (1, 2):
         raise CheckStateError("Unsupported check state schema")
     objects = conn.execute(
         "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
     ).fetchall()
-    if [tuple(row) for row in objects] != [("table", "results", _SCHEMA)]:
+    if [tuple(row) for row in objects] != [("table", "results", _SCHEMA_V1 if version == 1 else _SCHEMA)]:
         raise CheckStateError("Incompatible check state schema")
     if conn.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
         raise CheckStateError("Unsupported check state journal mode")
+    return version
 
 
-def _validate_result(row):
+def _upgrade(conn):
+    # Existing BEGIN IMMEDIATE owns the migration. Keep rows and reset tokens;
+    # all DDL and data movement roll back with the transaction on failure.
+    conn.execute("ALTER TABLE results RENAME TO results_v1")
+    conn.execute(_SCHEMA)
+    conn.execute("INSERT INTO results SELECT * FROM results_v1")
+    conn.execute("DROP TABLE results_v1")
+    conn.execute("PRAGMA user_version=2")
+
+
+def _validate_result(row, *, allow_unclassified=False):
     """Reject malformed observations, even if an external writer bypassed CHECKs."""
     try:
         timestamp = datetime.fromisoformat(row["completed_at"])
@@ -96,7 +114,9 @@ def _validate_result(row):
                  and (row["outcome"] == "PASS") == (row["exit_code"] == 0)
                  and type(row["duration_ms"]) is int and row["duration_ms"] >= 0
                  and type(row["timeout_seconds"]) is int and 1 <= row["timeout_seconds"] <= 60
-                 and row["kind"] in ("wireguard", "amneziawg", "proxy", "composite")
+                 and (row["kind"] in ("wireguard", "amneziawg", "proxy", "composite")
+                      or (allow_unclassified and row["kind"] is None
+                          and row["outcome"] == "FAIL" and row["digest"] is None))
                  and (row["digest"] is None or re.fullmatch(r"[0-9a-f]{64}", row["digest"]))
                  and row["reason"] in (None, "unknown", "runtime", "cleanup", "timeout")
                  and ((row["check_type"] == "vpn" and row["mode"] in ("shared", "isolated")
@@ -163,7 +183,7 @@ class CheckStore:
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
                     conn.execute(_SCHEMA)
-                    conn.execute("PRAGMA user_version=1")
+                    conn.execute("PRAGMA user_version=2")
             try:
                 os.link(path, folder / _FILENAME)
             except FileExistsError:
@@ -191,7 +211,9 @@ class CheckStore:
                 with contextlib.closing(_connect(path, "rw" if write else "ro")) as conn:
                     with conn:
                         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                        _validate(conn)
+                        version = _validate(conn)
+                        if write and version == 1:
+                            _upgrade(conn)
                         yield conn
         except FileNotFoundError:
             raise
@@ -239,12 +261,13 @@ class CheckStore:
         try:
             with self._connection() as conn:
                 rows = {}
+                allow_unclassified = conn.execute("PRAGMA user_version").fetchone()[0] == 2
                 for row in conn.execute("SELECT * FROM results WHERE check_type=?", (check_type,)):
                     if row["outcome"] is None:
                         if any(row[field] is not None for field in _FIELDS):
                             raise CheckStateError("Invalid incomplete check result")
                         continue
-                    _validate_result(row)
+                    _validate_result(row, allow_unclassified=allow_unclassified)
                     rows[row["profile_name"]] = dict(row)
                 return rows
         except FileNotFoundError:
