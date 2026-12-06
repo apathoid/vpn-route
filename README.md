@@ -61,15 +61,16 @@ modules = [
 
 Before switching, stop active sessions and remove conflicting old modules/daemons. A compatible nftables forward chain, vopono daemon and scoped sudo authorization are required. Follow the [installation guide](docs/GETTING_STARTED.md); keep real profiles outside Git and the Nix store. Package-only installation is not configured native integration.
 
-After setup and adding private profiles:
+After setup and adding the private standalone profile `work` as described in the installation guide:
 
 ```bash
 vpn-route list
-vpn-route check personal
+vpn-route check work
 vpn-route run work -- zsh
-vpn-route run --isolated personal -- firefox --no-remote
+# Exit the shared shell first.
 vpn-route status
 vpn-route stop work
+vpn-route run --isolated work -- zsh
 ```
 
 Optional proxy subscription (the URL is entered privately):

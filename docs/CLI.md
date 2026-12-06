@@ -40,7 +40,7 @@ Cold readiness means local root-helper/guard setup; proxy additionally needs nat
 
 ## NSS isolation
 
-Standalone WG/AWG/proxy defaults to no application NSS overlay. Use --nss-isolate to hide host nscd sockets (/run/nscd and /var/run/nscd) without masking the system resolver. Composite defaults to NSS isolation by backend kind, also masking systemd-resolved sockets and preserving local resolver as required for split DNS. --no-nss-isolate permits possible host DNS/NSS bypass; avoid for composite split DNS. The flag affects only the launched application, not the tunnel or shared namespace. Names never determine the default.
+Standalone WG/AWG/proxy defaults to no application NSS overlay. Use --nss-isolate to hide host nscd sockets (/run/nscd and /var/run/nscd) without masking the system resolver. Composite defaults to NSS isolation by backend kind, also masking systemd-resolved sockets and preserving local resolver as required for split DNS. --no-nss-isolate permits possible host DNS/NSS bypass; avoid for composite split DNS. Applications using their own DNS, including DoH, can bypass DNS suffix selection even with NSS isolation enabled. Disable application-level DoH when split DNS is required and verify actual resolver use. The flag affects only the launched application, not the tunnel or shared namespace. Names never determine the default.
 
 ## Help and completion
 

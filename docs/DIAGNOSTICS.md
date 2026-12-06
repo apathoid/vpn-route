@@ -73,7 +73,7 @@ Choose controlled URL appropriate to test, including internal route. Probe is co
 - systemctl status vopono-daemon and journalctl -u vopono-daemon show daemon state; do not restart with active apps without understanding effects.
 - Host ICMP differs from transport availability and remote handshake; check is an application request through the selected namespace.
 - In an isolated shell: ip -4 route, ip -4 route get ADDRESS, getent ahostsv4 example.com, cat /etc/resolv.conf and curl -4 --noproxy '*' --max-time 10 https://1.1.1.1/cdn-cgi/trace distinguish routes, DNS and IP reachability. Never publish keys/full configs.
-- Composite requires separate actual split CIDR, default-route and DNS suffix checks. Overall PASS does not prove both tunnels.
+- Composite requires separate actual split CIDR, default-route and DNS suffix checks. Overall PASS does not prove both tunnels. For split DNS, verify the actual application's resolver use (not only a shell lookup); keep composite NSS isolation enabled and disable application-level DoH where needed. For GUI applications, verify that the process doing network I/O is in the intended namespace rather than an existing instance reached via IPC.
 - Compare host ip -4 route get ENDPOINT, ip rule, firewall and host-side veth forwarding before/after global VPN or NetworkManager change. This coexistence is not accepted; never disable guard or broadly allow firewall for troubleshooting.
 - An external probe can fail even with a working tunnel; use URL matching test goal. Existing manager does not hot-reload profile/environment.
 

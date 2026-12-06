@@ -17,10 +17,14 @@ the development tools. CI uses Python 3.12 for the ordinary Linux checks.
 
 The Markdown checker is deliberately small: repository-relative inline links,
 reference definitions, ATX heading fragments (including Unicode and duplicate
-slugs), simple explicit anchors, and A01–A30 matrix rows/references and test
-file mappings. It ignores fenced examples and external links; complex Markdown
-syntax, external URLs, GitHub-specific HTML rendering and historical source
-links are not exhaustively checked. Stage new documentation before running
+slugs), simple HTML anchor elements with actual id/name attributes, and
+A01–A30 matrix rows/references and test file mappings. Fenced examples are
+excluded from both matrix row counting and mapping checks. Inline code does
+not declare HTML anchors; its text still contributes to heading slugs.
+This is not a full CommonMark/GFM renderer: multiline inline code, undefined
+reference labels, complex nested link syntax, arbitrary HTML/rendering and
+external URLs are not exhaustively checked. Historical source links are not
+checked by this validator. Stage new documentation before running
 the tracked-file check. Historical source exceptions are the exact archived
 STATUS and C02 plan; their original links and wording are evidence, not current
 contracts. See [roadmap status](../docs/roadmap/STATUS.md).

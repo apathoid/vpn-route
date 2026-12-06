@@ -51,6 +51,62 @@ class DocsTests(unittest.TestCase):
         self.assertTrue(any('missing test mapping' in e for e in errors))
         self.assertTrue(check.validate(self.root, []))
 
+    def test_matrix_rows_ignore_fenced_examples(self):
+        full = (self.root / check.MATRIX).read_text(encoding='utf-8')
+        missing = '\n'.join(full.splitlines()[:-1])
+        for fence in ('\x60\x60\x60', '~~~'):
+            for complete in (False, True):
+                with self.subTest(fence=fence, complete=complete):
+                    # An invalid mapping in an example is ignored too.
+                    self.write(check.MATRIX, (full if complete else missing) +
+                               f'\n{fence}md\n| A30 | Example | \x60test_absent\x60 |\n{fence}\n')
+                    errors = check.validate(self.root, self.paths)
+                    if complete:
+                        self.assertEqual(errors, [])
+                    else:
+                        self.assertTrue(any('exactly one row' in e for e in errors))
+                        self.assertFalse(any('missing test mapping' in e for e in errors))
+        self.write(check.MATRIX, missing)
+        self.assertTrue(any('exactly one row' in e
+                            for e in check.validate(self.root, self.paths)))
+        self.write(check.MATRIX, full + '\n| A30 | Duplicate | \x60test_fixture\x60 |')
+        self.assertTrue(any('exactly one row' in e
+                            for e in check.validate(self.root, self.paths)))
+        self.write(check.MATRIX, full.replace('test_fixture', 'test_absent', 1))
+        self.assertTrue(any('missing test mapping' in e
+                            for e in check.validate(self.root, self.paths)))
+
+    def test_explicit_anchor_attributes(self):
+        for markup, valid in (
+            ('<a id="example"></a>', True),
+            ("<a name='example'></a>", True),
+            ('<a title="x" id="example"></a>', True),
+            ('\x60<a id="example"></a>\x60', False),
+            ('\x60\x60<a name="example"></a>\x60\x60', False),
+            ('<a data-id="example"></a>', False),
+            ('<a data-name="example"></a>', False),
+            ('<a customid="example"></a>', False),
+            ("""<a title='id="example"'></a>""", False),
+            ("""<a title='name="example"'></a>""", False),
+            ('<span id="example"></span>', False),
+            ('<!-- <a id="example"></a> -->', False),
+            ('\x60\x60\x60html\n<a id="example"></a>\n\x60\x60\x60', False),
+            ('~~~html\n<a name="example"></a>\n~~~', False),
+        ):
+            with self.subTest(markup=markup):
+                self.write('README.md', markup + '\n[anchor](#example)\n')
+                self.assertEqual('example' in check.anchors(markup), valid)
+                errors = check.validate(self.root, self.paths)
+                if valid:
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertTrue(any('missing anchor #example' in e for e in errors))
+
+    def test_inline_code_contributes_to_heading_slug(self):
+        self.assertEqual(check.anchors('# Run \x60--shared\x60\n# Run \x60--shared\x60\n'),
+                         {'run---shared', 'run---shared-1'})
+        self.assertEqual(check.anchors('# Literal \x60<tag>\x60\n'), {'literal-tag'})
+
     def test_empty_regression_fails(self):
         (self.root / 'tests/test_fixture.py').unlink()
         runner = Path(__file__).with_name('run-regression.py').resolve()

@@ -13,7 +13,7 @@ vpn-route coordinates native networking on Linux. Supported input contracts are 
 | Composite (experimental) | Exactly two WG/AWG/supported proxy connections, default IPv4 tunnel plus one split CIDR policy, local dnsmasq and explicit DoH; no automatic fallback |
 | Diagnostics | Local discovery/status/completion; isolated or shared HTTP(S) check, host endpoint ICMP, optional probe and timing |
 
-See [configuration](CONFIGURATION.md), [subscriptions](SUBSCRIPTIONS.md) and [security](SECURITY.md) for actual restrictions. IPv6 routing is not supported. Network namespaces are not filesystem/IPC/application sandboxes; GUI reuse and app-owned DNS can escape the intended DNS policy. Host global VPN coexistence is not guaranteed.
+See [configuration](CONFIGURATION.md), [subscriptions](SUBSCRIPTIONS.md) and [security](SECURITY.md) for actual restrictions. IPv6 routing is not supported. Network namespaces are not filesystem, IPC or application sandboxes. Application-owned DNS (including DoH) can bypass the configured DNS suffix policy while remaining inside the namespace; disabling composite NSS isolation may also allow host resolver bypass. Separately, IPC or GUI single-instance reuse can delegate work to an already running process. If that process is outside the selected namespace, its network traffic follows its own network environment rather than the newly launched process's routing policy. This is distinct from a violation of the namespace guard. Host global VPN coexistence is not guaranteed.
 
 ## Evidence is layered
 

@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -18,7 +19,7 @@ FENCE = re.compile(r'^ {0,3}(\x60{3,}|~{3,})(.*)$')
 INLINE = re.compile(r'(?<!\x60)(\x60+)(?!\x60).*?\1(?!\x60)')
 LINK = re.compile(r'\]\(\s*(?:<([^>\n]+)>|([^\s)\n]+))(?:\s+["\'][^\n]*?["\'])?\s*\)')
 REFERENCE = re.compile(r'^ {0,3}\[[^\]]+\]:\s*(?:<([^>]+)>|(\S+))')
-EXPLICIT = re.compile(r'<a\s+[^>]*(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.I)
+MATRIX_ROW = re.compile(r'^\|\s*(A\d{2})\s*\|[^\n]+')
 ACCEPTANCE = re.compile(r'\bA\d{2}\b')
 
 
@@ -36,9 +37,30 @@ def prose(text):
             yield line
 
 
+class ExplicitAnchors(HTMLParser):
+    """Recognize actual id/name attributes on simple HTML anchors."""
+
+    def __init__(self):
+        super().__init__()
+        self.values = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'a':
+            self.values.update(value for name, value in attrs
+                               if name in ('id', 'name') and value)
+
+
 def slug(heading):
     heading = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', heading)
-    heading = re.sub(r'<[^>]+>', '', heading).strip().lower()
+    # Remove HTML markup only outside inline code: code text contributes
+    # to the heading slug even when it resembles HTML.
+    parts, offset = [], 0
+    for match in INLINE.finditer(heading):
+        parts.append(re.sub(r'<[^>]+>', '', heading[offset:match.start()]))
+        parts.append(match[0])
+        offset = match.end()
+    parts.append(re.sub(r'<[^>]+>', '', heading[offset:]))
+    heading = ''.join(parts).strip().lower()
     return ''.join(
         '-' if c == ' ' else c for c in heading
         if c in ' -_' or unicodedata.category(c)[0] in 'LMN'
@@ -47,8 +69,13 @@ def slug(heading):
 
 def anchors(text):
     found, generated = set(), set()
-    for line in prose(text):
-        found.update(EXPLICIT.findall(line))
+    lines = list(prose(text))
+    explicit = ExplicitAnchors()
+    explicit.feed('\n'.join(INLINE.sub(lambda m: ' ' * len(m[0]), line)
+                            for line in lines))
+    explicit.close()
+    found.update(explicit.values)
+    for line in lines:
         match = re.match(r'^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$', line)
         if match:
             base = slug(match[1])
@@ -73,14 +100,15 @@ def validate(root, paths):
     for required in ('README.md', 'AGENTS.md', MATRIX, *HISTORICAL):
         if required not in docs:
             errors.append(f'{required}: required Markdown missing')
-    rows = re.findall(r'^\|\s*(A\d{2})\s*\|[^\n]+', docs.get(MATRIX, ''), re.M)
-    if set(rows) != EXPECTED or len(rows) != len(EXPECTED):
+    rows = [(match[1], line) for line in prose(docs.get(MATRIX, ''))
+            if (match := MATRIX_ROW.match(line))]
+    ids = [row_id for row_id, _ in rows]
+    if set(ids) != EXPECTED or len(ids) != len(EXPECTED):
         errors.append(f'{MATRIX}: expected exactly one row for each A01–A30')
-    for line in prose(docs.get(MATRIX, '')):
-        if re.match(r'^\|\s*A\d{2}\s*\|', line):
-            for pattern in re.findall(r'\x60(test_[\w*]+)\x60', line):
-                if not list((root / 'tests').glob(pattern + '.py')):
-                    errors.append(f'{MATRIX}: missing test mapping {pattern}')
+    for _, line in rows:
+        for pattern in re.findall(r'\x60(test_[\w*]+)\x60', line):
+            if not list((root / 'tests').glob(pattern + '.py')):
+                errors.append(f'{MATRIX}: missing test mapping {pattern}')
     for path, content in docs.items():
         if path in HISTORICAL:
             continue
