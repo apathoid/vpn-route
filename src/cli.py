@@ -449,6 +449,11 @@ SAFE_STARTUP_REASONS = (
     "DoH forwarder exited unexpectedly",
     "proxy endpoint resolution failed",
     "unsafe composite proxy TUN configuration",
+    "refusing entry: namespace kill switch is missing",
+    "refusing entry: namespace guard is not accepting applications",
+    "refusing namespace not owned by invoking user",
+    "namespace entry must start on host",
+    "namespace not found",
 )
 
 
@@ -776,7 +781,7 @@ def app_command(app, nss_isolate, *, composite=False):
     return [*args, "--", *app]
 
 
-def run_user_application(namespace, app):
+def run_user_application(namespace, app, *, diagnostic=None):
     # Each attachment has its own environment; it never inherits another
     # application or the manager's session variables.
     with tempfile.TemporaryDirectory(prefix="vpn-route-env-", dir=runtime_dir()) as tmp:
@@ -787,6 +792,20 @@ def run_user_application(namespace, app):
         env_file.chmod(0o600)
         enter = ["/run/wrappers/bin/sudo", "-n", os.environ["VPN_ROUTE_PRIVILEGED_BIN"],
                  "--enter", namespace, str(env_file), "--", *app]
+        if diagnostic is not None and diagnostic.get("cancel"):
+            cancel = diagnostic["cancel"]
+            if diagnostic.get("quiet"):
+                # The check executes only a fixed native curl command. No
+                # application/PTY relay or pipe: bound what we inspect, and
+                # discard the private file together with the existing env.
+                log_path = Path(tmp) / "check-stderr"
+                with log_path.open("wb") as log:
+                    status = cancel.foreground(enter, stdout=subprocess.DEVNULL, stderr=log)
+                reason = safe_startup_reason([log_path])
+                if reason:
+                    check_warning(reason, diagnostic)
+                return status
+            return cancel.foreground(enter)
         previous = signal.getsignal(signal.SIGINT)
         try:
             # The foreground child must process Ctrl+C, not our supervisor.
@@ -833,7 +852,9 @@ def timing_stage(stage):
 
 
 @contextlib.contextmanager
-def tunnel_session(name, kind, src, owner_pid):
+def tunnel_session(name, kind, src, owner_pid, *, diagnostic=None):
+    cancel = diagnostic.get("cancel") if diagnostic else None
+    quiet = diagnostic.get("quiet") if diagnostic else False
     os.umask(0o077)
     started_at = timing_start()
     src = capture_profile(kind, src)
@@ -887,7 +908,8 @@ def tunnel_session(name, kind, src, owner_pid):
         vopono += [encode_command(cmd)]
         endpoint_label = (", ".join(f"{key}={peer['endpoint']}:{peer['port']}" for key, peer in plan['connections'].items())
                           if kind == "composite" else f"{ip}:{port} ({network})")
-        print(f"vpn-route: {name} [{kind}] {endpoint_label}, namespace {namespace}", file=sys.stderr)
+        if not quiet:
+            print(f"vpn-route: {name} [{kind}] {endpoint_label}, namespace {namespace}", file=sys.stderr)
         vopono_log = work / "vopono.log"
         guardian = None
         stop_fd = None
@@ -900,17 +922,19 @@ def tunnel_session(name, kind, src, owner_pid):
             nonlocal deferred
             deferred = True
         try:
-            if (threading.current_thread() is threading.main_thread()
+            if (cancel is None and threading.current_thread() is threading.main_thread()
                     and callable(signal.getsignal(signal.SIGTERM))):
                 previous = signal.signal(signal.SIGTERM, defer_term)
             try:
-                with vopono_log.open("wb") as log:
+                with (cancel.defer() if cancel else contextlib.nullcontext()), vopono_log.open("wb") as log:
                     guardian = subprocess.Popen(vopono, stdin=subprocess.PIPE,
                                                 stdout=log, stderr=subprocess.STDOUT,
                                                 start_new_session=True)
             finally:
                 if previous is not None:
                     signal.signal(signal.SIGTERM, previous)
+            if cancel:
+                cancel.check()
             if deferred:
                 signal.raise_signal(signal.SIGTERM)
             deadline = time.monotonic() + 105
@@ -929,7 +953,7 @@ def tunnel_session(name, kind, src, owner_pid):
                 time.sleep(0.1)
             if (stop_fd is None or guardian.poll() is not None or not ready_file.is_file()
                     or not (work / "helper-ready").is_file()):
-                if kind in ("proxy", "composite"):
+                if diagnostic is not None or kind in ("proxy", "composite"):
                     reason = safe_startup_reason([work / "privileged.log", vopono_log])
                     fail("Namespace guardian did not become ready" + (": " + reason if reason else ""))
                 diagnostics = []
@@ -938,7 +962,8 @@ def tunnel_session(name, kind, src, owner_pid):
                     if data:
                         diagnostics.append(f"{path.name}:\n" + data.decode("utf-8", errors="replace")[-6000:])
                 fail("Namespace guardian did not become ready. " + "\n".join(diagnostics))
-            print(f"vpn-route: tunnel ready ({kind} {endpoint_label})", file=sys.stderr)
+            if not quiet:
+                print(f"vpn-route: tunnel ready ({kind} {endpoint_label})", file=sys.stderr)
             timing_end("namespace/firewall/startup", started_at)
             session_metadata = {"namespace": actual_namespace, "profile": name, "kind": kind,
                    "protocol": protocol, "ip": ip, "port": port, "network": network,
@@ -957,7 +982,7 @@ def tunnel_session(name, kind, src, owner_pid):
                 cleanup_signals = {}
                 if threading.current_thread() is threading.main_thread():
                     for sig in (signal.SIGINT, signal.SIGTERM):
-                        cleanup_signals[sig] = signal.signal(sig, signal.SIG_IGN)
+                        cleanup_signals[sig] = signal.signal(sig, cancel.record if cancel else signal.SIG_IGN)
                 try:
                     observed = stop_fd is not None or (work / "owner.fifo").is_fifo()
                     # Use the old pre-guardian grace period to discover a late
@@ -999,7 +1024,7 @@ def tunnel_session(name, kind, src, owner_pid):
                         if session_metadata is not None:
                             session_metadata["guardian_cleanup_failed"] = True
                         reason = safe_startup_reason([work / "privileged.log", vopono_log])
-                        print("vpn-route: " + (reason or "Namespace guardian cleanup failed"), file=sys.stderr)
+                        check_warning(reason or "Namespace guardian cleanup failed", diagnostic)
                     emit_teardown_timings(work / "privileged.log")
                 finally:
                     for sig, handler in cleanup_signals.items():
@@ -1064,7 +1089,8 @@ def unlink_owned_socket(path, identity):
         path.unlink(missing_ok=True)
 
 
-def ensure_manager(name, kind, src):
+def ensure_manager(name, kind, src, *, diagnostic=None):
+    cancel = diagnostic.get("cancel") if diagnostic else None
     socket_path, lock_path, log_path = session_paths(name)
     digest = profile_digest(src)
     # The per-profile lock covers failed startup cancellation/cleanup too.
@@ -1092,6 +1118,8 @@ def ensure_manager(name, kind, src):
         def request_cancel(_signum, _frame):
             nonlocal cancelled
             cancelled = True
+            if cancel:
+                cancel.record(_signum, _frame)
 
         # Defer asynchronous interruption across Popen and the greeting
         # handoff so the just-created child is always accounted for.
@@ -1133,7 +1161,7 @@ def ensure_manager(name, kind, src):
                     if attached is not None:
                         attached.close()
                     if proc is not None and proc.poll() is None:
-                        print("vpn-route: cancelling shared startup; waiting for owned runtime cleanup", file=sys.stderr)
+                        check_warning("cancelling shared startup; waiting for owned runtime cleanup", diagnostic)
                         proc.terminate()
                         # Never release the startup lock while this child can
                         # still publish a socket. Native cleanup may delay return.
@@ -1348,14 +1376,23 @@ def run(argv, *, entries=None, diagnostic=None):
     kind, src = entries[name]
     with timing_stage("profile/capture"):
         src = capture_profile(kind, src, entries)
+    check = diagnostic if diagnostic is not None and diagnostic.get("cancel") else None
+    if check and check.get("save_snapshot"):
+        check["digest"] = profile_digest(src)
+    kwargs = {"diagnostic": check} if check else {}
+    if check:
+        check["cancel"].check()
     app = app_command(app, nss_default(kind, nss_isolate), composite=(kind == "composite"))
     if shared:
         with timing_stage("shared/admission"):
-            conn, session = ensure_manager(name, kind, src)
+            conn, session = ensure_manager(name, kind, src, **kwargs)
         try:
-            print(f"vpn-route: reusing shared namespace {session['namespace']} ({name})", file=sys.stderr)
+            if check:
+                check["cancel"].check()
+            if not check or not check.get("quiet"):
+                print(f"vpn-route: reusing shared namespace {session['namespace']} ({name})", file=sys.stderr)
             with timing_stage("application"):
-                result = run_user_application(session["namespace"], app)
+                result = run_user_application(session["namespace"], app, **kwargs)
             # Inspect only this attachment, not a log that a new manager may
             # already have reused. No thread or modification of app TTY/exit.
             try:
@@ -1365,18 +1402,18 @@ def run(argv, *, entries=None, diagnostic=None):
             except OSError:
                 disconnected = True
             if disconnected:
-                print("vpn-route: shared runtime disconnected while application was running", file=sys.stderr)
+                check_warning("shared runtime disconnected while application was running", diagnostic)
                 if diagnostic is not None:
                     diagnostic["runtime_failed"] = True
             return result
         finally:
             conn.close()
-    with tunnel_session(name, kind, src, os.getpid()) as session:
+    with tunnel_session(name, kind, src, os.getpid(), **kwargs) as session:
         with isolated_registration(session):
             with timing_stage("application"):
-                result = run_user_application(session["namespace"], app)
+                result = run_user_application(session["namespace"], app, **kwargs)
             if not session_alive(session):
-                print("vpn-route: " + session_failure_reason(session), file=sys.stderr)
+                check_warning(session_failure_reason(session), diagnostic)
                 if diagnostic is not None:
                     diagnostic["runtime_failed"] = True
     # The guardian outcome is populated only on context-manager exit. Keep
@@ -1404,29 +1441,6 @@ def check_styled(value, result, mode, stream):
     return f"{CHECK_COLORS[result]}{value}\033[0m"
 
 
-def check_result_line(name, status, color):
-    """Emit an explicit result for each checked profile, including successes."""
-    kind = "PASS" if status == 0 else "FAIL"
-    label = f"{name}: {kind}" + (f" (exit {status})" if status else "")
-    print(f"vpn-route: {check_styled(label, kind, color, sys.stderr)}", file=sys.stderr)
-
-
-def check_group_summary(name, results, color):
-    """Group by outcome so successful profiles remain findable in long runs."""
-    passed = [(target, status) for target, status in results if status == 0]
-    failed = [(target, status) for target, status in results if status != 0]
-    print(f"vpn-route: group {name}: {len(passed)}/{len(results)} passed, "
-          f"{len(failed)} failed", file=sys.stderr)
-    for kind, title, items in (("PASS", "PASSED", passed), ("FAIL", "FAILED", failed)):
-        heading = check_styled(f"{title} ({len(items)})", kind, color, sys.stderr)
-        print(f"  {heading}:", file=sys.stderr)
-        if not items:
-            print("    (none)", file=sys.stderr)
-        for target, status in items:
-            label = target + (f" (exit {status})" if status else "")
-            print("    " + check_styled(label, kind, color, sys.stderr), file=sys.stderr)
-
-
 def check_url(value):
     """Reject malformed probe URLs before creating any tunnel."""
     if (not isinstance(value, str) or not value or len(value) > 2048
@@ -1444,13 +1458,13 @@ def check_url(value):
     return value
 
 
-def check_endpoints(name, entries):
+def check_endpoints(name, entries, *, snapshot=None):
     """Read endpoint addresses without touching tunnel state or writing secrets.
 
     This is diagnostic extraction, not a second implementation of the full
     config validator: actual setup still uses the existing profile compilers.
     """
-    kind, src = entries[name]
+    kind, src = snapshot if snapshot is not None else entries[name]
     if src.stat().st_size > 1024 * 1024:
         fail("Profile too large")
     if kind == "composite":
@@ -1465,7 +1479,8 @@ def check_endpoints(name, entries):
                 fail("Invalid composite connection reference")
             if entries[ref][0] == "composite":
                 fail("Nested composite references are not supported")
-            result.extend((label, *point) for point in check_endpoints(ref, entries))
+            dependency = src.dependencies[ref] if isinstance(src, ProfileBytes) and src.dependencies else None
+            result.extend((label, *point) for point in check_endpoints(ref, entries, snapshot=dependency))
         return result
     if kind == "proxy":
         try:
@@ -1518,52 +1533,77 @@ def check_targets(name, entries, *, force_group=False):
     fail(f"Unknown profile or group {name!r}. Available: {', '.join(entries)}")
 
 
-def check_profile(name, entries, options, url):
-    """Execute one diagnostic, returning its exit status without altering routing."""
+def check_warning(message, diagnostic=None):
+    if diagnostic and diagnostic.get("warn"):
+        diagnostic["warn"](message)
+    else:
+        print("vpn-route: " + message, file=sys.stderr)
+
+
+def check_profile(name, entries, options, url, *, diagnostic=None):
+    """Execute one diagnostic, retaining the exact snapshot and actual status."""
+    if diagnostic is None:
+        diagnostic = {}
+    quiet = diagnostic.get("quiet", False)
+    cancel = diagnostic.get("cancel")
     if options.ping_server:
-        # ICMP from the host checks the endpoint address, not proxy/WG
-        # authentication or tunnel routing. A server can block ICMP entirely.
-        endpoints = check_endpoints(name, entries)
+        kind, src = entries[name]
+        captured = capture_profile(kind, src, entries)
+        if diagnostic.get("save_snapshot"):
+            diagnostic["digest"] = profile_digest(captured)
+        endpoints = check_endpoints(name, entries, snapshot=(kind, captured))
         ok = True
         for point in endpoints:
+            if cancel:
+                cancel.check()
             label, ip, port = (point if len(point) == 3 else (name, *point))
             try:
                 result = subprocess.run(
                     ["ping", "-4", "-n", "-c", "1", "-W", str(options.timeout), ip],
-                    capture_output=True, text=True, timeout=options.timeout + 2,
-                    check=False)
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=options.timeout + 2, check=False)
                 success = result.returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
+            except subprocess.TimeoutExpired:
+                diagnostic["reason"] = "timeout"
                 success = False
-            verdict = check_styled("ICMP reply" if success else "ICMP no reply",
-                                   "PASS" if success else "FAIL", options.color, sys.stdout)
-            print(f"{label}: {ip}:{port} {verdict} (not a VPN handshake)")
+            except OSError:
+                success = False
+            if not quiet:
+                verdict = check_styled("ICMP reply" if success else "ICMP no reply",
+                                       "PASS" if success else "FAIL", options.color, sys.stdout)
+                print(f"{label}: {ip}:{port} {verdict} (not a VPN handshake)")
             ok = ok and success
         return 0 if ok else 1
-    # curl does the actual HTTP(S) request as a normal application inside the
-    # namespace. -f makes HTTP 4xx/5xx a failing health check; no body is
-    # printed and environment proxy settings are bypassed.
-    curl = ["curl", "--noproxy", "*", "--ipv4", "--fail", "--silent", "--show-error",
-            "--location", "--max-redirs", "3", "--connect-timeout", str(min(5, options.timeout)),
-            "--max-time", str(options.timeout), "--output", "/dev/null", "--write-out",
-            "vpn-route: HTTP %{http_code}, elapsed %{time_total}s, remote %{remote_ip}\n",
-            "--", url]
-    # Default check is isolated: it leaves no shared lifetime token or 30s
-    # idle manager behind. --shared explicitly opts into reuse of the manager.
+    curl = ["curl", "--noproxy", "*", "--ipv4", "--fail", "--silent"]
+    if not quiet:
+        curl.append("--show-error")
+    curl += ["--location", "--max-redirs", "3", "--connect-timeout", str(min(5, options.timeout)),
+             "--max-time", str(options.timeout), "--output", "/dev/null"]
+    if not quiet:
+        curl += ["--write-out", "vpn-route: HTTP %{http_code}, elapsed %{time_total}s, remote %{remote_ip}\n"]
+    curl += ["--", url]
     mode = "--shared" if options.shared else "--isolated"
-    print(f"vpn-route: checking {url} through {name} ({'shared' if options.shared else 'isolated'} tunnel)",
-          file=sys.stderr)
-    diagnostic = {}
+    if not quiet:
+        print(f"vpn-route: checking {url} through {name} ({'shared' if options.shared else 'isolated'} tunnel)",
+              file=sys.stderr)
     result = run([mode, name, "--", *curl], entries=entries, diagnostic=diagnostic)
-    if result:
+    if result and not quiet:
         print("vpn-route: connectivity check failed; see diagnostics above", file=sys.stderr)
     if diagnostic.get("cleanup_failed"):
-        print("vpn-route: Tunnel cleanup failed", file=sys.stderr)
+        diagnostic["reason"] = "cleanup"
+        check_warning("Tunnel cleanup failed", diagnostic)
         return result or 1
     if diagnostic.get("runtime_failed"):
-        print("vpn-route: Tunnel runtime failed during check", file=sys.stderr)
+        diagnostic["reason"] = "runtime"
+        check_warning("Tunnel runtime failed during check", diagnostic)
         return result or 1
     return result
+
+
+def check_modules_path():
+    directory = os.environ.get("VPN_ROUTE_SUBSCRIPTION_MODULES", str(Path(__file__).parent))
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
 
 
 def check_vpn(argv):
@@ -1572,37 +1612,165 @@ def check_vpn(argv):
 
 
 def _check_vpn(argv):
+    from datetime import datetime, timezone
     parser = help_parser("check")
-    options = parser.parse_args(argv)
+    options = parser.parse_intermixed_args(argv)
     if not 1 <= options.timeout <= 60:
         fail("--timeout must be between 1 and 60 seconds")
-    if options.ping_server and (options.shared or any(
-            arg == "--url" or arg.startswith("--url=") for arg in argv)):
+    custom = any(arg == "--url" or arg.startswith("--url=") for arg in argv)
+    if options.ping_server and (options.shared or custom):
         fail("--ping-server cannot be combined with --url or --shared")
-    # Validate all common inputs before starting the first group member.
     url = None if options.ping_server else check_url(options.url)
     with timing_stage("profile/discovery"):
         entries = profiles()
     name = profile_name(options.profile)
     targets, group = check_targets(name, entries, force_group=options.group)
-    if not group:
-        status = check_profile(name, entries, options, url)
-        check_result_line(name, status, options.color)
-        return status
-
-    print(f"vpn-route: checking group {name} ({len(targets)} profiles)", file=sys.stderr)
-    results = []
-    for index, target in enumerate(targets, 1):
-        print(f"vpn-route: [{index}/{len(targets)}] {target}", file=sys.stderr)
+    check_modules_path()
+    from check_control import CheckCancellation, CheckInterrupted
+    from check_display import CheckDisplay
+    check_type = "icmp" if options.ping_server else "vpn"
+    quiet = not options.verbose and os.environ.get("VPN_ROUTE_DEBUG_TIMING") != "1"
+    hint = "vpn-route list " + ("--group " if group else "") + ("--ping-server " if options.ping_server else "") + shlex.quote(name)
+    store = token = None
+    cancel = CheckCancellation()
+    display = CheckDisplay(sys.stderr, name, targets, group, options, hint=hint)
+    with cancel:
         try:
-            status = check_profile(target, entries, options, url)
-        except (ValueError, OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
-            print(f"vpn-route: {target}: {exc}", file=sys.stderr)
-            status = 1
-        results.append((target, status))
-        check_result_line(target, status, options.color)
-    check_group_summary(name, results, options.color)
-    return 0 if all(status == 0 for _, status in results) else 1
+            if not options.no_save:
+                from check_state import CheckStore, CheckStateError
+                try:
+                    with cancel.defer():
+                        store = CheckStore(profile_dir())
+                        token = store.reset(targets, check_type)
+                except CheckStateError:
+                    cancel.check()
+                    check_warning("Check state unavailable; use --no-save for an ephemeral check")
+                    return 1
+            single_status = 0
+            with display:
+                try:
+                    cancel.check()
+                    for target in targets:
+                        cancel.check()
+                        started = time.monotonic()
+                        display.begin(target)
+                        diagnostic = {"cancel": cancel, "quiet": quiet, "warn": display.warn,
+                                      "save_snapshot": store is not None}
+                        try:
+                            status = check_profile(target, entries, options, url, diagnostic=diagnostic)
+                        except (ValueError, OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+                            cancel.check()
+                            # Do not expose arbitrary configuration/native log text.
+                            message = next((r for r in SAFE_STARTUP_REASONS if str(exc)==r
+                                            or str(exc).endswith(": "+r)), None)
+                            display.warn(f"{target}: {message or 'Unable to complete check'}")
+                            diagnostic["reason"] = "unknown"
+                            status = 1
+                        cancel.check()
+                        elapsed = time.monotonic()-started
+                        completed = datetime.now(timezone.utc).isoformat()
+                        saved = superseded = error = False
+                        # A finalized network outcome may commit before we
+                        # observe a cancellation during this short transaction.
+                        with cancel.defer():
+                            if store is not None:
+                                try:
+                                    saved = store.save(target, check_type, token, kind=entries[target][0],
+                                                       completed_at=completed, duration_ms=round(elapsed*1000),
+                                                       exit_code=status, digest=diagnostic.get("digest"),
+                                                       timeout_seconds=options.timeout,
+                                                       mode=None if options.ping_server else ("shared" if options.shared else "isolated"),
+                                                       custom_url=None if options.ping_server else custom,
+                                                       reason=diagnostic.get("reason") or ("unknown" if status else None))
+                                    superseded = not saved
+                                except CheckStateError:
+                                    error = True
+                                    if display.snapshot.errors < 3:
+                                        display.warn("Result save failed; commit outcome may be unconfirmed")
+                            display.finish(target, status, elapsed, saved=saved, superseded=superseded,
+                                           error=error, reason={"timeout":"Timeout","runtime":"Runtime failed",
+                                                               "cleanup":"Cleanup failed"}.get(diagnostic.get("reason")))
+                            single_status = status
+                        cancel.check()
+                except CheckInterrupted as exc:
+                    with cancel.defer():
+                        display.end(interrupted=True)
+                    return 128+exc.signum
+                with cancel.defer():
+                    display.end()
+                cancel.check()
+            s = display.snapshot
+            return (int(bool(s.failed)) if group else single_status) or int(bool(s.errors))
+        except CheckInterrupted as exc:
+            return 128+exc.signum
+
+
+def list_profiles(argv):
+    parser = help_parser("list")
+    options = parser.parse_intermixed_args(argv)
+    if options.group and not options.profile:
+        fail("--group requires a profile group")
+    if options.output == "tsv" and (options.summary or options.verbose):
+        fail("--output tsv cannot be combined with --summary or --verbose")
+    output = options.output
+    if output == "auto":
+        output = ("table" if getattr(sys.stdout, "isatty", lambda:False)()
+                  else "plain" if options.summary or options.verbose else "tsv")
+    entries = profiles()
+    if options.profile:
+        targets, _ = check_targets(profile_name(options.profile), entries, force_group=options.group)
+    else:
+        targets = list(entries)
+    if output == "tsv" and not options.status_filter:
+        for name in targets:
+            print(f"{name}\t{entries[name][0]}")
+        return 0
+    check_modules_path()
+    from check_state import CheckStore, CheckStateError
+    unavailable = False
+    try:
+        results = CheckStore(profile_dir()).read("icmp" if options.ping_server else "vpn")
+    except CheckStateError:
+        check_warning("Last check results unavailable")
+        if options.status_filter or options.summary:
+            return 1
+        unavailable = True
+        results = {}
+    rows = []
+    labels = {"wireguard":"WireGuard","amneziawg":"AmneziaWG","composite":"Composite","proxy":"Proxy"}
+    proxy_labels = {"vless":"VLESS","vmess":"VMess","trojan":"Trojan","shadowsocks":"Shadowsocks"}
+    for name in targets:
+        kind, source = entries[name]
+        result = results.get(name)
+        captured = None
+        status = "UNAVAILABLE" if unavailable else "UNCHECKED"
+        if result is not None:
+            status = "STALE"
+            if result["kind"] == kind and result["digest"]:
+                try:
+                    captured = capture_profile(kind, source, entries)
+                    if profile_digest(captured) == result["digest"]:
+                        status = result["outcome"]
+                except (ValueError,OSError,TypeError,KeyError,RecursionError):
+                    pass
+        if options.status_filter and status != options.status_filter:
+            continue
+        if output == "tsv":
+            print(f"{name}\t{kind}")
+            continue
+        label = labels.get(kind,kind)
+        if kind == "proxy":
+            try:
+                data = json.loads((captured or capture_bytes(source)).read_text())
+                if isinstance(data,dict):
+                    label = proxy_labels.get(data.get("type"),label)
+            except (ValueError,OSError,TypeError,RecursionError):
+                pass
+        rows.append({"name":name,"type":label,"status":status,"result":result})
+    if output != "tsv":
+        from list_display import render
+        render(rows, options, sys.stdout, unavailable=unavailable)
+    return 0
 
 
 def stop_shared(name):
@@ -1748,7 +1916,7 @@ def help_parser(command=None):
                     "A directory group checks all descendant profiles (including nested folders) in name order.\n"
                     "An exact profile name takes precedence; --group selects the directory on collision.\n"
                     "Group checks continue after failures and return success only if every member passes.\n"
-                    "Group results are also listed by PASSED/FAILED in the final summary.\n"
+                    "Check results are saved unless --no-save is supplied.\n"
                     "Colors default to auto (terminal only); NO_COLOR disables automatic color.\n"
                     "--ping-server instead sends an ICMP request to each endpoint from the host, "
                     "which is NOT proof of VPN connectivity and may be blocked by the server.\n\n"
@@ -1772,11 +1940,26 @@ def help_parser(command=None):
                             help="Color result lines and summary (default: auto; terminal only)")
         parser.add_argument("--no-color", dest="color", action="store_const", const="never",
                             help="Disable ANSI colors (equivalent to --color=never)")
+        parser.add_argument("--output", choices=("auto","dashboard","plain"), default="auto")
+        parser.add_argument("--verbose", action="store_true", help="Show technical diagnostics in plain output")
+        parser.add_argument("--no-save", action="store_true", help="Check without accessing saved results")
         parser.add_argument("profile", nargs="+", metavar="PROFILE",
                             help="Profile or directory group (path parts can be separated by spaces)")
         return parser
     parser = argparse.ArgumentParser(prog=f"vpn-route {command}", description=COMMANDS[command],
                                      usage=("vpn-route stop [GROUP ...] PROFILE" if command == "stop" else None))
+    if command == "list":
+        parser.add_argument("profile", nargs="*", metavar="PROFILE")
+        parser.add_argument("--group", action="store_true")
+        filters = parser.add_mutually_exclusive_group()
+        for flag, status in (("--passed","PASS"),("--failed","FAIL"),("--unchecked","UNCHECKED"),("--stale","STALE")):
+            filters.add_argument(flag, dest="status_filter", action="store_const", const=status)
+        parser.add_argument("--ping-server", action="store_true")
+        parser.add_argument("--summary", action="store_true")
+        parser.add_argument("--verbose", action="store_true")
+        parser.add_argument("--output", choices=("auto","table","plain","tsv"), default="auto")
+        parser.add_argument("--color", choices=("auto","always","never"), default="auto")
+        parser.add_argument("--no-color", dest="color", action="store_const", const="never")
     if command == "status":
         modes = parser.add_mutually_exclusive_group()
         modes.add_argument("--shared", action="store_true", help="Show only shared sessions")
@@ -1855,31 +2038,35 @@ def completion_suggestions(previous_words):
         return suggest_commands
     if command == "stop":
         return completion_profile_position(rest, entries, for_stop=True)
-    if command == "check":
-        options = ("--url", "--timeout", "--shared", "--ping-server", "--group",
-                   "--color", "--no-color", "--help")
+    if command in ("check","list"):
+        options = (("--url","--timeout","--shared","--ping-server","--group","--color","--no-color",
+                    "--output","--verbose","--no-save","--help") if command=="check"
+                   else ("--group","--passed","--failed","--unchecked","--stale","--ping-server",
+                         "--summary","--verbose","--output","--color","--no-color","--help"))
         if rest and rest[-1] == "--color":
-            return [("word", mode, "Output color mode") for mode in ("auto", "always", "never")]
-        if rest and rest[-1] in ("--url", "--timeout"):
-            return [("argument", "", "Value for " + rest[-1])]
+            return [("word", mode, "Output color mode") for mode in ("auto","always","never")]
+        if rest and rest[-1] == "--output":
+            return [("word", mode, "Output format") for mode in
+                    (("auto","dashboard","plain") if command=="check" else ("auto","table","plain","tsv"))]
+        if command=="check" and rest and rest[-1] in ("--url","--timeout"):
+            return [("argument","","Value for "+rest[-1])]
+        remaining = []
         index = 0
         while index < len(rest):
-            if rest[index] in ("--url", "--timeout", "--color"):
+            token = rest[index]
+            if token in ("--url","--timeout","--color","--output"):
                 index += 2
-            elif (rest[index] in ("--shared", "--ping-server", "--group", "--no-color")
-                  or rest[index].startswith("--color=")):
+            elif token.split("=",1)[0] in options:
                 index += 1
             else:
-                break
-        remaining = rest[index:]
-        if not remaining:
-            return (profile_children(entries, [])
-                    + [("word", flag, "Check option") for flag in options if flag not in rest])
-        return completion_profile_position(remaining, entries, for_stop=True)
+                remaining.append(token)
+                index += 1
+        return (completion_profile_position(remaining,entries,for_stop=True)
+                + [("word",flag,"Command option") for flag in options if flag not in rest])
     if command == "status":
         return ([('word', flag, 'Filter active sessions') for flag in ('--shared', '--isolated')
                  if flag not in rest] + [('word', '--help', 'Show status help')]) if not rest else []
-    if command in ("list", "gc", "-h", "--help"):
+    if command in ("gc", "-h", "--help"):
         return []
     tokens = rest if command == "run" else previous_words
     index = 0
@@ -1949,11 +2136,7 @@ def main(argv=None):
             help_parser(command).print_help()
             return 0
         if command == "list":
-            if len(args) != 1:
-                fail("list takes no arguments (see vpn-route list --help)")
-            for name, (kind, _) in profiles().items():
-                print(f"{name}\t{kind}")
-            return 0
+            return list_profiles(args[1:])
         if command == "status":
             parsed = help_parser("status").parse_args(args[1:])
             return show_status("shared" if parsed.shared else "isolated" if parsed.isolated else None)
