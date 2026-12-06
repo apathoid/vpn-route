@@ -64,7 +64,7 @@ class CompilerTests(unittest.TestCase):
         self.save()
         runtime=self.root/"runtime"
         runtime.mkdir(mode=0o700)
-        env=patch.dict(os.environ,{"VPN_ROUTE_PROFILE_DIR":str(self.profiles),
+        env=patch.dict(os.environ,{"VPN_ROUTE_PROFILE_DIR":str(self.profiles),"VPN_ROUTE_BWRAP_BIN":"/fixture/bwrap",
                                    "XDG_RUNTIME_HOME":str(runtime),"XDG_RUNTIME_DIR":str(runtime),
                                    "XDG_STATE_HOME":str(self.root/"state"),"VPN_ROUTE_DEBUG_TIMING":"0",
                                    "TERM":"xterm-256color"})
