@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      benchmark_baseline:
+        description: Optional full baseline commit SHA for rootless comparison
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -23,15 +28,32 @@ jobs:
       - run: bash scripts/check-regression.sh
       - name: Capture C04 terminal fixtures
         run: python scripts/capture-check-ui.py c04-artifacts
+      - name: Resolve optional comparison baseline
+        id: comparison
+        env:
+          REQUESTED: ${{ inputs.benchmark_baseline }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          baseline="$REQUESTED"
+          if [[ -z "$baseline" ]]; then
+            if [[ "$COMMIT_MESSAGE" =~ benchmark-baseline:[[:space:]]*([0-9a-f]{40}) ]]; then
+              baseline="${BASH_REMATCH[1]}"
+            fi
+          fi
+          if [[ -n "$baseline" && ! "$baseline" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Expected a full baseline commit SHA" >&2
+            exit 2
+          fi
+          printf 'baseline=%s\n' "$baseline" >> "$GITHUB_OUTPUT"
       - name: Checkout comparison baseline
-        if: github.ref == 'refs/heads/feature/check-dashboard'
+        if: steps.comparison.outputs.baseline != ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: 2516cf54e96e4dccbaa4d8e0e700398acd165f81
+          ref: ${{ steps.comparison.outputs.baseline }}
           path: c04-baseline
           persist-credentials: false
       - name: Measure rootless catalog and check overhead
-        if: github.ref == 'refs/heads/feature/check-dashboard'
+        if: steps.comparison.outputs.baseline != ''
         run: |
           python scripts/benchmark-check.py c04-baseline | tee c04-artifacts/baseline.json
           python scripts/benchmark-check.py . | tee c04-artifacts/candidate.json
