@@ -62,11 +62,14 @@ def context(result):
 def detail(row, dot):
     result = row["result"]
     fields = []
-    if row["status"] == "STALE":
-        fields.append("Previous: " + result["outcome"])
-        if row.get("stale_reason"):
-            fields.append(row["stale_reason"])
-    fields.append(context(result).replace(" · ", dot))
+    if row.get("configuration_unavailable"):
+        fields.append("Profile configuration unavailable")
+    if result:
+        if row["status"] == "STALE":
+            fields.append("Previous: " + result["outcome"])
+            if row.get("stale_reason"):
+                fields.append(row["stale_reason"])
+        fields.append(context(result).replace(" · ", dot))
     return dot.join(fields)
 
 
@@ -108,7 +111,7 @@ def plain(rows, groups, options, console, unicode, now, unavailable):
             line.append(f"{text:<11}", COLORS[status])
             line.append("  " + checked)
             emit(line)
-            if options.verbose and result:
+            if options.verbose and (result or row.get("configuration_unavailable")):
                 emit("    " + detail(row, dot))
 
 
@@ -129,9 +132,9 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
         console.print(Text("VPN profiles"+dot+"Summary"))
         console.print(Text(check_type_label(options)))
         table = Table(box=Box("    \n    \n    \n    \n────\n    \n    \n    ") if unicode else Box("    \n    \n    \n    \n----\n    \n    \n    "), show_edge=False, expand=True, padding=(0,1))
-        table.add_column("Group", ratio=2)
+        table.add_column("Group", ratio=2, overflow="fold")
         for label in ("Total","Pass","Fail","Unknown","Stale"):
-            table.add_column(label,justify="right",ratio=1)
+            table.add_column(label,justify="right",ratio=1,overflow="fold")
         for key,items in groups:
             c = counts(items)
             table.add_row(Text(group_name(key)),str(len(items)),*(str(c[s]) for s in STATUSES))
@@ -141,15 +144,23 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
         console.print(table)
         console.print()
         bars=Table.grid(expand=True)
-        bars.add_column(ratio=2,overflow="ellipsis",no_wrap=True)
-        bars.add_column(ratio=4)
-        bars.add_column(justify="right")
+        bars.add_column(ratio=2,overflow="fold")
+        bars.add_column(ratio=4,overflow="fold")
+        bars.add_column(justify="right",overflow="fold")
         bar_width=max(1,int(width*.55)-8)
+        stacked = any(len(group_name(key)) > max(1,width//4-3) for key,_ in groups)
         for key,items in groups:
             c=counts(items)
-            bars.add_row(Text(group_name(key)),segments([c[s] for s in STATUSES],STATUSES,bar_width,unicode,monochrome=console.no_color or console.color_system is None),
-                         Text(f"{100*c['PASS']/len(items):.1f}%"))
-        console.print(bars)
+            bar=segments([c[s] for s in STATUSES],STATUSES,bar_width,unicode,
+                         monochrome=console.no_color or console.color_system is None)
+            percent=Text(f"{100*c['PASS']/len(items):.1f}%")
+            if stacked:
+                console.print(Text(group_name(key),overflow="fold"))
+                console.print(pair(bar,percent,unicode=unicode))
+            else:
+                bars.add_row(Text(group_name(key)),bar,percent)
+        if not stacked:
+            console.print(bars)
         return
     console.print(Text("VPN profiles"))
     label = "ICMP endpoint reachability" if options.ping_server else "VPN connectivity"
@@ -160,7 +171,7 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
     else:
         table = Table.grid(expand=True)
         for _ in STATUSES:
-            table.add_column(ratio=1)
+            table.add_column(ratio=1,overflow="fold")
         total = counts(rows)
         table.add_row(*(styled(TITLES[s],s) for s in STATUSES))
         table.add_row(*(Text(str(total[s])) for s in STATUSES))
@@ -171,12 +182,18 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
         info=[f"{len(items)} profiles"]
         if not unavailable:
             info.extend(f"{c[s]} {TITLES[s].lower()}" for s in STATUSES if c[s])
-        console.print(pair(Text(group_name(key),style="bold"),Text(dot.join(info))))
+        name = group_name(key)
+        stats = dot.join(info)
+        if len(name)+len(stats)+2 > width:
+            console.print(Text(name,style="bold",overflow="fold"))
+            console.print(Text(stats,overflow="fold"))
+        else:
+            console.print(pair(Text(name,style="bold"),Text(stats),unicode=unicode))
         table=Table(box=None,expand=True,padding=(0,1))
-        table.add_column("Profile",ratio=3)
-        table.add_column("Type",ratio=2)
-        table.add_column("Last check",ratio=2)
-        table.add_column("Checked",ratio=2)
+        table.add_column("Profile",ratio=3,overflow="fold")
+        table.add_column("Type",ratio=2,overflow="fold")
+        table.add_column("Last check",ratio=2,overflow="fold")
+        table.add_column("Checked",ratio=2,overflow="fold")
         for row in items:
             status,result=row["status"],row["result"]
             text=(mark(status,unicode)+" "+(dash if status=="UNCHECKED" else status)
@@ -185,7 +202,7 @@ def render(rows, options, stream, *, unavailable=False, now=None, console=None, 
             if not unicode:
                 checked=checked.replace("—","-")
             last=styled(text,status)
-            if options.verbose and result:
+            if options.verbose and (result or row.get("configuration_unavailable")):
                 last.append("\n"+detail(row, dot),style="default")
             table.add_row(Text(row["name"].rpartition("/")[2]),Text(row["type"]),last,Text(checked))
         console.print(table)
