@@ -67,6 +67,10 @@ def composite_module():
     return module
 
 
+class ProfileCaptureError(ValueError):
+    """Expected inability to capture a bounded regular profile file."""
+
+
 def manual_profiles(*, allow_duplicates=False):
     """Discover profiles recursively under wireguard/, amneziawg/ and proxy/.
 
@@ -109,11 +113,11 @@ def manual_profiles(*, allow_duplicates=False):
                 # Preserve the name for selection, completion and collisions.
                 try:
                     if info is None:
-                        fail("Profile configuration unavailable")
+                        raise ProfileCaptureError("Profile configuration unavailable")
                     if info.st_size > 1024 * 1024:
-                        fail("Profile exceeds 1 MiB")
+                        raise ProfileCaptureError("Profile exceeds 1 MiB")
                     detected = "amneziawg" if (kind == "wireguard" and is_amneziawg(path)) else kind
-                except (OSError, UnicodeDecodeError, ValueError):
+                except (OSError, UnicodeDecodeError, ProfileCaptureError):
                     detected = None
                 result[name] = (detected, path)
     return dict(sorted(result.items()))
@@ -783,13 +787,13 @@ def capture_bytes(source):
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            fail("Profile configuration unavailable")
+            raise ProfileCaptureError("Profile configuration unavailable")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             data = stream.read(1024 * 1024 + 1)
     finally:
         os.close(fd)
     if len(data) > 1024 * 1024:
-        fail("Profile exceeds 1 MiB")
+        raise ProfileCaptureError("Profile exceeds 1 MiB")
     return ProfileBytes(data)
 
 
