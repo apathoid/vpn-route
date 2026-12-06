@@ -1,0 +1,268 @@
+"""Rich presentation of sequential checks, without execution or persistence."""
+from collections import deque
+from dataclasses import dataclass
+import os
+import time
+
+from rich.console import Console, Group
+from rich.live import Live
+from rich.table import Table
+from rich.text import Text
+
+COLORS = {"PASS": "#55b875", "FAIL": "#df6262", "CHECKING": "#e6c45a",
+          "WAITING": "#65b9df", "UNCHECKED": "#9ca3af", "STALE": "#d5a333",
+          "RULE": "#363b42", "UNAVAILABLE": "#9ca3af"}
+SYMBOLS = {"PASS": ("✓", "+"), "FAIL": ("×", "x"), "CHECKING": ("◌", ">"),
+           "WAITING": ("·", "."), "UNCHECKED": ("○", "o"), "STALE": ("~", "~")}
+
+
+def terminal(stream):
+    return bool(getattr(stream, "isatty", lambda: False)()) and os.environ.get("TERM") != "dumb"
+
+
+def unicode_ok(stream):
+    try:
+        "✓×◌Ⅱ▶━─…└—".encode(getattr(stream, "encoding", None) or "utf-8")
+        return True
+    except (UnicodeError, LookupError):
+        return False
+
+
+def console_for(stream, color, **kwargs):
+    enabled = color == "always" or (color == "auto" and terminal(stream)
+                                     and not os.environ.get("NO_COLOR")
+                                     and os.environ.get("CLICOLOR") != "0")
+    return Console(file=stream, force_terminal=enabled, no_color=not enabled,
+                   color_system="auto" if enabled else None, markup=False,
+                   highlight=False, **kwargs)
+
+
+def mark(status, unicode):
+    return SYMBOLS[status][0 if unicode else 1]
+
+
+def styled(value, status):
+    return Text(str(value), style=COLORS[status])
+
+
+def duration(seconds):
+    return f"{int(seconds)//60:02d}m {int(seconds)%60:02d}s"
+
+
+def pair(left, right):
+    table = Table.grid(expand=True)
+    table.add_column(ratio=1, overflow="ellipsis", no_wrap=True)
+    table.add_column(justify="right", overflow="ellipsis", no_wrap=True)
+    table.add_row(left, right)
+    return table
+
+
+def rule(width, unicode):
+    return styled(("─" if unicode else "-") * max(1, width), "RULE")
+
+
+def segments(counts, statuses, width, unicode):
+    total = sum(counts)
+    result = Text()
+    used = running = 0
+    for count, status in zip(counts, statuses):
+        running += count
+        boundary = round(running * width / total) if total else 0
+        result.append(("━" if unicode else "-") * (boundary-used), COLORS[status])
+        used = boundary
+    return result
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    completed: int = 0
+    passed: int = 0
+    failed: int = 0
+    active: str | None = None
+    active_since: float = 0.0
+    recent_pass: tuple = ()
+    recent_fail: tuple = ()
+    saved: int = 0
+    superseded: int = 0
+    errors: int = 0
+    interrupted: bool = False
+    final: bool = False
+
+
+class CheckDisplay:
+    """One bounded immutable render snapshot per main-thread update."""
+    def __init__(self, stream, name, targets, group, options, *, clock=time.monotonic,
+                 console=None, hint=None):
+        self.stream, self.name, self.targets, self.group = stream, name, tuple(targets), group
+        self.options, self.clock, self.hint = options, clock, hint
+        self.total = len(targets)
+        self.started = clock()
+        self.unicode = unicode_ok(stream)
+        self.dot = " · " if self.unicode else " | "
+        self.console = console or console_for(stream, options.color)
+        self.snapshot = Snapshot()
+        self.passes, self.failures = deque(maxlen=10), deque(maxlen=10)
+        self.dashboard = (options.output != "plain" and terminal(stream)
+                          and not options.verbose and os.environ.get("VPN_ROUTE_DEBUG_TIMING") != "1")
+        self.live = None
+
+    def display_name(self, name):
+        return name[len(self.name)+1:] if self.group and name.startswith(self.name+"/") else name
+
+    def __enter__(self):
+        if self.options.output == "dashboard" and not self.dashboard:
+            self.warn("Dashboard unavailable; using plain output (terminal or verbose/timing mode).")
+        if self.dashboard:
+            self.live = Live(console=self.console, get_renderable=self.render,
+                             refresh_per_second=4, screen=False, transient=False,
+                             redirect_stdout=False, redirect_stderr=False,
+                             vertical_overflow="crop")
+            self.live.start(refresh=True)
+        else:
+            self.console.print(Text(f"Checking {self.name}{self.dot}{self.total} "
+                                    + ("profile" if self.total == 1 else "profiles")), soft_wrap=True)
+        return self
+
+    def __exit__(self, typ, value, traceback):
+        if self.live is not None:
+            self.live.stop()
+
+    def warn(self, message):
+        self.console.print(Text("vpn-route: " + message), soft_wrap=True)
+
+    def begin(self, name):
+        from dataclasses import replace
+        self.snapshot = replace(self.snapshot, active=name, active_since=self.clock())
+
+    def finish(self, name, code, elapsed, *, saved=False, superseded=False, error=False, reason=None):
+        s = self.snapshot
+        status = "PASS" if code == 0 else "FAIL"
+        (self.passes if code == 0 else self.failures).append(self.display_name(name))
+        self.snapshot = Snapshot(s.completed+1, s.passed+int(code == 0),
+                                 s.failed+int(code != 0), None, 0,
+                                 tuple(self.passes), tuple(self.failures),
+                                 s.saved+int(saved), s.superseded+int(superseded),
+                                 s.errors+int(error))
+        if not self.dashboard:
+            size = len(str(self.total))
+            line = Text(f"[{s.completed+1:0{size}d}/{self.total:0{size}d}] ")
+            line.append(f"{mark(status,self.unicode)} {status}", COLORS[status])
+            line.append(f" {self.display_name(name)}  {elapsed:.2f}s")
+            if reason:
+                line.append(self.dot + reason)
+            self.console.print(line, soft_wrap=True)
+
+    def saved_text(self, s):
+        if self.options.no_save:
+            return "Results not saved"
+        if s.final and s.completed == s.saved and not s.interrupted:
+            return f"All {s.saved} results saved"
+        parts = [f"{s.saved} results saved"]
+        if s.superseded:
+            parts.append(f"{s.superseded} superseded")
+        if s.errors:
+            parts.append(f"{s.errors} save errors")
+        return self.dot.join(parts)
+
+    def end(self, interrupted=False):
+        from dataclasses import replace
+        self.snapshot = replace(self.snapshot, active=None, final=True, interrupted=interrupted)
+        if self.live is not None:
+            self.live.refresh()
+        else:
+            s = self.snapshot
+            parts = [f"{s.passed} passed", f"{s.failed} failed",
+                     f"{s.completed}/{self.total} checked", f"{self.clock()-self.started:.2f}s",
+                     self.saved_text(s)]
+            if interrupted:
+                parts.insert(0, "Check interrupted")
+            self.console.print(Text(self.dot.join(parts)), soft_wrap=True)
+
+    def render(self):
+        s = self.snapshot
+        width, height = self.console.size
+        elapsed = duration(self.clock()-self.started)
+        if s.final:
+            return self.final(s, width, height, elapsed)
+        waiting = self.total-s.completed-int(s.active is not None)
+        percent = 100*s.completed/self.total if self.total else 0
+        title = f"vpn-route{self.dot}Checking {self.name}"
+        if width < 76 or height < 18:
+            lines = [
+                Text(f"Checking {self.name}{self.dot}{elapsed}", overflow="ellipsis", no_wrap=True),
+                Text(f"{s.completed}/{self.total} ({percent:.1f}%)"),
+                Text.assemble(styled(f"> Checking {int(s.active is not None)}", "CHECKING"),
+                              "    ", styled(f"Waiting {waiting}", "WAITING")),
+                Text.assemble(styled(f"{mark('PASS',self.unicode)} Passed {s.passed}", "PASS"),
+                              "    ", styled(f"{mark('FAIL',self.unicode)} Failed {s.failed}", "FAIL")),
+                Text(f"> {self.display_name(s.active)}" if s.active else "",
+                     overflow="ellipsis", no_wrap=True),
+                Text(self.saved_text(s)+self.dot+"Ctrl+C to stop", overflow="ellipsis", no_wrap=True)]
+            if height < 6:
+                lines = [lines[1], lines[2], lines[3], lines[5]]
+            return Group(*lines[:max(1,height)])
+        counters = Table.grid(expand=True)
+        for _ in range(5):
+            counters.add_column(ratio=1, justify="center")
+        counters.add_row(*(styled(label, status) for label,status in
+                           (("Checking","CHECKING"),("Passed","PASS"),("Failed","FAIL"),
+                            ("Waiting","WAITING"),("Total","UNCHECKED"))))
+        counters.add_row(*(str(value) for value in (int(s.active is not None),s.passed,s.failed,waiting,self.total)))
+        active = pair(styled(f"{mark('CHECKING',self.unicode)} {self.display_name(s.active)}"
+                             if s.active else "—" if self.unicode else "-", "CHECKING"),
+                      Text(f"Checking{self.dot}{self.clock()-s.active_since:.1f}s" if s.active else ""))
+        rows = max(1, min(10, height-13))
+        previews = Table.grid(expand=True, padding=(0,1))
+        for _ in range(3):
+            previews.add_column(ratio=1, overflow="ellipsis", no_wrap=True)
+        previews.add_row(styled(f"Waiting ({waiting})","WAITING"),
+                         styled(f"Passed ({s.passed})","PASS"),
+                         styled(f"Failed ({s.failed})","FAIL"))
+        start = s.completed+int(s.active is not None)
+        values = (tuple(self.display_name(n) for n in self.targets[start:start+rows]),
+                  s.recent_pass[-rows:],s.recent_fail[-rows:])
+        counts = (waiting,s.passed,s.failed)
+        columns = []
+        for items,count,status in zip(values,counts,("WAITING","PASS","FAIL")):
+            column = [styled(f"{mark(status,self.unicode)} {n}",status) for n in items]
+            if not column:
+                column = [Text("—" if self.unicode else "-")]
+            if count > len(items):
+                column.append(styled(("└ … " if self.unicode else "... ")+f"+{count-len(items)} more","UNCHECKED"))
+            columns.append(column)
+        for index in range(max(map(len,columns))):
+            previews.add_row(*(col[index] if index<len(col) else Text("") for col in columns))
+        return Group(pair(Text(title),Text(elapsed)),
+                     pair(Text("Progress"),Text(f"{s.completed} / {self.total}{self.dot}{percent:.1f}%")),
+                     segments((s.passed,s.failed,self.total-s.completed),("PASS","FAIL","RULE"),width,self.unicode),
+                     counters,rule(width,self.unicode),active,rule(width,self.unicode),
+                     previews,rule(width,self.unicode),
+                     pair(Text(self.saved_text(s)),Text("Ctrl+C to stop")))
+
+    def final(self, s, width, height, elapsed):
+        title = ("Check interrupted" if s.interrupted else "Check completed")+self.dot+self.name
+        counts = Table.grid(expand=True)
+        fields = [("Passed",s.passed,"PASS"),("Failed",s.failed,"FAIL")]
+        if s.interrupted:
+            fields.append(("Unchecked",self.total-s.completed,"UNCHECKED"))
+        fields.append(("Total",self.total,"UNCHECKED"))
+        for _ in fields:
+            counts.add_column(ratio=1)
+        counts.add_row(*(styled(label,status) for label,_,status in fields))
+        counts.add_row(*(Text(str(count)) for _,count,_ in fields))
+        if not s.interrupted and self.total:
+            counts.add_row(*(Text(f"{100*count/self.total:.1f}%" if label!="Total" else "")
+                             for label,count,_ in fields))
+        lines = [pair(Text(title),Text(elapsed)),Text(""),counts]
+        if s.interrupted:
+            lines += [Text(self.saved_text(s)),Text(f"{self.total-s.completed} profiles remain unchecked")]
+        else:
+            lines += [segments((s.passed,s.failed),("PASS","FAIL"),width,self.unicode),
+                      Text(f"{100*s.completed/self.total:.0f}% checked" if self.total else "0% checked"),
+                      Text(self.saved_text(s))]
+        if self.hint and not self.options.no_save and not (s.errors or s.superseded):
+            lines.append(Text("View results: "+self.hint if s.interrupted else "View full results: "+self.hint))
+        if height < 8:
+            lines = [Text(title),Text(f"{s.passed} passed / {s.failed} failed / {self.total} total"),
+                     Text(self.saved_text(s))]
+        return Group(*lines)
