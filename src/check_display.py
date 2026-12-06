@@ -33,7 +33,7 @@ def console_for(stream, color, **kwargs):
                                      and not os.environ.get("NO_COLOR")
                                      and os.environ.get("CLICOLOR") != "0")
     return Console(file=stream, force_terminal=terminal(stream) or enabled, no_color=not enabled,
-                   color_system="auto" if enabled else None, markup=False,
+                   color_system=("standard" if os.environ.get("TERM")=="dumb" else "auto") if enabled else None, markup=False,
                    highlight=False, **kwargs)
 
 
@@ -152,14 +152,16 @@ class CheckDisplay:
             line = Text(f"[{s.completed+1:0{size}d}/{self.total:0{size}d}] ")
             line.append(f"{mark(status,self.unicode)} {status}", COLORS[status])
             line.append(f" {self.display_name(name)}  {elapsed:.2f}s")
+            if code and self.options.verbose:
+                line.append(f" (exit {code})")
             if reason:
                 line.append(self.dot + reason)
             self.console.print(line, soft_wrap=True)
 
-    def saved_text(self, s):
+    def saved_text(self, s, *, final_label=True):
         if self.options.no_save:
             return "Results not saved"
-        if s.final and s.completed == s.saved and not s.interrupted:
+        if final_label and s.final and s.completed == s.saved and not s.interrupted:
             return f"All {s.saved} results saved"
         parts = [f"{s.saved} results saved"]
         if s.superseded:
@@ -171,13 +173,11 @@ class CheckDisplay:
     def end(self, interrupted=False):
         from dataclasses import replace
         self.snapshot = replace(self.snapshot, active=None, final=True, interrupted=interrupted)
-        if self.live is not None:
-            self.live.refresh()
-        else:
+        if self.live is None:
             s = self.snapshot
             parts = [f"{s.passed} passed", f"{s.failed} failed",
                      f"{s.completed}/{self.total} checked", f"{self.clock()-self.started:.2f}s",
-                     self.saved_text(s)]
+                     self.saved_text(s, final_label=False)]
             if interrupted:
                 parts.insert(0, "Check interrupted")
             self.console.print(Text(self.dot.join(parts)), soft_wrap=True)
