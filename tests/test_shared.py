@@ -1,5 +1,6 @@
 """Shared-manager lifecycle and multi-application attachment tests."""
 import contextlib
+import fcntl
 import importlib.util
 import os
 import io
@@ -622,6 +623,76 @@ time.sleep(3600)
         thread.join(3)
         self.assertTrue(exited.is_set())
         self.assertEqual(errors, [])
+
+    def test_check_lock_wait_is_interruptible_without_starting_manager(self):
+        path, lock, _ = m.session_paths("wrk")
+        driver = (
+            "import sys,fcntl,os\n"
+            "sys.path.insert(0," + repr(str(Path(m.__file__).parent)) + ")\n"
+            "import cli\n"
+            "real=fcntl.flock\n"
+            "def gate(fd,op):\n"
+            "    print('waiting',flush=True)\n"
+            "    return real(fd,op)\n"
+            "fcntl.flock=gate\n"
+            "def unexpected(*args,**kwargs): raise AssertionError('cancelled check launched manager')\n"
+            "cli.subprocess.Popen=unexpected\n"
+            "sys.exit(cli.main(['check','--shared','--no-save','wrk']))\n")
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            with self.subTest(sig=sig), lock.open("a+b") as held:
+                fcntl.flock(held,fcntl.LOCK_EX)
+                child=subprocess.Popen([sys.executable,"-c",driver],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                try:
+                    import select
+                    self.assertTrue(select.select([child.stdout],[],[],5)[0])
+                    self.assertEqual(child.stdout.readline().strip(),"waiting")
+                    child.send_signal(sig)
+                    out,err=child.communicate(timeout=5)
+                    self.assertEqual(child.returncode,128+sig,out+err)
+                    self.assertIn("Check interrupted",err)
+                    self.assertFalse(path.exists())
+                    self.assertNotIn("FAIL wrk",err)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.communicate()
+
+    def test_same_digest_different_kind_rejected_before_application(self):
+        thread, exited, errors = self.start_manager()
+        path, _, _ = m.session_paths("wrk")
+        source = self.root / "profiles" / "wireguard" / "wrk.conf"
+        try:
+            with m.connect_manager(path)[0] as keeper:
+                with self.assertRaisesRegex(ValueError,"Profile wrk changed"):
+                    m.ensure_manager("wrk","amneziawg",source)
+                self.assertTrue(thread.is_alive())
+                with m.connect_manager(path)[0] as conn:
+                    self.assertIsNotNone(conn)
+                target = source.parent.parent / "amneziawg" / source.name
+                target.parent.mkdir()
+                source.rename(target)
+                with mock.patch.dict(os.environ, {"XDG_STATE_HOME":str(self.root/"state")}), \
+                     mock.patch.object(m,"run_user_application") as launch:
+                    self.assertEqual(m.main(["check","--shared","wrk"]),1)
+                    launch.assert_not_called()
+                    m.check_modules_path()
+                    from check_state import CheckStore
+                    saved=CheckStore(m.profile_dir()).read("vpn")["wrk"]
+                    self.assertEqual(saved["kind"],"amneziawg")
+                    self.assertEqual(saved["outcome"],"FAIL")
+                self.assertTrue(thread.is_alive())
+            thread.join(3)
+            self.assertTrue(exited.is_set())
+            self.assertEqual(errors,[])
+        finally:
+            thread.join(3)
+
+    def test_cold_manager_rejects_kind_change_before_tunnel(self):
+        source=self.root/"profiles"/"wireguard"/"wrk.conf"
+        with mock.patch.object(m,"tunnel_session") as tunnel, \
+             self.assertRaisesRegex(ValueError,"changed during"):
+            m.manager_main("wrk",m.profile_digest(source),"amneziawg")
+        tunnel.assert_not_called()
 
 
 if __name__ == '__main__':
