@@ -1,11 +1,11 @@
-# Матрица приёмки
+# Acceptance matrix
 
-Rootless regression подтверждает только наблюдаемые свойства кода/fixture. Native проверки выполнять в согласованной VM/на тестовой машине; для каждого записывать backend version, commands, expected/observed, exit и cleanup. Не использовать реальные credentials в CI.
+Rootless regression verifies only observed code/fixture properties. Run native checks in an agreed VM/test host; record backend version, commands, expected/observed, exit status and cleanup for each. Never use real credentials in CI.
 
-| ID | Контракт | Проверка |
+| ID | Contract | Verification |
 |---|---|---|
-| A01 | Discovery: вложенные профили, дубликаты, slash/space, profile kind, no provider-specific behavior | `test_cli`, `test_nested_profiles`, `test_amneziawg` |
-| A02 | Endpoint pin, приватные runtime files, argv/env and no shell interpolation | `test_cli`, `test_amneziawg`, `test_session_tty` |
+| A01 | Discovery: nested profiles, duplicates, slash/space, profile kind, no provider-specific behavior | `test_cli`, `test_nested_profiles`, `test_amneziawg` |
+| A02 | Endpoint pin, private runtime files, argv/env and no shell interpolation | `test_cli`, `test_amneziawg`, `test_session_tty` |
 | A03 | Shared attachment lifecycle, idle timer, EOF, no control/status counted, stop active refused | `test_shared`, `test_status`, `test_session` |
 | A04 | Isolated registration/status, cleanup intent, TTY/FIFO fixture | `test_status`, `test_session`, `test_session_tty` |
 | A05 | Composite two connections, allowed union, endpoint collisions, manifest binding | `test_composite*`, `test_composite_manifest_binding` |
