@@ -215,7 +215,7 @@ class CheckDisplay:
     def saved_text(self, s, *, final_label=True):
         if self.options.no_save:
             return "Results not saved"
-        if final_label and s.final and s.completed == s.saved and not s.interrupted:
+        if final_label and s.final and s.completed == s.saved and not s.interrupted and not (s.errors or s.superseded):
             return f"All {s.saved} results saved"
         parts = [f"{s.saved} results saved"]
         if s.superseded:
@@ -374,9 +374,11 @@ class CheckDisplay:
         if self.unknown_failure and not self.options.verbose:
             lines.append(Text("Use --verbose for technical diagnostics."))
         if width < 76 or height < 12:
+            progress = f"{s.completed}/{self.total} checked"
+            with_elapsed = progress+self.dot+elapsed
             lines = [Text("Check interrupted" if s.interrupted else "Check completed"),
                      Text(self.type_label),
-                     Text(f"{s.completed}/{self.total} checked · {elapsed}".replace(" · ",self.dot)),
+                     Text(with_elapsed if len(with_elapsed)<=width else progress),
                      Text.assemble(styled(f"Pass {s.passed}","PASS")," / ",styled(f"Fail {s.failed}","FAIL")),
                      Text(f"Unchecked {self.total-s.completed}" if s.interrupted else "100% checked"),
                      Text("Results not saved" if self.options.no_save else f"Saved {s.saved}"),
