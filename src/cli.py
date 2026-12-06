@@ -2307,7 +2307,7 @@ def completion_suggestions(previous_words):
     if command == "help":
         return suggest_commands
     if command == "stop":
-        return completion_profile_position(rest, entries, for_stop=True)
+        return completion_profile_position(rest, entries, for_stop=True) + ([] if rest else [("word", flag, "Show help") for flag in ("-h","--help")])
     if command in ("check","list","status"):
         parser = help_parser(command)
         actions = parser._option_string_actions
@@ -2323,7 +2323,9 @@ def completion_suggestions(previous_words):
         return (completion_profile_position(remaining, entries, for_stop=True)
                 + ([] if ended else [("word", flag, "Command option") for flag, action in actions.items()
                                       if action not in used]))
-    if command in ("gc", "-h", "--help"):
+    if command == "gc":
+        return [] if rest else [("word", flag, "Show help") for flag in ("-h","--help")]
+    if command in ("-h", "--help"):
         return []
     tokens = rest if command == "run" else previous_words
     index = 0
