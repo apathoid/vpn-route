@@ -540,7 +540,7 @@ for value in sys.argv[2:]:
                      ['--ping-server', '--url', 'https://example.com', 'xeovo'],
                      ['--ping-server', '--shared', 'xeovo']):
             with self.subTest(args=args), mock.patch.object(m, 'run') as launch, \
-                 mock.patch.object(m.subprocess, 'run') as ping:
+                 mock.patch.object(CheckCancellation, 'foreground') as ping:
                 with self.assertRaises(ValueError):
                     m.main(['check', *args])
                 launch.assert_not_called()
