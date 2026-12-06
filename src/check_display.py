@@ -76,7 +76,7 @@ def check_type_label(options):
 
 
 def compact_counters(fields, total):
-    table=Table.grid(expand=False,padding=(0,1))
+    table=Table.grid(expand=False,padding=(0,2))
     digits=len(str(total))
     for label,_,_ in fields:
         table.add_column(width=max(len(label),digits),justify="left",overflow="fold")
@@ -322,15 +322,10 @@ class CheckDisplay:
 
     def heading(self,s,width,elapsed):
         suffix = self.dot+self.type_label if self.type_label else ""
-        right = suffix.lstrip(" ·|") + self.dot + elapsed if suffix else elapsed
-        # Keep the ICMP label even when the name needs truncation.
-        if len(right)+3 >= width:
-            right = self.type_label
         left = Text(self.title(s))
-        truncate(left,max(1,width-len(right)-2),self.unicode)
-        if right:
-            return pair(left,Text(right),unicode=self.unicode)
-        return left
+        truncate(left,max(1,width-len(elapsed)-len(suffix)-2),self.unicode)
+        left.append(suffix)
+        return pair(left,Text(elapsed),unicode=self.unicode)
 
     def final_needs_plain(self):
         s=self.snapshot
@@ -358,9 +353,10 @@ class CheckDisplay:
         table=Table.grid(expand=True,padding=(0,1))
         for _ in fields:
             table.add_column(ratio=1,overflow=self.overflow,no_wrap=True)
-        table.add_row(*(styled(f"{label} ({count})",status) for label,status,count,_ in fields))
-        columns=[]
         column_width=max(1,(width-2*len(fields))//len(fields))
+        table.add_row(*(styled(f"{label} ({count})" if len(f"{label} ({count})")<=column_width else label,status)
+                        for label,status,count,_ in fields))
+        columns=[]
         for label,status,count,items in fields:
             items=items[:rows] if status in ("WAITING","UNCHECKED") else items[-rows:] if rows else ()
             column=[profile_marker(status,n,self.unicode) for n in items]
@@ -434,6 +430,8 @@ class CheckDisplay:
         suffix=self.dot+self.type_label if self.type_label else ""
         truncate(label,max(1,width-len(suffix)),self.unicode)
         label.append(suffix)
+        if label.cell_len+len(self.dot)+len(elapsed)<=width:
+            label.append(self.dot+elapsed)
         count=Text.assemble(styled(f"Pass {s.passed}","PASS")," / ",styled(f"Fail {s.failed}","FAIL"))
         lines=[label,progress,count]
         if s.interrupted:
