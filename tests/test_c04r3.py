@@ -176,6 +176,32 @@ class CliAliasTests(unittest.TestCase):
             self.assertEqual(sync.call_args.kwargs["user_agent"],"fixture-agent")
 
 
+    def test_final_hint_respects_forced_group_and_icmp(self):
+        def probe(argv,*,entries,diagnostic):
+            name=argv[1]
+            diagnostic["digest"]=cli.profile_digest(cli.capture_profile(*entries[name],entries))
+            return 0
+        with patch("check_display.CheckDisplay",wraps=CheckDisplay) as display, \
+             patch.object(cli,"run",side_effect=probe), \
+             patch.object(CheckStore,"read",side_effect=AssertionError("final display read state")):
+            self.assertEqual(self.invoke("check","-g","g")[0],0)
+            self.assertEqual(display.call_args.kwargs["hint"],"vpn-route list -gP g")
+            self.assertEqual(self.invoke("check","g")[0],0)
+            self.assertEqual(display.call_args.kwargs["hint"],"vpn-route list -P g")
+            with patch.object(cli,"resolve_ipv4",return_value="192.0.2.1"), \
+                 patch.object(CheckCancellation,"foreground",return_value=0):
+                self.assertEqual(self.invoke("check","-gp","g")[0],0)
+                self.assertEqual(display.call_args.kwargs["hint"],"vpn-route list -gpP g")
+
+    def test_status_short_flags_select_actual_mode(self):
+        with patch.object(cli,"show_status",return_value=0) as show:
+            self.assertEqual(self.invoke("status","-s")[0],0)
+            show.assert_called_once_with("shared")
+            show.reset_mock()
+            self.assertEqual(self.invoke("status","-i")[0],0)
+            show.assert_called_once_with("isolated")
+
+
 class TerminalStream(io.TextIOWrapper):
     def isatty(self):
         return True
@@ -256,6 +282,16 @@ class RenderTests(unittest.TestCase):
                         self.assertIn("error" if mode=="errors" else "superseded",result.lower())
                         self.assertNotIn("vpn-route list",result)
                     s.flush()
+
+    def test_tiny_completed_previews_when_height_permits(self):
+        d,c,_=self.fixture(30,8,no_save=True)
+        d.snapshot=replace(d.snapshot,completed=420,passed=356,failed=64,active=None,final=True,saved=0)
+        result=self.frame(d,c)
+        self.assertIn("passed-09",result)
+        self.assertIn("failed-09",result)
+        self.assertIn("+355 more",result)
+        self.assertIn("+63 more",result)
+        self.assertIn("Results not saved",result)
 
     def test_counter_positions_stable_and_left_aligned(self):
         positions=[]
