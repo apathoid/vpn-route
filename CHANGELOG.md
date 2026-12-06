@@ -135,3 +135,8 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Extend compiler, real PTY, rendering, capture and comparison evidence using the existing CI.
 
 - Reject non-string composite DNS rule roles through the common compiler/privileged DNS contract, preserving the fixed invalid-rule diagnostic and continuing independent group checks. Add focused compiler and adjacent input-shape regressions; no UI, lifecycle, storage, privilege or routing changes.
+
+## Unreleased — C05.0 forwarding GC prerequisite
+
+- Snapshot exact tagged host forwarding rule handles before namespace inventory; do not delete newly published rules by re-enumerating reusable tags. Report failed inventories and unconfirmed deletions. Add deterministic rootless fixtures.
+- Parallel VPN execution remains unimplemented pending native subnet allocation, namespace identity and shared-table lifecycle safety; no CLI/default or privilege changes. See roadmap implementation record.

@@ -127,17 +127,42 @@ cleanup_by_tag() {
 }
 
 gc_stale() {
-  local netns current
-  current="$(host_ip netns list | awk '{print $1}')"
-  while IFS= read -r netns; do
-    [[ -n "$netns" ]] || continue
+  local candidates current netns handle remaining result=0
+  # Snapshot exact rule handles BEFORE checking namespace absence. A new
+  # session can publish a namespace/rules between these reads; never expand
+  # stale candidates with a second lookup by reusable namespace tag.
+  if ! candidates="$(host_nft -j -a list chain inet filter forward 2>/dev/null |
+      "$VPN_ROUTE_JQ" -r '
+        .nftables[].rule?
+        | select(.comment? | type == "string")
+        | . as $rule
+        | (.comment | capture("^vpn-route:(?<ns>vo_vr[0-9a-f]{6}-u[0-9]+):")) as $tag
+        | [$tag.ns, $rule.handle] | @tsv
+      ' 2>/dev/null)"; then
+    echo 'vpn-route: stale forwarding rule inventory failed' >&2
+    return 1
+  fi
+  [[ -n "$candidates" ]] || return 0
+  if ! current="$(host_ip netns list | awk '{print $1}')"; then
+    echo 'vpn-route: stale namespace inventory failed' >&2
+    return 1
+  fi
+  while IFS=$'\t' read -r netns handle; do
     [[ "$netns" =~ ^vo_vr[0-9a-f]{6}-u([0-9]+)$ ]] || continue
-    [[ "${BASH_REMATCH[1]}" == "$SUDO_UID" ]] || continue
-    if ! grep -Fxq -- "$netns" <<< "$current"; then
-      cleanup_by_tag "vpn-route:$netns" || true
+    [[ "${BASH_REMATCH[1]}" == "$SUDO_UID" && "$handle" =~ ^[0-9]+$ ]] || continue
+    if grep -Fxq -- "$netns" <<< "$current"; then continue; fi
+    if ! host_nft delete rule inet filter forward handle "$handle" 2>/dev/null; then
+      # Another GC may already have deleted this exact handle. Only a
+      # successful inventory confirming absence is equivalent to success.
+      if ! remaining="$(host_nft -j -a list chain inet filter forward 2>/dev/null |
+          "$VPN_ROUTE_JQ" -r '.nftables[].rule?.handle // empty' 2>/dev/null)" ||
+          grep -Fxq -- "$handle" <<< "$remaining"; then
+        echo 'vpn-route: stale forwarding cleanup unconfirmed' >&2
+        result=1
+      fi
     fi
-  done < <(host_nft -j -a list chain inet filter forward 2>/dev/null |
-    "$VPN_ROUTE_JQ" -r '.nftables[].rule?.comment? // empty | capture("^vpn-route:(?<ns>vo_vr[0-9a-f]{6}-u[0-9]+):").ns' 2>/dev/null | sort -u)
+  done <<< "$candidates"
+  return "$result"
 }
 
 if [[ "${1:-}" == '--gc' && $# -eq 1 ]]; then

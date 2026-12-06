@@ -11,7 +11,7 @@
 
 ## Routing, endpoint and DNS policy
 
-Host inet filter forward must exist (original environment used policy drop). Helper does not create/restructure global policy. It inserts narrowly tagged FORWARD exceptions for pinned endpoint IP/port and return traffic. GC removes only owned rules for caller UID and missing namespace; never flush ruleset.
+Host inet filter forward must exist (original environment used policy drop). Helper does not create/restructure global policy. It inserts narrowly tagged FORWARD exceptions for pinned endpoint IP/port and return traffic. GC captures exact tagged rule handles before successfully reading namespace inventory; only captured handles for caller UID and absent namespace names may be deleted. Failed inventory or unconfirmed deletion returns failure; never expand candidates by reusable name or flush ruleset. This does not establish safety against arbitrary external chain replacement/handle reuse or same-name session collision.
 
 Namespace guard precedes application admission; it permits loopback, selected tunnel(s) and pinned transport endpoints. Composite split traffic cannot fall back via the default tunnel. Actual backend behavior, nftables hook ordering, conntrack, reload and IPv6 need native verification. Endpoint host DNS resolution occurs before tunnel startup and is visible to the host resolver.
 

@@ -1,8 +1,9 @@
 # Active implementation plan
 
-## C05 — Parallel VPN Checks (PLANNED)
+## C05 — Parallel VPN Checks (C05.0 PARTIAL; native blocker)
 
 - Working branch: `feature/parallel-checks`.
+- C05.0 [implementation record](C05_IMPLEMENTATION_RECORD.md): vopono source-supported subnet and shared table lifecycle races block parallel VPN admission. Scoped GC correction and baseline IDs recorded; remaining work not implemented. Follow the detailed plan's stop condition; resolve native ownership before enabling affected execution.
 - Implementation baseline: `e25fe42a4a73559064f70c3f5cc82338b4b2ecbc` (C04 merged in [PR #3](https://github.com/apathoid/vpn-route/pull/3)).
 - Scope C05.0–C05.8, acceptance C05-E01–C05-E50; [authorized detailed plan](C05_PARALLEL_VPN_CHECKS.md), [single acceptance matrix](../../tests/ACCEPTANCE_MATRIX.md), [STATUS](STATUS.md).
 - Parallelize existing isolated VPN and ICMP checks with invocation-local bounded processes. First investigate actual native concurrency, GC and namespace identity; extract a unified single-check contract, jointly design execution/cancellation and keep native runtime, CheckStore and C04 renderer responsibilities separate. Preserve backend-first, profile-agnostic, fail-closed, privilege and ordinary run contracts.

@@ -111,3 +111,8 @@ D45 — C02R.8 (historical duplicate ID, retained as written; distinct from D45 
 - Use private SQLite for one latest result per logical profile, canonical directory and check type; latest committed reset wins, individual conditional commits preserve partial progress. Retain native rollback recovery and read-only list; no WAL, history, cache or repair framework. The store is informational, never a runtime admission authority.
 - Keep native check/ordinary run ownership separate. Shared admission binds the existing greeting kind and digest; cold startup receives the expected kind in addition to the existing digest. Interrupt waits before ownership; release only the owned child/attachment. No scheduler, new fingerprint format or manager protocol.
 - Rich belongs only to the unprivileged CLI and test environment. Keep native diagnostics in verbose/timing within existing safety boundaries; compact output reports known reasons or actual codes. No generic relay. Rendering consumes bounded progress snapshots, not the runtime.
+
+## C05.0 — native concurrency prerequisite
+
+- Stop parallel VPN admission at the backend boundary on source-supported vopono 1.0.1 subnet allocation and shared NAT/bridge teardown races. Do not compensate with a check-local mutex or new scheduler. See [implementation record](roadmap/C05_IMPLEMENTATION_RECORD.md) for evidence and open native ownership work.
+- GC snapshots existing tagged rule handles before successful namespace inventory; no second lookup by reusable tag. An unsuccessful deletion is accepted only if a successful re-inventory confirms handle absence. Keep ordinary owned teardown and privileged authority unchanged; arbitrary external chain replacement is not verified.

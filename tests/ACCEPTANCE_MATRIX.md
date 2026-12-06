@@ -93,7 +93,9 @@ A31/A34/A35/A37 (C04R4-E01–E15): `test_c04r4.CompilerTests` uses the actual co
 
 C04R.4 final composite DNS fix (C04R4-F01–F08, remaining E03): `test_c04r4.CompilerTests.test_invalid_dns_rule_via_group_continues` exercises list/dict/null/number/bool/unknown DNS roles through the production compiler and grouped VPN check. Requires 4/4 checked, 3 PASS, 1 FAIL, exit 1, exact captured failure fingerprint, no native launch for the invalid member, fixed safe diagnostic and no traceback. `test_dns_rule_via_compiler_reason_and_valid_policy` checks the exact compiler error, no compiled manifest on failure, unchanged valid policy and canonical resolver paths, and the same pure DNS contract loaded by the privileged validator (no privileged execution). `test_adjacent_composite_validation_shapes_group_continues` checks malformed routing/DNS nested structures and proxy metadata/transport/network/TLS/multiplex shapes. Existing cancellation and unexpected-error propagation tests remain required. Exact revision and CI evidence: STATUS. No presentation changes or new native acceptance claimed.
 
-## C05 — Parallel VPN Checks (planned; no implementation evidence yet)
+## C05 — Parallel VPN Checks (C05.0 partial)
+
+Current evidence: [C05 implementation record](../docs/roadmap/C05_IMPLEMENTATION_RECORD.md) and [baseline IDs](../docs/roadmap/C05_BASELINE_TEST_IDS.txt). E01/E05 PARTIAL (source package evidence and targeted GC ordering only); E02–E04 and E06–E50 UNVERIFIED. No parallel runtime or native acceptance; unchanged sequential behavior is not E48 acceptance. Candidate CI and full suite must be verified separately.
 
 These delivery criteria supplement A01–A38 and all C04 remediation coverage; see [C05 detailed plan](../docs/roadmap/C05_PARALLEL_VPN_CHECKS.md) for T01–T90/R01–R12 scenario definitions. All C05 criteria are initially UNVERIFIED; actual per-criterion status and exact evidence belong in STATUS. Do not infer native PASS from rootless tests or a planning CI run.
 
