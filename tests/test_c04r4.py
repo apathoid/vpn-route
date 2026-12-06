@@ -24,7 +24,6 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 import cli
 import proxy_composite_contract as proxy
 from check_state import CheckStore
-from check_control import CheckInterrupted
 from check_display import CheckDisplay, Snapshot, console_for
 from list_display import render
 from rich.cells import cell_len
@@ -97,16 +96,19 @@ class CompilerTests(unittest.TestCase):
 
     def invoke(self,*args):
         self.native.clear()
-        with patch.object(cli,"tunnel_session",side_effect=self.tunnel), \
+        with patch.object(cli,"composite_module",wraps=cli.composite_module) as compiler, \
+             patch.object(cli,"tunnel_session",side_effect=self.tunnel), \
              patch.object(cli,"resolve_ipv4",side_effect=self.resolve), \
              patch.object(cli,"proxy_contract_module",return_value=proxy), \
              patch.object(cli,"isolated_registration",return_value=contextlib.nullcontext()), \
              patch.object(cli,"session_alive",return_value=True), \
+             patch.object(cli,"app_command",side_effect=lambda app,*a,**kw:app), \
              patch.object(cli,"run_user_application",return_value=0) as app, \
              patch.object(cli.subprocess,"Popen",side_effect=AssertionError("invalid native launch")) as guardian, \
              contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()) as output:
             status=cli.main(list(args))
             guardian.assert_not_called()
+            compiler.assert_called_once()
             self.assertEqual(app.call_count,len(self.native))
         return status,output.getvalue()
 
@@ -159,7 +161,7 @@ class CompilerTests(unittest.TestCase):
 
     def test_cancellation_and_unexpected_errors_propagate(self):
         for sig in (signal.SIGINT,signal.SIGTERM):
-            with self.subTest(sig=sig),patch.object(proxy,"strict_json",side_effect=CheckInterrupted(sig)):
+            with self.subTest(sig=sig),patch.object(proxy,"strict_json",side_effect=lambda data: signal.raise_signal(sig)):
                 status,output=self.invoke("check","g")
                 self.assertEqual(status,128+sig)
                 self.assertIn("Check interrupted",output)
