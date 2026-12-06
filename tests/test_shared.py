@@ -204,6 +204,33 @@ class SharedTests(unittest.TestCase):
             sender.join(3)
         self.assertTrue(cleaned.exists())
         self.assertFalse(path.exists())
+        # The same real manager entrypoint must also unwind when the
+        # cancellation originates from check, with both public exit codes.
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            began.unlink()
+            cleaned.unlink()
+            done = threading.Event()
+            def interrupt_check():
+                deadline = time.monotonic() + 5
+                while not done.is_set() and time.monotonic() < deadline:
+                    if began.exists():
+                        os.kill(os.getpid(), sig)
+                        return
+                    done.wait(.02)
+            sender = threading.Thread(target=interrupt_check,daemon=True)
+            sender.start()
+            try:
+                with mock.patch.object(m,"__file__",str(driver)), \
+                     mock.patch.object(m,"SHARED_STARTUP_SECONDS",6), \
+                     contextlib.redirect_stderr(io.StringIO()) as out:
+                    self.assertEqual(m.main(["check","--shared","--no-save","wrk"]),128+sig)
+                self.assertIn("Check interrupted",out.getvalue())
+                self.assertTrue(cleaned.exists())
+                self.assertFalse(path.exists())
+            finally:
+                done.set()
+                sender.join(3)
+
         # A subsequent independently started manager can serve the same key.
         thread, exited, errors = self.start_manager()
         with m.connect_manager(path)[0]:
@@ -681,6 +708,29 @@ time.sleep(3600)
                     self.assertEqual(saved["kind"],"amneziawg")
                     self.assertEqual(saved["outcome"],"FAIL")
                 self.assertTrue(thread.is_alive())
+            thread.join(3)
+            self.assertTrue(exited.is_set())
+            self.assertEqual(errors,[])
+        finally:
+            thread.join(3)
+
+    def test_check_warm_attachment_cancel_preserves_other_client(self):
+        thread, exited, errors = self.start_manager()
+        path, _, _ = m.session_paths("wrk")
+        try:
+            with m.connect_manager(path)[0] as keeper:
+                for sig in (signal.SIGINT,signal.SIGTERM):
+                    def interrupted(*args,**kwargs):
+                        signal.raise_signal(sig)
+                        raise AssertionError("foreground continued")
+                    with mock.patch.object(m,"run_user_application",side_effect=interrupted), \
+                         contextlib.redirect_stderr(io.StringIO()) as out:
+                        self.assertEqual(m.main(["check","--shared","--no-save","wrk"]),128+sig)
+                    self.assertIn("Check interrupted",out.getvalue())
+                    self.assertTrue(thread.is_alive())
+                with self.assertRaisesRegex(ValueError,"Other applications"):
+                    m.stop_shared("wrk")
+            m.stop_shared("wrk")
             thread.join(3)
             self.assertTrue(exited.is_set())
             self.assertEqual(errors,[])
