@@ -1,4 +1,4 @@
-# STATUS — C04R.1 review remediation candidate (NOT ACCEPTED)
+# STATUS — C04R.2 review remediation candidate (NOT ACCEPTED)
 
 ## Current revision and product state
 
@@ -45,6 +45,16 @@ Subsequent code adds repeated-signal handling and explicit critical notices acro
 
 C04R1-E01–E05, E06–E08, E10–E17, E18, E21–E22, E24: supported by implementation and regression/benchmark on cfc933d8; inspect exact current HEAD and independently review edge cases. E09/E19/E20/E25/E26 require latest CI, with lifecycle matrix additional coverage above. E23 requires latest exact-HEAD captures and independent visual approval. Remaining limits: exhaustive phase races and all snapshot/backend variations not claimed; rootless fixtures are not real VPN/privileged security acceptance. Local clone unavailable (DNS), Nix unavailable locally; CI used instead.
 
+## C04R.2 implementation and evidence
+
+Remediation baseline `04d5196320f19eceba8d5bf5c29656a3ee5df911`: [Static](https://github.com/apathoid/vpn-route/actions/runs/47660344957), [Regression](https://github.com/apathoid/vpn-route/actions/runs/47660345031), [Distribution](https://github.com/apathoid/vpn-route/actions/runs/47660344858) all SUCCESS. 303/303 in 39.673 s; [baseline artifacts](https://github.com/apathoid/vpn-route/actions/runs/47660345031/artifacts/15991499104).
+
+Pre-fix reproduction `daa83bf3ec4a424b3438c3f7abd784364d01fb62` ([Regression 47663046187](https://github.com/apathoid/vpn-route/actions/runs/47663046187)): 309 tests, 8 failures and 7 errors, including URL abbreviation/ICMP conflict, invalid UTF-8 discovery, Rich 14.2.0 strict ASCII ellipsis, truncated distinct group names, and cancellation immediately after registry publication. Natural deep-array fixture did not raise RecursionError on this runner; deterministic parser fault injection verifies the expected error boundary in the candidate. No claim of pre-fix reproduction of an unobserved exception.
+
+Implementation on `a9e146c618cdcc58c136e7458d768e9787b6d51e`: [Static](https://github.com/apathoid/vpn-route/actions/runs/47664102306) and [Regression](https://github.com/apathoid/vpn-route/actions/runs/47664102368) SUCCESS; 322/322 in 40.700 s. [Actual captures](https://github.com/apathoid/vpn-route/actions/runs/47664102368/artifacts/15994156240). Additional standalone ICMP, symlink and unexpected classification-error regressions added subsequently. Final evidence must be verified on the exact candidate revision. This is not independent acceptance.
+
+C04R.2 implementation decisions: use existing catalog tuple with None kind for unavailable entries; preserve logical names and collision behavior. No eager backend validation of all files. A finalized failure with unconfirmed kind cannot fit the old completed-row constraint; schema v2 changes that constraint only (same columns), with v1 read-only compatibility and transactional migration retaining rows/reset tokens. Registry publication uses atomic same-directory no-clobber link and one inode-owned cleanup boundary; the existing cancellation deferral protects short ownership transitions. Rich uses encoding-safe overflow and existing layout primitives, no custom layout engine. Explicit comparison directive remains for requested push-based comparisons.
+
 ## Next action
 
-Verify latest CI, inspect exact-HEAD UI artifacts, compare against agreed references, assess C04 and C04R.1 delivery criteria, then submit repeat independent review. No automatic acceptance or merge.
+Verify exact C04R.2 candidate CI and comparison artifacts, consolidate evidence, submit repeat independent review. Preserve C04/C04R.1 criteria and native obligations. No acceptance or merge implied. No automatic acceptance or merge.
