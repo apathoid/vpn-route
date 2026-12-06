@@ -1,6 +1,6 @@
-# Конфигурация профилей
+# Profile configuration
 
-## Профили
+## Profile directory
 
 ```text
 /mnt/vpn/profiles/
@@ -10,107 +10,75 @@
 │   └── personal-awg.conf
 ├── wireguard/
 │   ├── wrk.conf
-│   └── xeovo-wg.conf
+│   └── example-wg.conf
 └── proxy/
-    ├── xeovo-uk.json
+    ├── example-uk.json
     ├── vless-eu.json
     ├── trojan-eu.json
     ├── shadowsocks-eu.json
-    ├── xeovo/
-    │   ├── xeovo-de.json
+    ├── provider/
+    │   ├── de.json
     │   └── europe/
-    │       └── xeovo-nl.json
-    └── mullvad/
-        └── mullvad-uk.json
+    │       └── nl.json
+    └── another/
+        └── uk.json
 ```
 
-WireGuard/AmneziaWG-профиль содержит исходный конфиг с одним `Endpoint = hostname:port`; proxy-профиль содержит **один outbound** sing-box на файл. Секреты не копируются в Nix store. Адрес endpoint автоматически разрешается в IPv4 на хосте и закрепляется в приватной временной конфигурации и nftables; исходный профиль не переписывается.
+WireGuard/AmneziaWG profiles contain the original configuration with a single Endpoint = hostname:port. Proxy profiles contain one sing-box outbound per file. No secrets in the Nix store. Endpoint hostname resolves to IPv4 on the host and is pinned in private temporary configuration and nftables; source profiles are not rewritten. See [examples](../examples/).
 
-Список примеров лежит в `examples/`. Для Shadowsocks по умолчанию используется TCP+UDP до endpoint, для VMess/VLESS/Trojan — TCP. Переопределение транспорта — поле `_vpn_route.endpoint_network` (`tcp`, `udp`, `both`).
-
+Shadowsocks defaults to TCP+UDP endpoint transport, VMess/VLESS/Trojan to TCP; override via _vpn_route.endpoint_network (tcp, udp, both) only within the validated transport contract below.
 
 ### AmneziaWG (AWG)
 
-Профили AmneziaWG 1.x/2.x/3.x распознаются по полям обфускации `Jc`,
-`S1`, `H1` и т. п. в секции `[Interface]`, даже когда конфиг находится в
-`wireguard/` (например, `wireguard/xeovo-awg/xeovo-awg-tr.conf`). При желании
-их можно держать в `amneziawg/` — оба расположения поддерживают вложенные папки.
+AmneziaWG 1.x/2.x/3.x profiles are detected by obfuscation fields Jc, S1, H1 etc. in [Interface], even under wireguard/. Alternatively put them in amneziawg/. Both support nested directories.
 
 ```bash
-vpn-route list                        # xeovo-awg/xeovo-awg-tr  amneziawg
-vpn-route run xeovo-awg xeovo-awg-tr -- firefox
-vpn-route xeovo-awg/xeovo-awg-tr -- zsh
+vpn-route list
+vpn-route run provider awg-tr -- firefox
+vpn-route provider/awg-tr -- zsh
 ```
 
-Отдельный backend использует **`amneziawg-go`** в userspace и **`awg setconf`**
-вместо `wg`/встроенного WireGuard vopono. Исходный `.conf` остаётся неизменным:
-`Endpoint` автоматически разрешается в IPv4 на хосте, а `Address`, `DNS` и
-`MTU` разбираются отдельно от аргументов `awg setconf` (тот не принимает
-`Address = IPv4, IPv6` напрямую). Весь трафик IPv4 идёт через интерфейс AWG,
-а UDP к серверу направляется через veth по закреплённому `/32` маршруту.
-Хостовый `FORWARD` и namespace kill switch используются те же, что и для WG.
+The backend uses userspace amneziawg-go and awg setconf instead of wg/vopono's built-in WireGuard. Source .conf stays unchanged: Endpoint resolves on the host to IPv4; Address, DNS and MTU are parsed separately from awg setconf arguments (which do not accept Address = IPv4, IPv6 directly). IPv4 traffic uses AWG and UDP to the server is pinned via a /32 veth route. Host FORWARD and namespace kill switch use the same policy as WG.
 
-**Текущие ограничения адаптера:** ровно один `[Peer]`; для самостоятельного
-профиля `AllowedIPs` обязательно содержит `0.0.0.0/0`. В составном профиле
-AmneziaWG также может обслуживать только явно заданные CIDR (`AllowedIPs`
-должен их покрывать). Только IPv4-маршрутизация внутри namespace. IPv6,
-включая адрес из `Address`, **не включается** и не должен утекать напрямую.
-`PreUp`, `PostUp`, `Table`, `SaveConfig` и прочие пользовательские shell-хуки
-отклоняются. Имена файлов и групп могут быть произвольными допустимыми
-именами; маркеры AmneziaWG определяют backend. Поля обфускации передаются
-без преобразования, поэтому реальная совместимость с AWG 3.x зависит от
-версий `amneziawg-tools` и `amneziawg-go` в твоём nixpkgs.
-
-Для проверки запуска:
+Adapter restrictions: exactly one [Peer], AllowedIPs includes 0.0.0.0/0 for standalone, and covers explicit destination CIDRs for a composite split role. Namespace routing is IPv4 only; IPv6 (including Address entries) is not enabled and must not leak directly. PreUp, PostUp, Table, SaveConfig and other user hooks are rejected. Valid file/group names are arbitrary; obfuscation fields determine backend. Fields are passed unchanged; actual AWG 3.x compatibility depends on amneziawg-tools/amneziawg-go versions.
 
 ```bash
-vpn-route run --isolated xeovo-awg xeovo-awg-tr -- \
+vpn-route run --isolated provider awg-tr -- \
   curl -4 --noproxy '*' --max-time 12 https://1.1.1.1/cdn-cgi/trace
 ```
 
-При проблемах включи `VPN_ROUTE_PROBE_URL`, либо посмотри `privileged.log` в
-диагностике неуспешного запуска. Неподтверждённое рукопожатие само по себе
-не должно трактоваться как успешное VPN-подключение: текущий быстрый режим
-сигнализирует о поднятом интерфейсе и установленных правилах, а не о
-доступности удалённого AWG-сервера.
+For startup problems use VPN_ROUTE_PROBE_URL or safe privileged.log diagnostics for the failed start. Local readiness is interface/rules, not proof of remote handshake. See [diagnostics](DIAGNOSTICS.md).
 
-### Вложенные группы профилей
+### Discovery and nested groups
 
-`vpn-route` рекурсивно обнаруживает `.conf` в `wireguard/` и `amneziawg/`, а `.json` в
-`proxy/` и `routes/`. Названия этих четырёх каталогов **не входят** в имя
-профиля; остальные компоненты относительного пути становятся аргументами
-CLI. Поддерживается произвольная глубина вложенности:
+Recursively discover .conf under wireguard/ and amneziawg/, .json under proxy/ and routes/. These four directory names are excluded from logical names; all other relative path components become CLI arguments, at arbitrary depth.
 
 ```text
-proxy/mullvad/mullvad-uk.json           → mullvad mullvad-uk
-proxy/xeovo/europe/xeovo-nl.json       → xeovo europe xeovo-nl
-wireguard/corporate/wrk.conf            → corporate wrk
-wireguard/wrk.conf                      → wrk (как раньше)
+proxy/provider/de.json           → provider de
+proxy/provider/europe/nl.json    → provider europe nl
+wireguard/corporate/wrk.conf     → corporate wrk
+wireguard/wrk.conf               → wrk
 ```
 
 ```bash
-vpn-route run mullvad mullvad-uk -- firefox
-vpn-route mullvad mullvad-uk -- firefox           # без run
-vpn-route run xeovo europe xeovo-nl -- curl https://ifconfig.me
+vpn-route run provider de -- firefox
+vpn-route provider de -- firefox
+vpn-route run provider europe nl -- curl https://ifconfig.me
 vpn-route run corporate wrk -- zsh
-vpn-route stop mullvad mullvad-uk
+vpn-route stop provider de
 vpn-route list
 vpn-route status
 ```
 
-Также можно передавать путь профиля одним аргументом (`mullvad/mullvad-uk`),
-например `vpn-route run mullvad/mullvad-uk -- firefox`. В выводе `list` и
-`status` имена отображаются именно через `/`, чтобы сохранять однозначность.
-Если рядом с подкаталогом есть плоский профиль с тем же именем, выбирается
-**самое длинное совпадение**; используй `--`, чтобы отделить команду после
-плоского профиля. Полные имена, включая группы, служат ключами shared-сессий,
-так что `mullvad/uk` и `xeovo/uk` не делят один namespace.
+Slash-separated paths (provider/de) are equivalent; list/status show slash names. Longest match wins when a flat profile and nested profile share a prefix; use -- to separate application argv after the flat profile. Full logical names key shared sessions; provider/uk and another/uk never share one. Each component may contain ASCII letters, digits, underscore and hyphen. File and nested-directory symlinks are skipped. Discovery and completion reflect changes without rebuild. Duplicate relative paths across backend directories are errors.
 
-Имя каждого каталога и профиля может содержать латинские буквы, цифры, `_`
-и `-`; симлинки файлов и вложенных каталогов пропускаются. Добавление нового файла или
-поддиректории сразу обновляет `vpn-route list` и completion без `nh os switch`.
-Если два профиля имеют одинаковый относительный путь в разных транспортных каталогах,
-выдаётся ошибка о дубликате — тип транспорта нельзя определить однозначно.
+### Managed proxy profiles
+
+A subscription adds NAME/slug ordinary profiles from private XDG state, not profileDir or Nix store. Manual files are not changed. Composite uses the same logical names. A conflict with manual discovery fails rather than overwrites; corrupt subscription is omitted with diagnostics. Remove/update do not mutate captured sessions or group catalogs. Deleted composite reference is not rewritten. Explicit run escapes the reserved subscription command. See [subscriptions](SUBSCRIPTIONS.md) for identity, migration and formats.
+
+### Native proxy options
+
+One supported native outbound, shared strict structural contract for manual and managed. Allowed native VMess/VLESS packet_encoding (including empty), empty VLESS flow, TLS scalar/list options (versions, ALPN, ciphers, curves, handshake timeout, inline cert/key/pin), WS/HTTP/HTTPUpgrade/gRPC fields including permit_without_stream, network list, multiplex and Shadowsocks UDP-over-TCP within validated combinations. VLESS/VMess/Trojan stream transport requires TCP endpoint pin, manual QUIC requires UDP. Normal SS allows tcp/udp/both; the built-in Shadowsocks v2ray-plugin WebSocket subset is TCP-only (see [subscriptions](SUBSCRIPTIONS.md)) and does not allow independent multiplex or udp_over_tcp. Native schema validation is required for standalone. No arbitrary filesystem references, external plugins, executable/dial/routing overrides, TLS spoof/kernel acceleration, ECH (implicit DNS), non-Go TLS engines or unknown options. Not arbitrary native JSON passthrough. Actual connections for every combination are not verified.
 
 ## Composite VPN routing (experimental)
 
@@ -171,7 +139,7 @@ In composite mode sing-box runs with an explicitly configured TUN: it must
 **not** install its own routes, nftables rules, or DNS hijacks. Composite
 owns those exclusively and pins the proxy's upstream socket to the namespace
 WAN-veth. Supported proxy inputs remain one outbound per `.json` file.
-Unsafe outbound extensions such as external plugins, `detour`, `netns`,
+Unsafe outbound extensions such as external executables/plugins (except the explicitly supported built-in Shadowsocks subset), `detour`, `netns`,
 `bind_interface`, `routing_mark`, and custom sing-box inbounds/routes are
 not accepted by the composite adapter.
 
@@ -202,7 +170,7 @@ VPN endpoints, and destinations not covered by the selected tunnel's
 retained without executing profile-supplied commands.
 **Test/production status:** unit-level policy compilation and existing CLI
 regressions can run without privileges. Network namespace + multi-WG + dnsmasq
-integration requires verification on the target NixOS host. Do not treat the
+integration requires verification on an agreed test NixOS host. Do not treat the
 composite backend as production validated until a real route/DNS/leak test and
 kill-switch test after stopping each tunnel have passed. In particular ensure
 the corporate DNS accepts requests over the work interface and that local
@@ -251,13 +219,13 @@ outbound per profile. No automatic `fallback direct`. Each proxy endpoint
 must have its own pinned public IPv4 and port and must not overlap a split
 CIDR. The namespace firewall grants host forwarding only for that endpoint's
 TCP/UDP transport. DNS uses composite's `dnsmasq`, not sing-box's standalone
-DNS hijack. Underlying proxy protocol/server support for UDP must be verified
-with real DNS lookups. Do not run two independent WG peers with the same key
+DNS hijack. Validated proxy payload capability is checked before network effects (see DNS requirements below); actual protocol/server support and reachability must still be verified with real DNS lookups. Do not run two independent WG peers with the same key
 simultaneously: WireGuard endpoint roaming may break both, regardless of proxy.
 
 **Validation state:** tests exercise policy compilation, root-side validation,
-fail-closed firewall construction and simulated sing-box lifecycle. Real NixOS
-build, real sing-box TUN, handshake, DNS split and leak tests remain unverified.
+fail-closed firewall construction and simulated sing-box lifecycle. Locked package
+and native schema evidence is recorded in [STATUS](roadmap/STATUS.md); actual
+NixOS activation, sing-box TUN, handshake, DNS split and leak tests remain unverified.
 
 ### Composite AWG example
 
@@ -316,10 +284,7 @@ curl -4 --noproxy '*' --max-time 15 https://example.com/
 
 On DoH failure, name resolution fails (SERVFAIL) rather than leaking to a host/plaintext fallback. The supervisor cleans up if the DoH relay exits. `--no-nss-isolate` should not be used for composite split DNS.
 
-## Управляемые proxy-профили
 
-`vpn-route subscription add NAME` создаёт обычные логические профили NAME/slug в отдельном приватном XDG state, не в profileDir и не в Nix store. Ручные файлы не затрагиваются. Composite использует те же логические ссылки; удаление подписки не меняет policy. [Форматы, identity и конфликты](SUBSCRIPTIONS.md).
+### Composite DNS payload capability
 
-### C02R: manual proxy compatibility
-
-Единый allowlist допускает native VMess/VLESS packet_encoding (включая пустое значение), пустой VLESS flow, TLS scalar/list options (versions, ALPN, ciphers, curves, handshake timeout, inline cert/key/pin), WS/HTTP/HTTPUpgrade/gRPC fields, gRPC permit_without_stream, native network list, multiplex и Shadowsocks UDP-over-TCP. Для ручного QUIC transport используется только UDP endpoint pin; у обычного stream transport — TCP. Native schema check остаётся обязательным для standalone. Не поддерживаются filesystem references, plugins, dial/routing overrides, TLS spoof/kernel acceleration, ECH (неявный DNS), non-Go TLS engines и неизвестные поля: они не входят в проверенную privileged/endpoint boundary. Это намеренно не полный passthrough исходного standalone JSON. Не все комбинации опций проверены реальными соединениями.
+For every assigned plaintext IPv4 upstream, the selected role must support UDP payload; a DoH upstream requires TCP. For validated proxy outbounds, absent network or [] means native default TCP+UDP; tcp/udp strings or lists restrict payload, both entries allow both. This is separate from outer endpoint transport (_vpn_route.endpoint_network). Compiler and independent root validator check actual captured/validated outbounds before network effects, in default and split roles. A role without assigned upstreams is not restricted by this check. TCP-only (including the built-in SS plugin) with plain DNS and UDP-only with DoH are rejected. Choose explicit compatible upstreams, without automatic policy changes or fallback. Necessary capability is not proof of actual DNS reachability or plaintext TCP fallback. WG/AWG and standalone DNS semantics are unchanged.

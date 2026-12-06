@@ -1,10 +1,10 @@
-# Архитектура и владение
+# Architecture and ownership
 
-## Компоненты
+## Components
 
 ```mermaid
 flowchart TD
-  CLI[CLI: профиль, argv] --> MODE{shared / isolated}
+  CLI[CLI: profile, argv] --> MODE{shared / isolated}
   MODE -->|shared| M[User manager / AF_UNIX]
   MODE -->|isolated| V[vopono exec]
   M --> V
@@ -18,67 +18,62 @@ flowchart TD
   P --> A[envexec / app with original TTY]
 ```
 
-Пользовательская команда не проходит через daemon PTY; guardian удерживает сетевую среду, а CLI запускает приложение отдельно. `vopono` владеет созданием и удалением namespace/veth, а в одиночном WG-пути также созданием WG. Для AWG, proxy и composite vopono создаёт базовый namespace без VPN и без своего killswitch; helper устанавливает собственную политику до допуска приложения. Поддерживаемые native компоненты — часть контракта, а не взаимозаменяемые заглушки.
+The user command does not pass through daemon PTY; guardian retains the environment and CLI launches the application separately. vopono owns namespace/veth creation/deletion and standalone WG creation. For AWG, proxy and composite, vopono creates a base namespace without VPN/its kill switch; helper installs its own policy before application admission. Native components are part of the contract, not interchangeable stubs.
 
-| Путь | Ответственность |
+| Path | Responsibility |
 |---|---|
-| `src/cli.py` | CLI, профили, компиляция одиночных профилей, менеджер AF_UNIX, запуск, диагностика |
-| `src/composite.py` | Декларативная компиляция двух tunnel profiles, нормализация CIDR, AllowedIPs, manifest |
-| `src/composite_dns_contract.py` | Общий DNS transport contract и нормализация policy |
-| `src/proxy_composite_contract.py` | Ограниченный sing-box outbound/TUN контракт |
-| `src/session.sh` | Unprivileged guardian, readiness, FIFO, контроль PID владельца |
-| `src/privileged.sh` | Валидация privileged entry/setup/gc, IPv4 guard, host forward, AWG/proxy lifecycle |
-| `src/composite_privileged.py` | Независимая root-side валидация manifest, tunnel/route/firewall/DNS setup и teardown |
-| `src/composite_doh_forwarder.py` | Пониженный UID/GID, loopback UDP/TCP, HTTPS wire format с TLS hostname check |
-| `src/envexec.py` | Чтение пользовательского environment snapshot после сброса привилегий, exec argv |
-| `nix/` | Immutable scripts и зависимости, авторизация, daemon service; не источник credentials |
-| `tests/`, `completions/` | Регрессии и интерфейсы оболочек |
+| src/cli.py | CLI, catalog, standalone compilation, AF_UNIX manager, launch, diagnostics |
+| src/composite.py | Two-profile policy compilation, CIDR normalization, AllowedIPs, manifest |
+| src/composite_dns_contract.py | Common DNS transport contract and normalization |
+| src/proxy_composite_contract.py | Bounded sing-box outbound/TUN contract, shared plugin validation |
+| src/subscription_converter.py | Local URI conversion and exact source identity |
+| src/subscription_http.py | Bounded private HTTPS fetch |
+| src/subscription_state.py | Private versioned atomic subscription state and locking |
+| src/subscriptions.py | Manual synchronization, validation, stable names, discovery/CLI |
+| src/session.sh | Unprivileged guardian, readiness, FIFO, owner PID |
+| src/privileged.sh | Privileged entry/setup/gc validation, IPv4 guard, host forwarding, AWG/proxy lifecycle |
+| src/composite_privileged.py | Independent root-side manifest validation, tunnel/route/firewall/DNS setup and cleanup |
+| src/composite_doh_forwarder.py | Dropped UID/GID, loopback UDP/TCP, HTTPS wire format with TLS hostname validation |
+| src/envexec.py | Read user environment after privilege drop and exec argv |
+| nix/ | Immutable dependencies/scripts, authorization and daemon; not credentials |
+| tests/, completions/ | Regression and shell interfaces |
 
-Код baseline перенесён без семантического рефакторинга. Не следует создавать иерархию абстракций по одному лишь размеру CLI. Разделять ответственность при появлении конкретной потребности; не ломать совместимость протокола менеджера без явного решения.
+The imported baseline was not semantically refactored. Do not introduce abstraction hierarchies merely because CLI is large; split only on concrete need, preserve manager protocol unless explicitly changed.
 
-## Состояние и lifecycle
+## Profile sources and snapshots
 
-- Источник профиля — приватный каталог пользователя. При запуске hostname endpoint разрешается на хосте в IPv4 и pin-ится в временной конфигурации; исходник не переписывается. Рабочие файлы приватны; не добавлять в Nix store.
-- Shared key зависит от канонического каталога профилей и логического имени; digest используется при проверке повторного присоединения. Менеджер пользователя держит tunnel session и listening AF_UNIX socket. Приложение владеет открытым attachment; EOF освобождает его. Status/control и незавершённый handshake не являются attachment. Последний attachment запускает idle timeout (30 s по умолчанию); stop отказывает при активных приложениях.
-- Isolated session создаётся на каждый run; запись PID/starttime/namespace используется status, а не как авторизация. После команды CLI освобождает guardian. GC чистит только tagged host firewall rules вызывающего UID, когда namespace уже нет.
-- Guardian получает обязательную локальную readiness от helper, затем выполняет optional health probe (если задан) и держит root helper через FIFO. При остановке/сбое освобождает его; реальные последствия SIGKILL, reload firewall и daemon crash требуют native acceptance.
-- Root-helper независимо проверяет ввод на privileged boundary, не доверяет только компилятору. Привилегированное окружение не читает пользовательский environment для запуска приложения до `setpriv` с обычным UID/GID/группами, без capabilities и с `no_new_privs`.
-- Composite policy является источником истины для маршрутов. Два tunnel adapters дают нормализованную metadata; ни один не должен устанавливать свою независимую routing policy. DNS suffix path, upstream IP routes и firewall guard должны согласовываться с выбранным tunnel.
+The manual source is the private external profile directory. Managed proxy profiles come from a single atomic private XDG JSON per subscription. Per-subscription writer flock serializes fetch/parse/check/publish/remove; readers see whole snapshots without waiting for HTTP. Explicit sync only; no scheduler. Conversion produces supported entries and transient skipped context (protocol/reason/index/identity/known auth); recognized unsupported branches alone may skip, invalid/unknown/unsafe fail. All-unsupported and retained-to-unsupported fail atomically. No full parser for wholly unsupported schemes. Common immutable validation owns normalized plugin options; URI-specific defaults belong to converter only.
 
-## Направление изменений
+Exact labeled identity is label/protocol/source host/port, unlabeled protocol/host/port; retained slug survives credential/transport rotation, endpoint change is remove+add. The same node_identity/effective_identity contract drives converter, state validation, counters, names and parsed unsupported transitions. v1 is read without mutation after validation; successful add/update publishes v2 under same lock; failure metadata preserves original version/identities. No DNS, cache, migration machinery or new runtime registry.
 
-Сначала установить, существует ли нативный механизм backend. Изменять vpn-route только при конкретной обязанности. Не подменять контракт vopono или sing-box неподтверждёнными предположениями; сравнивать прямой backend и vpn-route при поиске регрессии. Документы определяют публичное поведение, а native acceptance проверяет фактические границы (см. [SECURITY](SECURITY.md)).
+At selection, capture profile and direct composite dependencies from one catalog and use the exact bytes for digest and compilation; managed canonical outbound excludes metadata. Manual file captured at selection. A group check retains the invoking catalog's managed bytes even after update/remove, including later members. New independent command discovers current catalog; a new shared manager independently discovers and checks digest before startup. No persistent cache. Runtime endpoint DNS resolves on host to IPv4 and pins private temporary configuration; source not rewritten.
 
-## C02: источники профилей и snapshot
+Standalone privileged validation consumes an independently captured root-only copy, composite uses captured validated runtime config in sealed memfd; root does not trust user compilation or metadata. See [subscriptions](SUBSCRIPTIONS.md) and [security](SECURITY.md).
 
-Manual discovery объединяется с локальными managed outbounds из приватного XDG state. Один атомарный JSON на подписку, writer flock, читатели без ожидания HTTP. Subscription CLI выполняет fetch/convert/schema validation только по явной команде. Снимок выбранного профиля и прямых composite dependencies передаётся существующим компиляторам и используется для digest; manager подтверждает digest в greeting. VPN lifecycle остаётся в прежних компонентах. Root standalone принимает проверенную root-only копию, composite использует захваченный runtime config через sealed memfd. [SUBSCRIPTIONS](SUBSCRIPTIONS.md).
+## Session ownership and admission
 
-## C02R.2: завершение backend и admission
+Shared key is canonical profileDir plus logical name; digest guards repeat admission. Unprivileged manager owns tunnel session and listening AF_UNIX socket. Application owns attachment; EOF releases it. Status/control/incomplete handshake are not attachments. Final attachment starts 30-second default idle timeout. Stop refuses while active; accepted stop immediately ends selector batch/admission, including pending and immediate attach paths. Earlier accepted attach still refuses stop. Acknowledgement is not completed teardown.
 
-Standalone proxy/AWG helper возвращает ошибку при неожиданном выходе дочернего backend. Composite проверяет proxy/AWG/DNS/DoH до публикации ready и в существующем цикле. Guardian проверяет sudo/helper после readiness, удаляет session-ready при выходе, закрывает FIFO и завершает свою сессию. Shared manager проверяет PID/start ticks guardian и marker в собственном event loop, непосредственно перед greeting и после select; при обнаруженном отказе перестаёт принимать attachments, закрывает socket и освобождает свою session. Isolated registry содержит тот же guardian identity/marker; status не выдаёт отказавшую сессию за активную. Foreground app сохраняет TTY/signals/exit code, уже запущенные приложения не убиваются и не переподключаются автоматически. Новая явно запрошенная сессия создаёт независимый namespace. Controlled teardown сохраняет guard и закрывает egress перед удалением forwarding; hard kill и native teardown остаются UNVERIFIED. Никаких новых watchdog/services.
+Shared CLI owns its newly created Popen until valid greeting from same PID (SO_PEERCRED) and expected digest. Existing per-profile flock is held until handoff or cancelled manager exit. SIGINT/SIGTERM during startup cancels owned child, unwinding existing contexts. Greeting within attempt wins deadline race. Reused manager is not cancelled. Socket cleanup checks identity, never just timeout. When guardian opened FIFO, stop can be sent before readiness; wait for its teardown through vopono, including reader closure after revocation. Bounded pre-guardian fallback remains for unobserved guardian; native cleanup can extend return past startup budget. No watchdog.
 
-## C02R.3: readiness revocation and startup ownership
+Isolated session is per run, registered after readiness using PID/start ticks/namespace and readiness markers for status, not authorization. CLI releases guardian after command. GC removes only tagged host firewall rules of caller UID when namespace is gone. Check evaluates owned isolated guardian cleanup after context exits; ordinary run preserves application status. Shared check observes attachment after request but does not own manager teardown.
 
-Helper отзывает caller-owned helper-ready после privilege drop в начале контролируемого cleanup, до ожидания backend. Guardian проверяет marker и helper process, отзывает session-ready и закрывает owner FIFO; ждёт завершения helper. Manager и isolated status проверяют оба readiness marker и guardian identity. При обнаруженном отказе greeting не отправляется; privileged --enter дополнительно требует policy DROP и отсутствие привилегированного terminal DROP с comment vpn-route:teardown. Проверка не атомарна с запуском приложения; guard остаётся независимым от admission. Старые приложения не убиваются и не мигрируют. При ошибке удаления marker root-side terminal guard по-прежнему запрещает entry (если DROP установлен), но unprivileged discovery может видеть старую readiness до обнаружения завершения helper.
+Root independently verifies inputs and ownership. Privileged entry validates guard policy DROP and absence of privileged terminal DROP comment vpn-route:teardown; then ip netns exec and setpriv drop UID/GID/groups and bounding/inheritable/ambient capabilities and enable no_new_privs before reading user environment/exec. Admission is not atomic with application launch; independent guard protects separately.
 
-Shared CLI владеет созданным Popen до успешного greeting от того же PID (SO_PEERCRED) и совпавшего digest. Existing per-profile flock удерживается до handoff либо завершения отменённого manager; SIGINT/SIGTERM в startup передают отмену этому child, который unwinds существующие context managers. На успешном handoff greeting, полученный в пределах текущей попытки, выигрывает race deadline. Reuse уже существующего manager не отменяется. Socket удаляется только при совпадении identity и не по одному timeout greeting. Если guardian уже открыл FIFO, stop отправляется и до readiness; CLI ждёт helper teardown через vopono, в том числе когда reader уже закрылся после revocation. Прежний bounded pre-guardian fallback остаётся, если guardian не обнаружен. Native операции могут задержать возврат при cleanup; не вводится watchdog. Shared attachment после foreground app проверяется без блокирования, сообщает disconnect, не меняет exit code.
+## Readiness, failure and cleanup
 
-## C02R.4: conversion outcomes и native Shadowsocks plugin
+Guardian receives mandatory local helper readiness, optional health probe only after that, holds helper through FIFO and monitors helper process. Proxy readiness requires native Box.Start completion event, expected TUN and live process (for each composite proxy too); not remote handshake. Composite checks proxy/AWG/DNS/DoH before ready and in existing lifecycle loop. Unexpected backend exit causes standalone helper failure.
 
-Converter возвращает прежние entries/count и при синхронизации заполняет transient skipped context (фиксированные protocol/reason, exact identity и разобранный base outbound для проверки credentials). UnsupportedEntry создаётся только явно проверенными capability branches; остальные ошибки fatal. Policy update выполняется до публикации и не позволяет молча потерять старую identity вследствие skip; state version/lock/atomic writer остаются прежними. Известные полностью неподдерживаемые протоколы disjoint от хранимых типов, полноценный parser для них не создаётся. Native validation сохраняет batch sizes/deadline. Plugin normalization/validation — одна pure function в существующем common contract, который уже входит в immutable package и root helper. Independent root validation проверяет plugin context и TCP-only native network/metadata; pin сохраняет явную authority, guard/host exceptions используют существующий network contract. Standalone immutable copy/composite sealed memfd и lifecycle не изменяются.
+Controlled helper cleanup revokes caller-owned helper-ready after privilege drop before backend waits. Guardian checks marker/process, revokes session-ready, closes owner FIFO and waits helper. Manager checks guardian PID/start ticks and both markers in existing loop, before greeting and after select; when failure detected refuses greeting, releases socket/session. Isolated status checks same identity/markers. If marker removal fails, successful terminal guard still refuses privileged entry; stale unprivileged discovery possible until exit is detected. Foreground applications are not killed or migrated; preserve TTY/signals/exit status. Shared disconnect is reported after foreground return without replacing status. New explicit session is independent.
 
-## C02R.5: source normalization и composite DNS compatibility
+Controlled teardown retains guard, attempts terminal DROP (fallback verified WAN veth down), removes scoped host forwarding before backend waits, continues best-effort cleanup of owned resources. Unconfirmed egress closure and cleanup failures are reported; hard SIGKILL, simultaneous failures, daemon/firewall reload and actual native teardown remain unverified. See [security](SECURITY.md). No new supervisor, watchdog or service.
 
-URI format normalization принадлежит converter, не native transport: duplicate WebSocket path разрешён только при равенстве query path; SIP002 TLS host default материализуется из source semantics, manual/root parser не включает source-only режим. Common DNS normalize_policy проверяет назначения plaintext DNS upstreams по фактическому валидированному compiled Shadowsocks plugin outbound, а не endpoint_network. Compiler использует локально скомпилированный outbound, privileged helper — уже независимо захваченный и проверенный config; та же функция до network effects. Несовместимая policy отклоняется, DoH сохраняется; нет capability metadata в manifest, нового forwarder или fallback. Transient skipped context дополнен индексом и известными дополнительными credentials для public-name checks; storage/identity/atomic writer без изменений.
+## Composite policy
 
-## C02R.6: DNS payload compatibility и stop admission
+Composite policy is sole owner of routes and DNS. Two adapters provide validated metadata; neither creates independent routing policy. DNS suffix path, upstream IP routes and firewall guard agree with selected tunnel. Common DNS normalize_policy validates actual captured proxy outbound.network for assigned default/split upstreams: absent/[] is TCP+UDP; plain IPv4 DNS requires UDP, DoH TCP. Endpoint transport metadata is not payload capability; no extra manifest flags, new forwarder or fallback. Compiler uses compiled config; root uses independently captured/validated bytes before effects. Built-in SS plugin uses strict common pure normalization and TCP-only network/endpoint authority; source defaults never passed to root parser as extensions.
 
-Обобщение D39: compiler и root используют прежний общий DNS contract и фактический валидированный native outbound. Отсутствующий network или пустой список — native default TCP+UDP; строка/список tcp/udp ограничивает payload. Plain IPv4 DNS требует UDP, DoH — TCP; несовместимое назначение default/split role отклоняется. Endpoint network из manifest описывает внешний транспорт и не участвует в этой проверке. WG/AWG, standalone DNS, native routing/forwarder и manifest shape неизменны. Успешный stop control прекращает обработку текущего selector batch немедленно; новый attach в той же manager instance после acknowledgement не допускается. Attach, обработанный раньше stop, сохраняет действующий отказ остановки. Socket cleanup и startup locking прежние; acknowledgement не означает окончание teardown.
+Native proxy validation remains batched for subscription schema, exact config for runtime. Sealed composite config, private bounded stream readers and expected TUN registration preserve independent check/use binding. Reader startup/join failures continue remaining cleanup with safe diagnostics. No duplicate native routing or DNS engines.
 
-## C02R.7: endpoint-aware managed identity
+## Change policy
 
-D15 replaced by D44: source label (if present), protocol, source server and port form exact identity. Retained profiles keep slug through credential/transport rotation and legacy upgrade, endpoint replacement is remove+add. Converter node_identity is reused by state validation/effective_identity and synchronization; v1 remains readable without mutation, v2 is published only on successful add/update under existing lock. Failure metadata preserves original version/identities. Same effective identity used for names, counters and parsed unsupported transitions. No DNS resolution, runtime changes, new registry or migration machinery. Canonical outbound bytes/digest and composite snapshot binding unchanged.
-
-## C02R.8: Check catalog and teardown
-
-The check invocation passes its discovered catalog into the existing run path, preserving managed bytes across group checks. Subscription update/remove does not replace those bytes or cancel an already started isolated group check, including profiles not yet checked. A new independent command discovers the current catalog; removed managed profiles no longer resolve unless present again as a valid profile. Manual files are captured at selection and composite dependencies are bound from that catalog. A new shared manager still independently discovers profiles and verifies the expected digest before startup. No persistent cache or change to profile identity/storage. Isolated check evaluates the guardian cleanup result after the session context exits; run retains native application status. Shared check does not own manager teardown.
+First establish whether native mechanism exists; change vpn-route only for concrete responsibility. Compare native backend with vpn-route when diagnosing regressions. Current documents define public behavior; native acceptance establishes actual boundaries (see [matrix](../tests/ACCEPTANCE_MATRIX.md)). Historical C02 and remediation decisions are in [history](roadmap/HISTORY.md).
