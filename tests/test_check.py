@@ -5,6 +5,9 @@ import io
 import json
 import os
 import shlex
+import signal
+import threading
+import time
 import socket
 import subprocess
 import sys
@@ -666,6 +669,97 @@ for value in sys.argv[2:]:
         with self.assertRaises(SystemExit):
             with contextlib.redirect_stderr(io.StringIO()):
                 m.main(['check', '--color', 'invalid', 'wrk'])
+
+    def test_isolated_guardian_cancellation_startup_and_teardown(self):
+        # Actual CLI tunnel context, FIFO, registration and child wait.
+        # Only the external vopono/guardian and network preparation are fake.
+        runtime=self.root/"runtime"
+        runtime.mkdir(mode=0o700)
+        real_popen=subprocess.Popen
+        from check_state import CheckStore
+        for phase in ("startup","teardown"):
+            for sig in (signal.SIGINT,signal.SIGTERM):
+                with self.subTest(phase=phase,sig=sig):
+                    gate=self.root/"gate"
+                    released=self.root/"released"
+                    done=self.root/"done"
+                    for p in (gate,released,done):
+                        p.unlink(missing_ok=True)
+                    children=[]
+                    script = """
+import os,sys,time
+from pathlib import Path
+work,gate,released,done=map(Path,sys.argv[1:5])
+phase=sys.argv[5]
+fd=os.open(work/'stop.fifo',os.O_RDONLY|os.O_NONBLOCK)
+if phase=='startup':
+    gate.touch()
+else:
+    (work/'helper-ready').touch()
+    (work/'session-ready').touch()
+while True:
+    try:
+        if os.read(fd,64)==b'stop\\n':
+            break
+    except BlockingIOError:
+        pass
+    time.sleep(.01)
+if phase=='teardown':
+    gate.touch()
+    while not released.exists():
+        time.sleep(.01)
+(work/'privileged.log').write_text('private-sentinel\\nvpn-route: namespace egress closure unconfirmed\\nvpn-route: scoped forwarding cleanup failed\\n')
+os.close(fd)
+done.touch()
+sys.exit(1)
+"""
+                    def launch(argv,**kwargs):
+                        args=shlex.split(argv[-1])
+                        work=Path(args[2]).parent
+                        child=real_popen([sys.executable,"-c",script,str(work),str(gate),
+                                          str(released),str(done),phase],**kwargs)
+                        children.append(child)
+                        return child
+                    stop=threading.Event()
+                    def interrupt():
+                        deadline=time.monotonic()+8
+                        while not stop.is_set() and time.monotonic()<deadline:
+                            if gate.exists():
+                                os.kill(os.getpid(),sig)
+                                time.sleep(.03)
+                                os.kill(os.getpid(),sig)
+                                break
+                            stop.wait(.01)
+                        released.touch()
+                    sender=threading.Thread(target=interrupt,daemon=True)
+                    sender.start()
+                    try:
+                        with mock.patch.dict(os.environ,{"XDG_RUNTIME_DIR":str(runtime),
+                                 "VPN_ROUTE_SESSION_BIN":"/fixture/session","VPN_ROUTE_VOPONO_BIN":"/fixture/vopono",
+                                 "VPN_ROUTE_PROBE_URL":"","VPN_ROUTE_DEBUG_TIMING":"0"}), \
+                             mock.patch.object(m,"read_wireguard",side_effect=lambda src,work:(work/"config.conf","192.0.2.1",51820,"udp","")), \
+                             mock.patch.object(m.subprocess,"Popen",side_effect=launch), \
+                             mock.patch.object(m,"run_user_application",return_value=0) as app, \
+                             contextlib.redirect_stderr(io.StringIO()) as out:
+                            self.assertEqual(m.main(["check","wrk"]),128+sig)
+                        self.assertEqual(app.call_count,int(phase=="teardown"))
+                        self.assertTrue(done.exists())
+                        self.assertIsNotNone(children[0].poll())
+                        self.assertIn("Check interrupted",out.getvalue())
+                        self.assertIn("namespace egress closure unconfirmed",out.getvalue())
+                        self.assertIn("scoped forwarding cleanup failed",out.getvalue())
+                        self.assertNotIn("private-sentinel",out.getvalue())
+                        self.assertEqual(CheckStore(self.root).read("vpn"),{})
+                        self.assertFalse(list((runtime/"vpn-route").glob("vpn-route-tunnel-*")))
+                    finally:
+                        stop.set()
+                        released.touch()
+                        sender.join(3)
+                        for child in children:
+                            if child.poll() is None:
+                                child.kill()
+                            child.wait()
+
 
 
 if __name__ == '__main__':
