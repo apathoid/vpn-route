@@ -17,10 +17,14 @@ out.mkdir(parents=True, exist_ok=True)
 options = SimpleNamespace(color="always", output="plain", verbose=False, no_save=False)
 now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
 
-def capture(name, draw, width=120, height=30):
-    stream = io.StringIO()
+class AsciiStream(io.StringIO):
+    encoding = "ascii"
+
+
+def capture(name, draw, width=120, height=30, *, color=True, ascii=False):
+    stream = AsciiStream() if ascii else io.StringIO()
     console = Console(file=stream, width=width, height=height, record=True,
-                      force_terminal=True, color_system="truecolor", markup=False,
+                      force_terminal=True, color_system="truecolor" if color else None, no_color=not color, markup=False,
                       highlight=False)
     draw(console, stream)
     (out / (name+".svg")).write_text(console.export_svg(title=name, clear=False))
@@ -38,8 +42,15 @@ def dashboard(console, stream, snapshot, names=targets, name="xeovo", group=True
     d.snapshot=snapshot
     console.print(d.render())
 
-for width,height in ((160,40),(120,30),(80,24),(60,20),(40,12)):
+for width,height in ((160,40),(120,30),(80,24),(60,20),(40,12),(30,8)):
     capture(f"running-{width}x{height}", lambda c,s:dashboard(c,s,running),width,height)
+for width,height in ((40,12),(30,8)):
+    capture(f"completed-{width}x{height}", lambda c,s:dashboard(c,s,Snapshot(completed=420,passed=402,failed=18,saved=420,final=True)),width,height)
+    capture(f"interrupted-{width}x{height}",lambda c,s:dashboard(c,s,replace(running,active=None,interrupted=True,final=True)),width,height)
+    capture(f"save-errors-{width}x{height}",lambda c,s:dashboard(c,s,replace(running,active=None,final=True,interrupted=True,saved=140,superseded=2,errors=2)),width,height)
+capture("running-monochrome",lambda c,s:dashboard(c,s,running),color=False)
+capture("running-ascii",lambda c,s:dashboard(c,s,running),color=False,ascii=True)
+capture("running-icmp",lambda c,s:dashboard(c,s,running,opts=SimpleNamespace(**vars(options),ping_server=True)))
 capture("single", lambda c,s:dashboard(c,s,Snapshot(active="germany-reality",active_since=152.2),
                                        ("germany-reality",),"germany-reality",False))
 capture("completed",lambda c,s:dashboard(c,s,Snapshot(completed=420,passed=402,failed=18,saved=420,final=True)))
@@ -68,8 +79,11 @@ for name,kind,status,seconds in [
         "duration_ms":230,"exit_code":1 if status=="FAIL" else 0,
         "timeout_seconds":10,"mode":"isolated","custom_url":False,
         "reason":None,"outcome":"FAIL" if status=="FAIL" else "PASS"}
-    rows.append(dict(name=name,type=kind,status=status,result=result))
+    rows.append(dict(name=name,type=kind,status=status,result=result,stale_reason="Configuration changed" if status=="STALE" else None))
 for summary,verbose,label in ((False,False,"list"),(True,False,"summary"),(False,True,"list-verbose")):
     opts=SimpleNamespace(color="always",summary=summary,verbose=verbose,ping_server=False)
     capture(label,lambda c,s:render(rows,opts,s,now=now,console=c))
+for summary,verbose,label in ((False,False,"list-plain"),(True,False,"summary-plain"),(False,True,"list-plain-verbose")):
+    opts=SimpleNamespace(color="never",summary=summary,verbose=verbose,ping_server=True)
+    capture(label,lambda c,s:render(rows,opts,s,now=now,console=c,output="plain"),color=False)
 print(f"C04 captures: {out}")
