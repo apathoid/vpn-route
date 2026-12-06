@@ -2332,7 +2332,8 @@ def completion_suggestions(previous_words):
     remaining = tokens[index:]
     result = completion_profile_position(remaining, entries)
     if not remaining:
-        return result + [("word", key, description) for key, description in RUN_OPTIONS.items()] + [("word", short, RUN_OPTIONS[long]) for short,long in RUN_ALIASES.items()] + [("word", flag, "Show run help") for flag in ("-h","--help")]
+        used = {RUN_ALIASES.get(token, token) for token in tokens[:index]}
+        return result + [("word", key, description) for key, description in RUN_OPTIONS.items() if key not in used] + [("word", short, RUN_OPTIONS[long]) for short,long in RUN_ALIASES.items() if long not in used] + [("word", flag, "Show run help") for flag in ("-h","--help")]
     return result
 
 
