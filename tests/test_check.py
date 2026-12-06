@@ -35,7 +35,7 @@ class CheckTests(unittest.TestCase):
             'type': 'trojan', 'server': 'proxy.example', 'server_port': 443, 'password': 'secret'}))
         (self.root / 'routes' / 'combo.json').write_text(json.dumps({
             'version': 1, 'connections': {'work': 'wrk', 'personal': 'prox'}}))
-        env = mock.patch.dict(os.environ, {'VPN_ROUTE_PROFILE_DIR': str(self.root)})
+        env = mock.patch.dict(os.environ, {'VPN_ROUTE_PROFILE_DIR': str(self.root), 'XDG_STATE_HOME': str(self.root / 'state')})
         env.start()
         self.addCleanup(env.stop)
 
@@ -45,7 +45,7 @@ class CheckTests(unittest.TestCase):
                 session = {"namespace": "fixture"}
 
                 @contextlib.contextmanager
-                def tunnel(*args):
+                def tunnel(*args, **kwargs):
                     yield session
                     if cleanup_failed:
                         session["guardian_cleanup_failed"] = True
@@ -79,7 +79,7 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(all(entries is calls[0][1] for _, entries in calls))
         self.assertIn("Tunnel cleanup failed", log.getvalue())
         self.assertNotIn("connectivity check failed", log.getvalue())
-        self.assertIn("group xeovo: 4/5 passed, 1 failed", log.getvalue())
+        self.assertIn("4 passed · 1 failed · 5/5 checked", log.getvalue())
 
     def test_shared_check_observes_disconnect_but_does_not_stop_manager(self):
         for disconnected in (False, True):
@@ -188,7 +188,7 @@ class CheckTests(unittest.TestCase):
                             self.assertRegex(output, rf"timing teardown/{stage} [0-9]+\.[0-9]{{2}}s")
                     if fifo:
                         self.assertIn("Namespace guardian cleanup failed", output)
-                        self.assertIn("wrk: FAIL", output)
+                        self.assertIn("FAIL wrk", output)
                     self.assertNotIn("timing teardown/unknown", output)
                     self.assertEqual("Tunnel cleanup failed" in output, bool(guardian_status))
                     self.assertEqual("connectivity check failed" in output, bool(app_status))
@@ -331,12 +331,12 @@ for value in sys.argv[2:]:
                      mock.patch.object(m, backend, side_effect=prepare), \
                      mock.patch.object(m.subprocess, "Popen", side_effect=launch), \
                      mock.patch.object(m, "run_user_application") as app, \
-                     contextlib.redirect_stderr(io.StringIO()), \
-                     self.assertRaises(ValueError) as caught:
-                    m.main(["check", name])
+                     contextlib.redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(m.main(["check", "--verbose", name]), 1)
                 app.assert_not_called()
-                message = str(caught.exception)
-                self.assertIn("native diagnostic tail", message)
+                message = output.getvalue()
+                self.assertIn("Namespace guardian did not become ready", message)
+                self.assertNotIn("native diagnostic tail", message)
                 self.assertNotIn("outside-secret", message)
                 self.assertLessEqual(len(message), 6100)
 
@@ -373,7 +373,7 @@ for value in sys.argv[2:]:
             with self.subTest(status=status), \
                  mock.patch.object(m, 'run', return_value=status), \
                  contextlib.redirect_stderr(io.StringIO()) as log:
-                self.assertEqual(m.main(['check', 'wrk']), status)
+                self.assertEqual(m.main(['check', '--verbose', 'wrk']), status)
             self.assertIn("connectivity check failed; see diagnostics above", log.getvalue())
             self.assertNotIn("HTTP check failed", log.getvalue())
             self.assertNotIn("see curl diagnostics", log.getvalue())
@@ -404,7 +404,7 @@ for value in sys.argv[2:]:
                  mock.patch.object(m.subprocess, 'run', return_value=fake) as ping, \
                  mock.patch.object(m, 'run') as launch, \
                  contextlib.redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(m.main(['check', '--ping-server', name]), 0)
+                self.assertEqual(m.main(['check', '--verbose', '--ping-server', name]), 0)
                 ping.assert_called_once()
                 args = ping.call_args.args[0]
                 self.assertEqual(args[:6], ['ping', '-4', '-n', '-c', '1', '-W'])
@@ -420,7 +420,7 @@ for value in sys.argv[2:]:
              mock.patch.object(m.subprocess, 'run', side_effect=replies) as ping, \
              mock.patch.object(m, 'run') as launch, \
              contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(m.main(['check', '--ping-server', 'combo']), 1)
+            self.assertEqual(m.main(['check', '--verbose', '--ping-server', 'combo']), 1)
         self.assertEqual(ping.call_count, 2)
         self.assertIn('work: 192.0.2.1:51820 ICMP reply', output.getvalue())
         self.assertIn('personal: 192.0.2.3:443 ICMP no reply', output.getvalue())
@@ -435,8 +435,7 @@ for value in sys.argv[2:]:
             m.main(['check', '--ping-server', '--url', m.DEFAULT_CHECK_URL, 'wrk'])
         (self.root / 'routes' / 'combo.json').write_text(json.dumps({
             'version': 1, 'connections': {'work': 'wrk', 'personal': 'missing'}}))
-        with self.assertRaises(ValueError):
-            m.main(['check', '--ping-server', 'combo'])
+        self.assertEqual(m.main(['check', '--ping-server', 'combo']), 1)
 
     def make_group(self):
         """Build one public group spanning backends and nested folders."""
@@ -466,8 +465,8 @@ for value in sys.argv[2:]:
         for call in launch.call_args_list:
             self.assertEqual(call.args[0][0], '--isolated')
             self.assertEqual(call.args[0][2:4], ['--', 'curl'])
-        self.assertIn('xeovo/europe/uk: FAIL', log.getvalue())
-        self.assertIn('group xeovo: 4/5 passed, 1 failed', log.getvalue())
+        self.assertIn('FAIL europe/uk', log.getvalue())
+        self.assertIn('4 passed · 1 failed · 5/5 checked', log.getvalue())
 
     def test_ping_group_includes_proxy_amneziawg_wireguard_and_composite(self):
         expected = self.make_group()
@@ -478,11 +477,11 @@ for value in sys.argv[2:]:
              mock.patch.object(m, 'run') as launch, \
              contextlib.redirect_stderr(io.StringIO()) as log, \
              contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(m.main(['check', '--ping-server', 'xeovo']), 0)
+            self.assertEqual(m.main(['check', '--verbose', '--ping-server', 'xeovo']), 0)
         self.assertEqual(ping.call_count, 6)  # composite has two endpoints
         self.assertIn('xeovo/de: 192.0.2.1:443 ICMP reply', output.getvalue())
         self.assertIn('xeovo/europe/uk: 192.0.2.2:8388 ICMP reply', output.getvalue())
-        self.assertIn('group xeovo: 5/5 passed, 0 failed', log.getvalue())
+        self.assertIn('5 passed · 0 failed · 5/5 checked', log.getvalue())
         launch.assert_not_called()
 
     def test_group_can_select_subdirectory_by_slash_or_space(self):
@@ -520,7 +519,7 @@ for value in sys.argv[2:]:
         self.assertEqual(ping.call_count, 3)  # uk + awg + work; composite fails on de
         self.assertIn('xeovo/de:', log.getvalue())
         self.assertIn('xeovo/split:', log.getvalue())
-        self.assertIn('group xeovo: 0/5 passed, 5 failed', log.getvalue())
+        self.assertIn('0 passed · 5 failed · 5/5 checked', log.getvalue())
 
     def test_group_rejects_unknown_or_missing_group_without_launch(self):
         self.make_group()
@@ -582,29 +581,26 @@ for value in sys.argv[2:]:
             self.assertEqual(m.main(['check', 'xeovo']), 1)
         output = log.getvalue()
         self.assertNotIn('\033[', output)  # auto is plain on redirected streams
-        self.assertIn('group xeovo: 3/5 passed, 2 failed', output)
-        self.assertIn('  PASSED (3):', output)
-        self.assertIn('  FAILED (2):', output)
-        passed, failed = output.split('  PASSED (3):', 1)[1].split('  FAILED (2):', 1)
-        self.assertEqual([line.strip() for line in passed.strip().splitlines()],
-                         [expected[0], expected[2], expected[4]])
-        self.assertEqual([line.strip() for line in failed.strip().splitlines()],
-                         [f'{expected[1]} (exit 22)', f'{expected[3]} (exit 7)'])
-        self.assertIn('xeovo/de: PASS', output)
-        self.assertIn('xeovo/europe/uk: FAIL (exit 22)', output)
+        self.assertIn('3 passed · 2 failed · 5/5 checked', output)
+        lines = [line for line in output.splitlines() if line.startswith('[')]
+        self.assertEqual(len(lines), len(expected))
+        for index, (name, status) in enumerate(zip(expected, ('PASS','FAIL','PASS','FAIL','PASS')), 1):
+            self.assertIn(f'[{index}/5]', lines[index-1])
+            self.assertIn(f'{status} {name.removeprefix("xeovo/")}', lines[index-1])
+        self.assertIn('5 results saved', output)
 
     def test_all_success_and_all_failure_summary_are_explicit(self):
         self.make_group()
-        for status, expected_return, summary in ((0, 0, ('PASSED (5)', 'FAILED (0)')),
-                                                  (28, 1, ('PASSED (0)', 'FAILED (5)'))):
+        for status, expected_return, summary in ((0, 0, ('5 passed', '0 failed')),
+                                                  (28, 1, ('0 passed', '5 failed'))):
             with self.subTest(status=status), mock.patch.object(m, 'run', return_value=status), \
                  contextlib.redirect_stderr(io.StringIO()) as log:
                 self.assertEqual(m.main(['check', '--group', 'xeovo']), expected_return)
             output = log.getvalue()
             self.assertIn(summary[0], output)
             self.assertIn(summary[1], output)
-            self.assertEqual(output.count('(none)'), 1)
-            self.assertEqual(output.count(' (exit 28)'), 10 if status else 0)
+            self.assertEqual(sum(line.startswith('[') for line in output.splitlines()), 5)
+            self.assertEqual(output.count(' FAIL '), 5 if status else 0)
 
     def test_color_always_highlights_successes_failures_and_summary_even_when_redirected(self):
         self.make_group()
@@ -613,10 +609,10 @@ for value in sys.argv[2:]:
              mock.patch.dict(os.environ, {'NO_COLOR': '1', 'TERM': 'dumb'}):
             self.assertEqual(m.main(['check', '--color=always', 'xeovo']), 1)
         output = log.getvalue()
-        self.assertIn('\033[32mxeovo/de: PASS\033[0m', output)
-        self.assertIn('\033[31mxeovo/europe/uk: FAIL (exit 22)\033[0m', output)
-        self.assertIn('\033[32mPASSED (4)\033[0m', output)
-        self.assertIn('\033[31mFAILED (1)\033[0m', output)
+        self.assertRegex(output, r'\x1b\[[0-9;]+m✓ PASS\x1b\[0m')
+        self.assertRegex(output, r'\x1b\[[0-9;]+m× FAIL\x1b\[0m')
+        self.assertIn('4 passed · 1 failed', output)
+        self.assertNotIn('\x1b[?25', output)
 
     def test_auto_color_only_on_terminals_and_respects_env(self):
         class FakeTty(io.StringIO):
@@ -630,9 +626,10 @@ for value in sys.argv[2:]:
             with self.subTest(env=env), mock.patch.dict(os.environ, env), \
                  mock.patch.object(m, 'run', return_value=0), \
                  contextlib.redirect_stderr(FakeTty()) as log:
-                self.assertEqual(m.main(['check', 'wrk']), 0)
-            self.assertEqual('\033[32m' in log.getvalue(), colored)
-            self.assertIn('wrk: PASS', log.getvalue().replace('\033[32m', ''))
+                self.assertEqual(m.main(['check', '--output', 'plain', 'wrk']), 0)
+            self.assertEqual('\x1b[' in log.getvalue(), colored)
+            self.assertIn('wrk', log.getvalue())
+            self.assertNotIn('\x1b[?25', log.getvalue())
 
     def test_color_never_and_no_color_force_plain_text_in_tty(self):
         class FakeTty(io.StringIO):
@@ -642,8 +639,8 @@ for value in sys.argv[2:]:
         for flag in ('--no-color', '--color=never'):
             with self.subTest(flag=flag), mock.patch.object(m, 'run', return_value=22), \
                  contextlib.redirect_stderr(FakeTty()) as log:
-                self.assertEqual(m.main(['check', flag, 'wrk']), 22)
-            self.assertIn('vpn-route: wrk: FAIL (exit 22)', log.getvalue())
+                self.assertEqual(m.main(['check', '--verbose', flag, 'wrk']), 22)
+            self.assertIn('FAIL wrk', log.getvalue())
             self.assertNotIn('\033[', log.getvalue())
 
     def test_ping_endpoint_results_use_same_color_policy(self):
@@ -651,9 +648,9 @@ for value in sys.argv[2:]:
              mock.patch.object(m.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
              contextlib.redirect_stdout(io.StringIO()) as output, \
              contextlib.redirect_stderr(io.StringIO()) as log:
-            self.assertEqual(m.main(['check', '--color=always', '--ping-server', 'prox']), 0)
+            self.assertEqual(m.main(['check', '--verbose', '--color=always', '--ping-server', 'prox']), 0)
         self.assertIn('\033[32mICMP reply\033[0m', output.getvalue())
-        self.assertIn('\033[32mprox: PASS\033[0m', log.getvalue())
+        self.assertRegex(log.getvalue(), r'\x1b\[[0-9;]+m✓ PASS\x1b\[0m')
 
     def test_check_completion_and_help_offer_color_controls(self):
         choices = m.completion_suggestions(['check', '--color'])
