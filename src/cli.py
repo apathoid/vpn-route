@@ -1526,8 +1526,9 @@ def run(argv, *, entries=None, diagnostic=None):
         fail("Missing profile name")
     nss_isolate = None
     shared = True
-    while argv and argv[0] in ("--nss-isolate", "--no-nss-isolate", "--shared", "--isolated", "--tty", "--no-tty"):
-        option = argv.pop(0)
+    while argv and (argv[0] in RUN_OPTIONS or argv[0] in RUN_ALIASES):
+        token = argv.pop(0)
+        option = RUN_ALIASES.get(token, token)
         if option in ("--shared", "--isolated"):
             shared = option == "--shared"
         elif option in ("--nss-isolate", "--no-nss-isolate"):
@@ -1820,7 +1821,7 @@ def _check_vpn(argv):
     from check_display import CheckDisplay
     check_type = "icmp" if options.ping_server else "vpn"
     quiet = not options.verbose and os.environ.get("VPN_ROUTE_DEBUG_TIMING") != "1"
-    hint = "vpn-route list " + ("--group " if group else "") + ("--ping-server " if options.ping_server else "") + shlex.quote(name)
+    hint = "vpn-route list -" + ("g" if options.group else "") + ("p" if options.ping_server else "") + "P " + shlex.quote(name)
     store = token = None
     cancel = CheckCancellation()
     display = CheckDisplay(sys.stderr, name, targets, group, options, hint=hint)
@@ -2045,6 +2046,8 @@ COMMANDS = {
     "stop": "Stop an idle shared namespace for a profile",
     "gc": "Remove stale vpn-route host firewall rules",
 }
+RUN_ALIASES = {"-s":"--shared","-i":"--isolated","-n":"--nss-isolate","-I":"--no-nss-isolate"}
+
 RUN_OPTIONS = {
     "--shared": "Reuse a namespace for this profile (default)",
     "--isolated": "Create a separate, per-application namespace",
@@ -2118,7 +2121,8 @@ def help_parser(command=None):
             ),
         )
         for option, description in RUN_OPTIONS.items():
-            parser.add_argument(option, action="store_true", help=description)
+            flags = [short for short, long in RUN_ALIASES.items() if long == option]
+            parser.add_argument(*flags, option, action="store_true", help=description)
         parser.add_argument("profile", metavar="[GROUP ...] PROFILE",
                             help="Profile path under wireguard/, amneziawg/, proxy/ or routes/")
         parser.add_argument("application", metavar="COMMAND [ARG ...]", nargs=argparse.REMAINDER,
@@ -2145,23 +2149,23 @@ def help_parser(command=None):
                     "  vpn-route check --ping-server xeovo uk\n"
                     "  vpn-route check xeovo                  # all profiles under xeovo/\n"
                     "  vpn-route check --group --ping-server xeovo"))
-        parser.add_argument("--url", default=None,
+        parser.add_argument("-u", "--url", default=None,
                             help="HTTP(S) URL to GET through VPN (default: https://example.com/)")
-        parser.add_argument("--timeout", type=int, default=10,
+        parser.add_argument("-t", "--timeout", type=int, default=10,
                             help="Timeout in seconds, 1–60 (default: 10)")
-        parser.add_argument("--shared", action="store_true",
+        parser.add_argument("-s", "--shared", action="store_true",
                             help="Reuse/create a shared tunnel instead of temporary isolated one")
-        parser.add_argument("--ping-server", action="store_true",
+        parser.add_argument("-p", "--ping-server", action="store_true",
                             help="Ping endpoint IP(s) from the host, without starting a tunnel")
-        parser.add_argument("--group", action="store_true",
+        parser.add_argument("-g", "--group", action="store_true",
                             help="Recursively check every profile under a directory, even when a flat profile shares its name")
-        parser.add_argument("--color", choices=("auto", "always", "never"), default="auto",
+        parser.add_argument("-c", "--color", choices=("auto", "always", "never"), default="auto",
                             help="Color result lines and summary (default: auto; terminal only)")
-        parser.add_argument("--no-color", dest="color", action="store_const", const="never",
+        parser.add_argument("-C", "--no-color", dest="color", action="store_const", const="never",
                             help="Disable ANSI colors (equivalent to --color=never)")
-        parser.add_argument("--output", choices=("auto","dashboard","plain"), default="auto")
-        parser.add_argument("--verbose", action="store_true", help="Show technical diagnostics in plain output")
-        parser.add_argument("--no-save", action="store_true", help="Check without accessing saved results")
+        parser.add_argument("-o", "--output", choices=("auto","dashboard","plain"), default="auto")
+        parser.add_argument("-v", "--verbose", action="store_true", help="Show technical diagnostics in plain output")
+        parser.add_argument("-N", "--no-save", action="store_true", help="Check without accessing saved results")
         parser.add_argument("profile", nargs="+", metavar="PROFILE",
                             help="Profile or directory group (path parts can be separated by spaces)")
         return parser
@@ -2169,20 +2173,20 @@ def help_parser(command=None):
                                      usage=("vpn-route stop [GROUP ...] PROFILE" if command == "stop" else None))
     if command == "list":
         parser.add_argument("profile", nargs="*", metavar="PROFILE")
-        parser.add_argument("--group", action="store_true")
+        parser.add_argument("-g", "--group", action="store_true")
         filters = parser.add_mutually_exclusive_group()
-        for flag, status in (("--passed","PASS"),("--failed","FAIL"),("--unchecked","UNCHECKED"),("--stale","STALE")):
-            filters.add_argument(flag, dest="status_filter", action="store_const", const=status)
-        parser.add_argument("--ping-server", action="store_true")
-        parser.add_argument("--summary", action="store_true")
-        parser.add_argument("--verbose", action="store_true")
-        parser.add_argument("--output", choices=("auto","table","plain","tsv"), default="auto")
-        parser.add_argument("--color", choices=("auto","always","never"), default="auto")
-        parser.add_argument("--no-color", dest="color", action="store_const", const="never")
+        for short, flag, status in (("-P","--passed","PASS"),("-F","--failed","FAIL"),("-U","--unchecked","UNCHECKED"),("-T","--stale","STALE")):
+            filters.add_argument(short, flag, dest="status_filter", action="store_const", const=status)
+        parser.add_argument("-p", "--ping-server", action="store_true")
+        parser.add_argument("-S", "--summary", action="store_true")
+        parser.add_argument("-v", "--verbose", action="store_true")
+        parser.add_argument("-o", "--output", choices=("auto","table","plain","tsv"), default="auto")
+        parser.add_argument("-c", "--color", choices=("auto","always","never"), default="auto")
+        parser.add_argument("-C", "--no-color", dest="color", action="store_const", const="never")
     if command == "status":
         modes = parser.add_mutually_exclusive_group()
-        modes.add_argument("--shared", action="store_true", help="Show only shared sessions")
-        modes.add_argument("--isolated", action="store_true", help="Show only isolated sessions")
+        modes.add_argument("-s", "--shared", action="store_true", help="Show only shared sessions")
+        modes.add_argument("-i", "--isolated", action="store_true", help="Show only isolated sessions")
         parser.epilog = ("Shows active vpn-route sessions. Orphaned isolated entries are "
                          "filtered and removed automatically. No sudo is required.")
     if command == "stop":
@@ -2239,6 +2243,53 @@ def completion_profile_position(tokens, entries, for_stop=False):
     return []
 
 
+def completion_options(words, actions):
+    """Inspect already entered argparse option tokens for completion only.
+
+    Use the parser's own action identities (aliases share one action).
+    Handle attached values and boolean short clusters without reparsing
+    application argv or invoking argparse error/help side effects.
+    """
+    remaining, used, pending, ended = [], set(), None, False
+    for token in words:
+        if pending is not None:
+            pending = None
+            continue
+        if ended:
+            remaining.append(token)
+            continue
+        if token == "--":
+            ended = True
+            continue
+        if token.startswith("--"):
+            flag, sep, value = token.partition("=")
+            action = actions.get(flag)
+            if action is None:
+                matches = [a for f,a in actions.items() if f.startswith("--") and f.startswith(flag)]
+                if len(matches) == 1:
+                    action = matches[0]
+            if action is None:
+                remaining.append(token)
+                continue
+            used.add(action)
+            if action.nargs != 0 and not sep:
+                pending = action
+        elif token.startswith("-") and len(token) > 1:
+            for index in range(1,len(token)):
+                action = actions.get("-"+token[index])
+                if action is None:
+                    remaining.append(token)
+                    break
+                used.add(action)
+                if action.nargs != 0:
+                    if index == len(token)-1:
+                        pending = action
+                    break
+        else:
+            remaining.append(token)
+    return remaining, used, pending, ended
+
+
 def completion_suggestions(previous_words):
     """Return (kind, token, description), using no DNS/sudo/network actions."""
     if previous_words and previous_words[0] == "subscription":
@@ -2251,51 +2302,37 @@ def completion_suggestions(previous_words):
     except (ValueError, OSError, KeyError):
         entries = {}
     if not previous_words:
-        return suggest_commands + profile_children(entries, []) + suggest_help
+        return suggest_commands + profile_children(entries, []) + suggest_help + [("word", short, RUN_OPTIONS[long]) for short,long in RUN_ALIASES.items()] + [("word", key, desc) for key,desc in RUN_OPTIONS.items()]
     command, *rest = previous_words
     if command == "help":
         return suggest_commands
     if command == "stop":
         return completion_profile_position(rest, entries, for_stop=True)
-    if command in ("check","list"):
-        options = (("--url","--timeout","--shared","--ping-server","--group","--color","--no-color",
-                    "--output","--verbose","--no-save","--help") if command=="check"
-                   else ("--group","--passed","--failed","--unchecked","--stale","--ping-server",
-                         "--summary","--verbose","--output","--color","--no-color","--help"))
-        if rest and rest[-1] == "--color":
-            return [("word", mode, "Output color mode") for mode in ("auto","always","never")]
-        if rest and rest[-1] == "--output":
-            return [("word", mode, "Output format") for mode in
-                    (("auto","dashboard","plain") if command=="check" else ("auto","table","plain","tsv"))]
-        if command=="check" and rest and rest[-1] in ("--url","--timeout"):
-            return [("argument","","Value for "+rest[-1])]
-        remaining = []
-        index = 0
-        while index < len(rest):
-            token = rest[index]
-            if token in ("--url","--timeout","--color","--output"):
-                index += 2
-            elif token.split("=",1)[0] in options:
-                index += 1
-            else:
-                remaining.append(token)
-                index += 1
-        return (completion_profile_position(remaining,entries,for_stop=True)
-                + [("word",flag,"Command option") for flag in options if flag not in rest])
-    if command == "status":
-        return ([('word', flag, 'Filter active sessions') for flag in ('--shared', '--isolated')
-                 if flag not in rest] + [('word', '--help', 'Show status help')]) if not rest else []
+    if command in ("check","list","status"):
+        parser = help_parser(command)
+        actions = parser._option_string_actions
+        remaining, used, pending, ended = completion_options(rest, actions)
+        if pending is not None:
+            if pending.choices is not None:
+                return [("word", value, "Option value") for value in pending.choices]
+            return [("argument", "", "Option value")]
+        if command == "status":
+            if remaining or ended:
+                return []
+            return [("word", flag, "Status option") for flag, action in actions.items() if action not in used]
+        return (completion_profile_position(remaining, entries, for_stop=True)
+                + ([] if ended else [("word", flag, "Command option") for flag, action in actions.items()
+                                      if action not in used]))
     if command in ("gc", "-h", "--help"):
         return []
     tokens = rest if command == "run" else previous_words
     index = 0
-    while index < len(tokens) and tokens[index] in RUN_OPTIONS:
+    while index < len(tokens) and (tokens[index] in RUN_OPTIONS or tokens[index] in RUN_ALIASES):
         index += 1
     remaining = tokens[index:]
     result = completion_profile_position(remaining, entries)
     if not remaining:
-        return result + [("word", key, description) for key, description in RUN_OPTIONS.items()] + [
-            ("word", "--help", "Show run help")]
+        return result + [("word", key, description) for key, description in RUN_OPTIONS.items()] + [("word", short, RUN_OPTIONS[long]) for short,long in RUN_ALIASES.items()] + [("word", flag, "Show run help") for flag in ("-h","--help")]
     return result
 
 
@@ -2340,11 +2377,11 @@ def main(argv=None):
         return subscription_module().main(args[1:], profile_dir(),
                                           lambda: set(manual_profiles(allow_duplicates=True)),
                                           proxy_contract_module())
-    if command == "run":
+    if command == "run" or command in RUN_OPTIONS or command in RUN_ALIASES:
         # Help is only recognized in the run-option section, i.e. before
         # PROFILE. `vpn-route run example -- curl --help` must reach curl.
-        for token in args[1:]:
-            if token in RUN_OPTIONS:
+        for token in (args[1:] if command == "run" else args):
+            if token in RUN_OPTIONS or token in RUN_ALIASES:
                 continue
             if token in ("-h", "--help"):
                 help_parser("run").print_help()
