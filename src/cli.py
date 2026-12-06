@@ -503,6 +503,27 @@ def safe_startup_reason(paths, *, offset=0):
     return None
 
 
+CRITICAL_CLEANUP_REASONS = (
+    "namespace egress closure unconfirmed",
+    "unable to revoke helper readiness",
+    "scoped forwarding cleanup failed",
+    "backend process cleanup failed",
+    "runtime cleanup incomplete",
+)
+
+
+def safe_cleanup_reasons(paths, *, offset=0):
+    """Fixed critical notices only, across all owned bounded log tails."""
+    observed = set()
+    for path in paths:
+        for line in read_diagnostic_tail(path, offset=offset).decode("utf-8", errors="replace").splitlines():
+            for reason in CRITICAL_CLEANUP_REASONS:
+                if line in (reason, "vpn-route: " + reason, "vpn-route composite: " + reason,
+                            "vpn-route: Namespace guardian did not become ready: " + reason):
+                    observed.add(reason)
+    return [reason for reason in CRITICAL_CLEANUP_REASONS if reason in observed]
+
+
 def encode_command(argv):
     # vopono application parameter is parsed as a shellwords string, not argv.
     return " ".join(shlex.quote(a) for a in argv)
@@ -812,6 +833,9 @@ def run_user_application(namespace, app, *, diagnostic=None):
                     reason = safe_startup_reason([log_path])
                     if reason:
                         check_warning(reason, diagnostic)
+                    for critical in safe_cleanup_reasons([log_path]):
+                        if critical != reason:
+                            check_warning(critical, diagnostic)
                 return status
             return cancel.foreground(enter)
         previous = signal.getsignal(signal.SIGINT)
@@ -1035,6 +1059,10 @@ def tunnel_session(name, kind, src, owner_pid, *, diagnostic=None):
                             session_metadata["guardian_cleanup_failed"] = True
                         reason = safe_startup_reason([work / "privileged.log", vopono_log])
                         check_warning(reason or "Namespace guardian cleanup failed", diagnostic)
+                        if diagnostic is not None:
+                            for critical in safe_cleanup_reasons([work / "privileged.log", vopono_log]):
+                                if critical != reason:
+                                    check_warning(critical, diagnostic)
                     emit_teardown_timings(work / "privileged.log")
                 finally:
                     for sig, handler in cleanup_signals.items():
@@ -1042,7 +1070,7 @@ def tunnel_session(name, kind, src, owner_pid, *, diagnostic=None):
                     timing_end("teardown", teardown_started)
 
 
-def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None):
+def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None, diagnostic=None):
     """Open a typed session. Only `attach` holds the shared namespace alive.
 
     Send the purpose before receiving metadata: a status/control socket must
@@ -1050,9 +1078,20 @@ def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None):
     """
     if purpose not in ("attach", "status", "control"):
         raise ValueError("Invalid shared manager connection purpose")
-    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    conn.settimeout(timeout)
+    cancel = diagnostic.get("cancel") if diagnostic else None
+    conn = None
     try:
+        # Own the socket before exposing it to asynchronous cancellation.
+        # The potentially blocking connect/greeting remains interruptible.
+        with (cancel.defer() if cancel else contextlib.nullcontext()):
+            if cancel:
+                cancel.check()
+            conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            if cancel:
+                diagnostic["attachment"] = conn
+        if cancel:
+            cancel.check()
+        conn.settimeout(timeout)
         conn.connect(str(path))
         # The directory is private, and Linux peer credentials check guards
         # against an unexpected server even if the socket was replaced.
@@ -1077,7 +1116,11 @@ def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None):
         conn.settimeout(None)
         return conn, metadata
     except BaseException:
-        conn.close()
+        with (cancel.defer() if cancel else contextlib.nullcontext()):
+            if conn is not None:
+                conn.close()
+            if cancel:
+                diagnostic.pop("attachment", None)
         raise
 
 
@@ -1113,12 +1156,7 @@ def ensure_manager(name, kind, src, *, diagnostic=None):
         identity = socket_identity(socket_path)
         conn = None
         try:
-            # Protect only greeting ownership transfer. The greeting uses the
-            # existing socket timeout, not the shared startup/lock deadline.
-            with (cancel.defer() if cancel else contextlib.nullcontext()):
-                conn, data = connect_manager(socket_path)
-                if cancel:
-                    diagnostic["attachment"] = conn
+            conn, data = connect_manager(socket_path, **({"diagnostic": diagnostic} if cancel else {}))
             if cancel:
                 cancel.check()
             if data.get("digest") != digest or data.get("kind") != kind:
@@ -1210,6 +1248,10 @@ def ensure_manager(name, kind, src, *, diagnostic=None):
                         reason = safe_startup_reason([log_path], offset=start_offset)
                         if reason:
                             check_warning(reason, diagnostic)
+                        if diagnostic is not None:
+                            for critical in safe_cleanup_reasons([log_path], offset=start_offset):
+                                if critical != reason:
+                                    check_warning(critical, diagnostic)
             finally:
                 for sig, handler in previous.items():
                     signal.signal(sig, handler)
