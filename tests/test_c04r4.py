@@ -24,7 +24,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 import cli
 import proxy_composite_contract as proxy
 from check_state import CheckStore
-from check_display import CheckDisplay, Snapshot, console_for
+from check_display import CheckDisplay, Snapshot, console_for, preview_name
 from list_display import render
 from rich.cells import cell_len
 from rich.console import Console
@@ -206,7 +206,9 @@ class PresentationTests(unittest.TestCase):
             content=min(width,160)-(4 if width>=60 else 2)
             for length in (6,content-len(stats)-2,content-len(stats)-1,content+7):
                 with self.subTest(width=width,length=length):
-                    name=("nested/"+"a"*max(0,length-7))[:length]
+                    name=("nested/"+"region/"*30)[:length]
+                    if name.endswith("/"):
+                        name=name[:-1]+"x"
                     d,c,s,opts=self.fixture(width)
                     rows=[{"name":name+"/node","type":"WireGuard","status":"UNCHECKED","result":None}]
                     render(rows,opts,s,console=c)
@@ -287,8 +289,74 @@ class PresentationTests(unittest.TestCase):
         d,c,_,_=self.fixture(240,40)
         from check_display import display_geometry
         with patch("check_display.display_geometry",wraps=display_geometry) as geometry:
-            d.render()
+            c.print(d.render())
             self.assertEqual(geometry.call_count,1)
+            self.assertEqual(max(map(cell_len,c.export_text().splitlines())),160)
+            c.width=40
+            c.height=12
+            c.print(d.render())
+            self.assertEqual(geometry.call_count,2)
+            result=c.export_text().splitlines()
+            self.assertLessEqual(max(map(cell_len,result)),40)
+            self.assertLessEqual(len(result),12)
+
+    def test_preview_suffix_when_basename_exceeds_width(self):
+        for unicode in (True,False):
+            for width in range(1,30):
+                a=preview_name("europe/long-common-name-001",width,unicode)
+                b=preview_name("europe/long-common-name-002",width,unicode)
+                self.assertLessEqual(cell_len(a),width)
+                self.assertLessEqual(cell_len(b),width)
+                self.assertNotEqual(a,b)
+                self.assertTrue(a.endswith("1"))
+                self.assertTrue(b.endswith("2"))
+                if not unicode:
+                    a.encode("ascii")
+                    b.encode("ascii")
+        self.assertEqual(preview_name("g/node",20,True),"g/node")
+
+    def test_live_warning_and_save_failure_final_frame(self):
+        d,c,s,_=self.fixture(120,30,ascii=True)
+        d.targets=("g/a","g/b")
+        d.total=2
+        d.snapshot=Snapshot()
+        message="Result save failed; commit outcome may be unconfirmed"
+        with d:
+            d.begin("g/a")
+            d.warn(message)
+            d.finish("g/a",0,.1,error=True)
+            d.begin("g/b")
+            d.finish("g/b",1,.1,saved=True)
+            d.end()
+        s.flush()
+        result=s.buffer.getvalue().decode("ascii")
+        self.assertIn("  vpn-route: "+message,result)
+        self.assertIn("Check completed",result)
+        self.assertIn("1 save errors",result)
+        self.assertIn("Passed (1)",result)
+        self.assertIn("Failed (1)",result)
+        self.assertEqual(result.count("\x1b[?25l"),1)
+        self.assertEqual(result.count("\x1b[?25h"),1)
+        self.assertNotIn("Check completed",result.split("\x1b[?25h",1)[1])
+
+    def test_dumb_console_actual_dimensions_and_explicit_color(self):
+        master,slave=pty.openpty()
+        try:
+            fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",40,240,0,0))
+            with os.fdopen(os.dup(slave),"w",encoding="ascii",errors="strict") as stream, \
+                 patch.dict(os.environ,{"TERM":"dumb"}):
+                for color in ("auto","always","never"):
+                    c=console_for(stream,color)
+                    self.assertEqual(c.width,240)
+                    self.assertEqual(c.height,40)
+                    d=CheckDisplay(stream,"g",("g/a",),True,SimpleNamespace(
+                        color=color,output="dashboard",verbose=False,no_save=True,ping_server=False),console=c)
+                    self.assertTrue(d.interactive)
+                    self.assertFalse(d.dashboard)
+                    self.assertEqual(c.no_color,color!="always")
+        finally:
+            os.close(master)
+            os.close(slave)
 
     def test_actual_dumb_pty_ascii_cli(self):
         # Real CLI parser/catalog, actual PTY and production console selection.
@@ -347,6 +415,8 @@ with patch.object(cli,'run',return_value=0):
                             if args[0]=="check":
                                 self.assertIn("Dashboard unavailable",result)
                                 self.assertIn("1 passed",result)
+                            if args[-1]=="table":
+                                self.assertIn("  "+"-"*156+"  ",result)
                     finally:
                         if child is not None and child.poll() is None:
                             child.kill();child.wait()
