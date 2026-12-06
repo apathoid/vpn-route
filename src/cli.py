@@ -1059,10 +1059,9 @@ def tunnel_session(name, kind, src, owner_pid, *, diagnostic=None):
                             session_metadata["guardian_cleanup_failed"] = True
                         reason = safe_startup_reason([work / "privileged.log", vopono_log])
                         check_warning(reason or "Namespace guardian cleanup failed", diagnostic)
-                        if diagnostic is not None:
-                            for critical in safe_cleanup_reasons([work / "privileged.log", vopono_log]):
-                                if critical != reason:
-                                    check_warning(critical, diagnostic)
+                        for critical in safe_cleanup_reasons([work / "privileged.log", vopono_log]):
+                            if critical != reason:
+                                check_warning(critical, diagnostic)
                     emit_teardown_timings(work / "privileged.log")
                 finally:
                     for sig, handler in cleanup_signals.items():
