@@ -1714,6 +1714,8 @@ def _check_vpn(argv):
                             # Do not expose arbitrary configuration/native log text.
                             message = next((r for r in SAFE_STARTUP_REASONS if str(exc)==r
                                             or str(exc).endswith(": "+r)), None)
+                            if str(exc) == f"Profile {target} changed while shared tunnel is active; close its apps and wait, or use --isolated":
+                                message = str(exc)
                             if not quiet and isinstance(exc, ValueError):
                                 # Preserve the previously permitted WG/AWG
                                 # diagnostic tail. Proxy/composite remain on
