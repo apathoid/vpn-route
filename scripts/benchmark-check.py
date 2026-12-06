@@ -1,27 +1,35 @@
 #!/usr/bin/env python3
-"""Compare catalog/presentation/storage overhead without network or privileges."""
+"""Comparable rootless workloads, real catalog/subscription state, no VPN."""
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import statistics
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 source=Path(sys.argv[1]).resolve()
 sys.path.insert(0,str(source/"src"))
 import cli
 candidate=(source/"src"/"check_state.py").exists()
+REPEATS=3
 
-def measure(fn):
-    start=time.perf_counter()
-    with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
-        result=fn()
-    if isinstance(result,int) and result:
-        raise RuntimeError(f"Unexpected exit {result}")
-    return round((time.perf_counter()-start)*1000,3)
+
+def measure(fn, repeats=REPEATS):
+    values=[]
+    for _ in range(repeats):
+        start=time.perf_counter()
+        with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+            result=fn()
+        if isinstance(result,int) and result:
+            raise RuntimeError(f"Unexpected exit {result}")
+        values.append((time.perf_counter()-start)*1000)
+    return round(statistics.median(values),3)
+
 
 def fake_run(argv, *, entries, diagnostic):
     kind,profile=entries[argv[1]]
@@ -30,17 +38,64 @@ def fake_run(argv, *, entries, diagnostic):
         diagnostic["digest"]=cli.profile_digest(snapshot)
     return 0
 
+
+def populate(root, manual, managed, composite):
+    folder=root/"profiles"/"wireguard"/"g"
+    folder.mkdir(parents=True)
+    for i in range(manual):
+        (folder/f"wg-{i:04}.conf").write_text("[Peer]\nEndpoint = example.invalid:51820\n")
+    if managed:
+        sub=cli.subscription_module()
+        feed="".join(f"trojan://benchmark-secret-value@host-{i:04}.example.invalid:443?security=tls#proxy-{i:04}\n"
+                     for i in range(managed)).encode()
+        with patch.object(sub,"fetch",return_value=feed),patch.object(sub,"validate_profiles"):
+            sub.synchronize(sub.SubscriptionStore(root/"profiles"),"g",lambda:set(cli.manual_profiles()),
+                            cli.proxy_contract_module(),add=True,url="https://example.invalid/feed")
+    if composite:
+        routes=root/"profiles"/"routes"/"g"
+        routes.mkdir(parents=True)
+        catalog=cli.profiles()
+        left=[name for name,(kind,_) in catalog.items() if kind=="wireguard"]
+        right=[name for name,(kind,_) in catalog.items() if kind=="proxy"]
+        for i in range(composite):
+            (routes/f"route-{i:04}.json").write_text(json.dumps({
+                "version":1,"connections":{"work":left[i%len(left)],"personal":right[(i//2)%len(right)]}}))
+
+
+def dashboard_frame(count):
+    from rich.console import Console
+    from check_display import CheckDisplay, Snapshot
+    stream=io.StringIO()
+    console=Console(file=stream,width=120,height=30,force_terminal=True,color_system="truecolor")
+    opts=SimpleNamespace(color="always",output="plain",verbose=False,no_save=False,ping_server=False)
+    names=tuple(f"g/node-{i:04}" for i in range(count))
+    d=CheckDisplay(stream,"g",names,True,opts,console=console,clock=lambda:154.0)
+    d.snapshot=Snapshot(completed=144,passed=126,failed=18,active=names[144],
+                        active_since=152.2,recent_pass=names[134:144],recent_fail=names[10:20],saved=144)
+    # Construct display only once; measure refresh, not initial catalog copy.
+    def draw():
+        console.print(d.render())
+        stream.seek(0)
+        stream.truncate()
+    draw()
+    return measure(draw, repeats=30)
+
+
+workloads=[("manual",n,0,0) for n in (1,10,100,420,1200)]
+workloads += [("managed",0,n,0) for n in (100,420,1200)]
+workloads += [("mixed",n//2,n//2,0) for n in (420,1200)]
+workloads += [("composite",30,30,60)]
 results=[]
-for n in (1,10,100,420,1200):
+for name,manual,managed,composite in workloads:
+    n=manual+managed+composite
     with tempfile.TemporaryDirectory() as temp:
         root=Path(temp)
-        folder=root/"profiles"/"wireguard"/"g"
-        folder.mkdir(parents=True)
-        for i in range(n):
-            (folder/f"node-{i:04}.conf").write_text("[Peer]\nEndpoint = example.invalid:51820\n")
         with patch.dict(os.environ,{"VPN_ROUTE_PROFILE_DIR":str(root/"profiles"),
                                     "XDG_STATE_HOME":str(root/"state"),"VPN_ROUTE_DEBUG_TIMING":"0"}):
-            row={"profiles":n,"discovery_ms":measure(cli.profiles),
+            populate(root,manual,managed,composite)
+            if len(cli.profiles())!=n:
+                raise RuntimeError("Incorrect benchmark catalog size")
+            row={"workload":name,"profiles":n,"discovery_ms":measure(cli.profiles),
                  "list_tsv_ms":measure(lambda:cli.main(["list"]))}
             with patch.object(cli,"run",side_effect=fake_run):
                 if candidate:
@@ -48,8 +103,12 @@ for n in (1,10,100,420,1200):
                 row["check_ms"]=measure(lambda:cli.main(["check","g"]))
             if candidate:
                 for key,args in (("list_table_ms",["--output","table"]),
-                                 ("list_filtered_ms",["--passed"]),
-                                 ("list_summary_ms",["--summary"])):
+                                 ("list_plain_ms",["--output","plain"]),
+                                 ("list_filtered_ms",["--passed","--output","tsv"]),
+                                 ("list_summary_ms",["--summary"]),
+                                 ("list_verbose_ms",["--verbose"])):
                     row[key]=measure(lambda:cli.main(["list",*args]))
             results.append(row)
-print(json.dumps({"candidate":candidate,"milliseconds":results},indent=2))
+frames={str(n):dashboard_frame(n) for n in (420,1200)} if candidate else {}
+print(json.dumps({"candidate":candidate,"repeats":REPEATS,"milliseconds":results,
+                  "dashboard_frame_ms_median_30":frames},indent=2))
