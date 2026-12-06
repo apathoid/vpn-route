@@ -10,6 +10,13 @@
 
 Implement only the agreed C04 scope: check dashboard/plain/verbose, optional --no-save, per-profile last check storage, atomic reset and incremental commits, exact snapshot freshness, grouped list/filter/summary with legacy TSV. Preserve backend-first, profile-agnostic, native TTY/exit and network/security invariants. Follow the existing C03 engineering/CI architecture. No merge or native privileged testing authorized by this plan.
 
+## C04R.1 — Check Correctness, Cancellation & Presentation Refinement (REVIEW REMEDIATION CANDIDATE)
+
+- Remediation baseline: `15afaf964fb68f932801ee2d2b2103cb221384f2`.
+- Authorized review scope C04R.1.0–C04R.1.11, C04R1-E01–E26; original C04-E01–E40 remain applicable.
+- Local changes only: shared cancellation/kind binding, diagnostic compatibility, plain list and freshness/type context, visual refinements, SQLite read semantics and crash fixtures, lifecycle/snapshot/visual/performance evidence, subject docs and existing CI.
+- Review status, exact tested revisions and gaps: [STATUS](STATUS.md). No acceptance or merge implied.
+
 ## Previous work
 
 C03 merged in [PR #2](https://github.com/apathoid/vpn-route/pull/2). Its plan and remediations are historical: [C03](C03_REPOSITORY_ORGANIZATION_AND_CI_ARCHITECTURE.md), [implementation record](C03_IMPLEMENTATION_RECORD.md), [previous active plan at merge](https://github.com/apathoid/vpn-route/blob/2516cf54e96e4dccbaa4d8e0e700398acd165f81/docs/roadmap/IMPLEMENTATION_PLAN.md). C02 [plan](C02_PROXY_SUBSCRIPTION_MANAGEMENT.md) and prior evidence remain historical, not execution authority.
