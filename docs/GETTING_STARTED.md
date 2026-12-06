@@ -45,14 +45,17 @@ These package/help commands do not configure daemon, sudo or firewall; success i
 
 Start with one trusted WireGuard configuration. From a repository checkout, use the [WireGuard structure example](../examples/wireguard/wrk.conf.sample) if needed. The sample contains placeholder keys, an example endpoint and example network settings; it is **not** a working VPN configuration. Replace them locally with values from your trusted export, or use that export directly. Never place real credentials in Git, Nix path literals or builtins.readFile. See [configuration](CONFIGURATION.md).
 
-In the following commands, use the same external profileDir as your NixOS module. Ensure the directory is writable by the authorized user. Run as that user, not root. These commands create a new profile; do not overwrite an existing one.
+In the following commands, use the same external profileDir as your NixOS module. Ensure the directory is writable by the authorized user. Run as that user, not root. These Bash examples require GNU coreutils with `cp --update=none-fail` support. Use a trusted profile directory. They refuse an existing destination (including symlinks); they do not change existing directory permissions. If a block fails, stop: do not edit the destination as a newly created sample. Use your existing profile or choose a new name and adjust the subsequent commands.
 
 ```bash
 profile_dir=/mnt/vpn/profiles
-umask 077
-install -d -m 700 "$profile_dir" "$profile_dir/wireguard"
-install -m 600 examples/wireguard/wrk.conf.sample "$profile_dir/wireguard/work.conf"
-# Edit work.conf privately, replacing all example settings with your real export.
+(
+  umask 077
+  mkdir -p "$profile_dir/wireguard" &&
+    cp -T --update=none-fail -- examples/wireguard/wrk.conf.sample "$profile_dir/wireguard/work.conf" &&
+    chmod 600 "$profile_dir/wireguard/work.conf" &&
+    printf '%s\n' 'New work.conf created; edit it privately using your real export.'
+)
 ```
 
 The target wireguard/work.conf becomes logical profile `work` (the backend directory and .conf extension are omitted). For other backends, place trusted AWG .conf under amneziawg/ or supported single-outbound proxy .json under proxy/; see the [profile reference](CONFIGURATION.md). A .sample suffix is not discovered.
@@ -76,11 +79,16 @@ For GUI applications, verify that the actual network process is in the selected 
 Only after a standalone profile works, add a second, distinct trusted WireGuard export as wireguard/personal.conf (use the same sample structure if helpful, but use the second connection's real settings, a distinct endpoint (IPv4/port pair) and non-overlapping interface network). The resulting logical names are work and personal. The existing [composite template](../examples/work-personal.json) initially references wrk and mullvad/uk; adapt a private copy rather than modifying the example in the checkout:
 
 ```bash
-install -d -m 700 "$profile_dir/routes"
-install -m 600 examples/work-personal.json "$profile_dir/routes/work-personal.json"
+(
+  umask 077
+  mkdir -p "$profile_dir/routes" &&
+    cp -T --update=none-fail -- examples/work-personal.json "$profile_dir/routes/work-personal.json" &&
+    chmod 600 "$profile_dir/routes/work-personal.json" &&
+    printf '%s\n' 'New work-personal.json created; adapt this private copy.'
+)
 ```
 
-In that copy, replace the connections field with the following excerpt (not a complete JSON document):
+Only after successful creation, in that new copy, replace the connections field with the following excerpt (not a complete JSON document):
 
 ```json
 {

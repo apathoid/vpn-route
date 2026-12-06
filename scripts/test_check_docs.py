@@ -76,6 +76,60 @@ class DocsTests(unittest.TestCase):
         self.assertTrue(any('missing test mapping' in e
                             for e in check.validate(self.root, self.paths)))
 
+    def test_matrix_rows_ignore_html_comments(self):
+        full = (self.root / check.MATRIX).read_text(encoding='utf-8')
+        missing = '\n'.join(full.splitlines()[:-1])
+        hidden = '\n<!--\n| A30 | A99 | \x60test_absent\x60 |\n-->\n'
+        self.write(check.MATRIX, missing + hidden)
+        errors = check.validate(self.root, self.paths)
+        self.assertEqual(len(errors), 1)
+        self.assertIn('exactly one row', errors[0])
+        self.write(check.MATRIX, full + hidden)
+        self.assertEqual(check.validate(self.root, self.paths), [])
+        self.write(check.MATRIX, missing + hidden + full.splitlines()[-1])
+        self.assertEqual(check.validate(self.root, self.paths), [])
+        self.write(check.MATRIX, full.replace('test_fixture', 'test_absent', 1) + hidden)
+        errors = check.validate(self.root, self.paths)
+        self.assertEqual(len(errors), 1)
+        self.assertIn('missing test mapping test_absent', errors[0])
+
+    def test_html_comments_hide_anchors_and_links(self):
+        content = ('<!--\n## Hidden heading\n<a id="hidden"></a>\n'
+                   '[bad](missing.md) A99\n-->\n'
+                   '## Visible\n'
+                   '<a id="visible-explicit"></a>\n'
+                   '[entry](<!-- hidden -->AGENTS.md#entry) A01\n'
+                   '[visible](#visible) [explicit](#visible-explicit)\n')
+        self.write('README.md', content)
+        self.assertEqual(check.anchors(content), {'visible', 'visible-explicit'})
+        self.assertEqual(check.validate(self.root, self.paths), [])
+        self.write('README.md', content + '[bad](#hidden-heading) [bad](#hidden) '
+                   '[bad](missing.md) A99\n')
+        errors = check.validate(self.root, self.paths)
+        self.assertEqual(len(errors), 4)
+        for expected in ('missing anchor #hidden-heading', 'missing anchor #hidden',
+                         'missing/outside link missing.md', 'unknown acceptance reference A99'):
+            self.assertTrue(any(expected in error for error in errors), expected)
+
+    def test_html_comments_fences_and_inline_code(self):
+        for fence in ('\x60\x60\x60', '~~~', '\x60\x60\x60\x60', '~~~~'):
+            with self.subTest(fence=fence):
+                content = ('<!--\n' + fence + '\n## Hidden\n-->\n'
+                           + fence + 'md\n<!--\n## Example\n[bad](missing.md) A99\n'
+                           + fence + '\n'
+                           + '## Live\n'
+                           + '\x60<!--\x60 and \x60\x60<!--\x60\x60 [live](#live)\n'
+                           + 'Before <!-- [bad](missing.md) -->[entry](AGENTS.md#entry)\n'
+                           + '## After\n<!-- ignored -->[after](#after)\n')
+                self.write('README.md', content)
+                self.assertEqual(check.anchors(content), {'live', 'after'})
+                self.assertEqual(check.validate(self.root, self.paths), [])
+                self.write('README.md', content + '[bad](#hidden) [bad](missing.md)\n')
+                errors = check.validate(self.root, self.paths)
+                self.assertEqual(len(errors), 2)
+                self.assertTrue(any('missing anchor #hidden' in e for e in errors))
+                self.assertTrue(any('missing/outside link missing.md' in e for e in errors))
+
     def test_explicit_anchor_attributes(self):
         for markup, valid in (
             ('<a id="example"></a>', True),

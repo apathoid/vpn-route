@@ -18,8 +18,9 @@ the development tools. CI uses Python 3.12 for the ordinary Linux checks.
 The Markdown checker is deliberately small: repository-relative inline links,
 reference definitions, ATX heading fragments (including Unicode and duplicate
 slugs), simple HTML anchor elements with actual id/name attributes, and
-A01–A30 matrix rows/references and test file mappings. Fenced examples are
-excluded from both matrix row counting and mapping checks. Inline code does
+A01–A30 matrix rows/references and test file mappings. Fenced examples and HTML comments are excluded from all prose checks, including
+matrix rows, mappings, headings, links and acceptance references. Visible text
+outside comments and supported single-line inline code are retained. Inline code does
 not declare HTML anchors; its text still contributes to heading slugs.
 This is not a full CommonMark/GFM renderer: multiline inline code, undefined
 reference labels, complex nested link syntax, arbitrary HTML/rendering and

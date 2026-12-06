@@ -17,6 +17,7 @@ MATRIX = 'tests/ACCEPTANCE_MATRIX.md'
 EXPECTED = {f'A{i:02}' for i in range(1, 31)}
 FENCE = re.compile(r'^ {0,3}(\x60{3,}|~{3,})(.*)$')
 INLINE = re.compile(r'(?<!\x60)(\x60+)(?!\x60).*?\1(?!\x60)')
+PROSE_TOKEN = re.compile(r'<!--|' + INLINE.pattern)
 LINK = re.compile(r'\]\(\s*(?:<([^>\n]+)>|([^\s)\n]+))(?:\s+["\'][^\n]*?["\'])?\s*\)')
 REFERENCE = re.compile(r'^ {0,3}\[[^\]]+\]:\s*(?:<([^>]+)>|(\S+))')
 MATRIX_ROW = re.compile(r'^\|\s*(A\d{2})\s*\|[^\n]+')
@@ -24,17 +25,38 @@ ACCEPTANCE = re.compile(r'\bA\d{2}\b')
 
 
 def prose(text):
-    """Exclude fenced examples (including longer fences) from prose checks."""
+    """Exclude fenced examples and HTML comments, retaining inline code."""
     fence = None
+    comment = False
     for line in text.splitlines():
         match = FENCE.match(line)
         if fence:
             if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
                 fence = None
-        elif match:
+            continue
+        if not comment and match:
             fence = match[1]
-        else:
-            yield line
+            continue
+        parts, offset = [], 0
+        while offset < len(line):
+            if comment:
+                end = line.find('-->', offset)
+                if end == -1:
+                    break
+                comment = False
+                offset = end + 3
+            else:
+                token = PROSE_TOKEN.search(line, offset)
+                if token is None:
+                    parts.append(line[offset:])
+                    break
+                parts.append(line[offset:token.start()])
+                offset = token.end()
+                if token[0] == '<!--':
+                    comment = True
+                else:
+                    parts.append(token[0])
+        yield ''.join(parts)
 
 
 class ExplicitAnchors(HTMLParser):
