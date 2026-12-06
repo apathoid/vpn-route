@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Deterministic C04 terminal captures using the production Rich renderers."""
 import io
+import contextlib
+import json
+import os
+import tempfile
+from unittest.mock import patch
 import sys
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -17,18 +22,18 @@ out.mkdir(parents=True, exist_ok=True)
 options = SimpleNamespace(color="always", output="plain", verbose=False, no_save=False)
 now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
 
-class AsciiStream(io.StringIO):
-    encoding = "ascii"
-
-
 def capture(name, draw, width=120, height=30, *, color=True, ascii=False):
-    stream = AsciiStream() if ascii else io.StringIO()
+    stream = io.TextIOWrapper(io.BytesIO(),encoding="ascii",errors="strict") if ascii else io.StringIO()
     console = Console(file=stream, width=width, height=height, record=True,
                       force_terminal=True, color_system="truecolor" if color else None, no_color=not color, markup=False,
                       highlight=False)
     draw(console, stream)
     (out / (name+".svg")).write_text(console.export_svg(title=name, clear=False))
     (out / (name+".txt")).write_text(console.export_text(clear=False))
+    if ascii:
+        stream.flush()
+        stream.buffer.getvalue().decode("ascii")
+        stream.close()
 
 targets = tuple(f"xeovo/node-{i:03d}" for i in range(420))
 running = Snapshot(completed=144, passed=126, failed=18, active=targets[144],
@@ -90,4 +95,72 @@ icmp_rows=[dict(row,result=dict(row["result"],mode=None,custom_url=None) if row[
            for row in rows]
 opts=SimpleNamespace(color="never",summary=False,verbose=True,ping_server=True)
 capture("list-icmp-verbose",lambda c,s:render(icmp_rows,opts,s,now=now,console=c,output="plain"),color=False)
+
+long_group="provider/europe/northern-region/long-parent/region"
+long_targets=tuple(long_group+f"/nested/very-long-profile-name-{i:04}" for i in range(420))
+long_running=replace(running,active=long_targets[144],
+                     recent_pass=tuple(n.rpartition("/")[2] for n in long_targets[134:144]),
+                     recent_fail=tuple(n.rpartition("/")[2] for n in long_targets[10:20]))
+for label,width,height in (("dashboard-ascii-long-name",80,24),("dashboard-ascii-compact",30,8)):
+    capture(label,lambda c,s:dashboard(c,s,long_running,long_targets,long_group),width,height,color=False,ascii=True)
+
+def tiny_final(c,s):
+    d=CheckDisplay(s,long_group,long_targets,True,options,clock=lambda:154.0,console=c)
+    d.snapshot=Snapshot(completed=420,passed=402,failed=18,saved=416,errors=2,superseded=2,final=True)
+    # The same durable fallback used after Live exits on tiny terminals.
+    if d.final_needs_plain():
+        d.print_summary(explicit_title=True)
+    else:
+        c.print(d.render())
+capture("dashboard-final-small-save-errors",tiny_final,24,4,color=False,ascii=True)
+
+nested_rows=[dict(row,name="provider/europe/northern-region/long-parent/"+group+"/"+row["name"].rpartition("/")[2])
+             for group,row in zip(("finland","sweden"),rows[:2])]
+for summary,label in ((False,"list-nested-long-groups"),(True,"summary-nested-long-groups")):
+    opts=SimpleNamespace(color="always",summary=summary,verbose=False,ping_server=False)
+    capture(label,lambda c,s:render(nested_rows,opts,s,now=now,console=c),40,24)
+
+def verbose_check(c,s):
+    # Execute the production CLI and check_profile, not just CheckDisplay
+    # with a verbose option. Stub only the native tunnel/application boundary.
+    import cli
+    with tempfile.TemporaryDirectory() as temp:
+        root=Path(temp)
+        folder=root/"profiles"/"wireguard"/"fixture"
+        folder.mkdir(parents=True)
+        (folder/"finland.conf").write_text("[Peer]\nEndpoint = example.invalid:51820\n")
+        (folder/"sweden.conf").write_text("[Peer]\nEndpoint = example.invalid:51820\n")
+        @contextlib.contextmanager
+        def tunnel(name,kind,snapshot,owner,**kwargs):
+            yield {"namespace":"fixture","kind":kind}
+        def application(namespace,argv,**kwargs):
+            # Synthetic native curl status, same --write-out format.
+            print("vpn-route: HTTP 200, elapsed 0.024s, remote 192.0.2.1")
+            return 0
+        def console_factory(*args,**kwargs):
+            return c
+        with patch.dict(os.environ,{"VPN_ROUTE_PROFILE_DIR":str(root/"profiles"),
+                        "XDG_STATE_HOME":str(root/"state"),"VPN_ROUTE_DEBUG_TIMING":"0"}), \
+             patch.object(cli,"tunnel_session",side_effect=tunnel), \
+             patch.object(cli,"isolated_registration",return_value=contextlib.nullcontext()), \
+             patch.object(cli,"run_user_application",side_effect=application), \
+             patch("check_display.console_for",side_effect=console_factory):
+            # Direct native diagnostics and Rich output share a real captured
+            # stream; record native lines via a small fixture-only text sink.
+            class Sink:
+                encoding = "utf-8"
+                def isatty(self):
+                    return False
+                def write(self,value):
+                    from rich.text import Text
+                    if value and value!="\n":
+                        c.print(Text(value.rstrip("\n")),soft_wrap=True)
+                    return len(value)
+                def flush(self):
+                    pass
+            with contextlib.redirect_stdout(Sink()),contextlib.redirect_stderr(Sink()):
+                if cli.main(["check","--verbose","fixture"])!=0:
+                    raise RuntimeError("verbose fixture failed")
+
+capture("check-verbose",verbose_check)
 print(f"C04 captures: {out}")
