@@ -32,7 +32,7 @@ def console_for(stream, color, **kwargs):
     enabled = color == "always" or (color == "auto" and terminal(stream)
                                      and not os.environ.get("NO_COLOR")
                                      and os.environ.get("CLICOLOR") != "0")
-    return Console(file=stream, force_terminal=enabled, no_color=not enabled,
+    return Console(file=stream, force_terminal=terminal(stream) or enabled, no_color=not enabled,
                    color_system="auto" if enabled else None, markup=False,
                    highlight=False, **kwargs)
 
@@ -117,7 +117,11 @@ class CheckDisplay:
                              refresh_per_second=4, screen=False, transient=False,
                              redirect_stdout=False, redirect_stderr=False,
                              vertical_overflow="crop")
-            self.live.start(refresh=True)
+            try:
+                self.live.start(refresh=True)
+            except BaseException:
+                self.live.stop()
+                raise
         else:
             self.console.print(Text(f"Checking {self.name}{self.dot}{self.total} "
                                     + ("profile" if self.total == 1 else "profiles")), soft_wrap=True)
