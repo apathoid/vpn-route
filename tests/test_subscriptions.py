@@ -1031,7 +1031,7 @@ H4 = 456789""").replace("wg.example","awg.example")
             observed.append(name)
             yield {"namespace": "fixture"}
 
-        def application(namespace, argv):
+        def application(namespace, argv, **kwargs):
             if len(observed) == 1:
                 self.fetch.return_value = FEED.replace(b"synthetic-password", b"rotated-password")
                 self.assertEqual(self.invoke("update", "provider")[0], 0)
