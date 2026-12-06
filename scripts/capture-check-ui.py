@@ -127,6 +127,7 @@ def tiny_final(c,s):
     d.snapshot=Snapshot(completed=420,passed=402,failed=18,saved=416,errors=2,superseded=2,final=True)
     # The same durable fallback used after Live exits on tiny terminals.
     if d.final_needs_plain():
+        c.print()
         d.print_summary(explicit_title=True)
     else:
         c.print(d.render())
