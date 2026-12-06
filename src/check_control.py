@@ -48,7 +48,7 @@ class CheckCancellation:
         finally:
             self.deferred -= 1
 
-    def foreground(self, argv, **kwargs):
+    def foreground(self, argv, *, timeout=None, **kwargs):
         """Preserve inherited TTY; no pipes, process group or generic relay.
 
         A direct signal to the CLI may not reach the child. Deliver it to
@@ -58,13 +58,23 @@ class CheckCancellation:
         child = None
         try:
             with self.defer():
+                self.check()
                 child = subprocess.Popen(argv, **kwargs)
             self.check()
-            return child.wait()
+            return child.wait(timeout=timeout) if timeout is not None else child.wait()
+        except subprocess.TimeoutExpired:
+            with self.defer():
+                child.kill()
+                child.wait()
+            self.check()
+            raise
         except CheckInterrupted:
             with self.defer():
                 if child is not None:
                     if child.poll() is None:
-                        child.send_signal(self.signum)
+                        try:
+                            child.send_signal(self.signum)
+                        except ProcessLookupError:
+                            pass
                     child.wait()
             raise
