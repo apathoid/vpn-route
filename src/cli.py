@@ -439,6 +439,8 @@ SAFE_STARTUP_REASONS = (
     "namespace egress closure unconfirmed",
     "unable to revoke helper readiness",
     "scoped forwarding cleanup failed",
+    "backend process cleanup failed",
+    "AmneziaWG interface cleanup failed",
     "runtime cleanup incomplete",
     "AmneziaWG process exited unexpectedly",
     "amneziawg-go exited unexpectedly",
@@ -778,10 +780,33 @@ def run_user_application(namespace, app):
             signal.signal(signal.SIGINT, previous)
 
 
+def timing_start():
+    return time.monotonic() if os.environ.get("VPN_ROUTE_DEBUG_TIMING") == "1" else None
+
+
+def timing_end(stage, started_at):
+    if started_at is not None:
+        try:
+            print(f"vpn-route: timing {stage} {time.monotonic()-started_at:.3f}s",
+                  file=sys.stderr)
+        except OSError:
+            # Opt-in diagnostics must not change the execution outcome.
+            pass
+
+
+@contextlib.contextmanager
+def timing_stage(stage):
+    started_at = timing_start()
+    try:
+        yield
+    finally:
+        timing_end(stage, started_at)
+
+
 @contextlib.contextmanager
 def tunnel_session(name, kind, src, owner_pid):
     os.umask(0o077)
-    started_at = time.monotonic()
+    started_at = timing_start()
     src = capture_profile(kind, src)
     with tempfile.TemporaryDirectory(prefix="vpn-route-tunnel-", dir=runtime_dir()) as tmp:
         work = Path(tmp)
@@ -808,8 +833,8 @@ def tunnel_session(name, kind, src, owner_pid):
         # category "proxy". Persist it while the original profile is present.
         protocol = (json.loads(conf.read_text(encoding="utf-8"))["outbounds"][0]["type"]
                     if kind == "proxy" else "composite" if kind == "composite" else kind)
-        if os.environ.get("VPN_ROUTE_DEBUG_TIMING") == "1":
-            print(f"vpn-route: prepare/resolve {time.monotonic()-started_at:.3f}s", file=sys.stderr)
+        timing_end("prepare/resolve", started_at)
+        started_at = timing_start()
         namespace = "vo_vr" + secrets.token_hex(3)
         actual_namespace = f"{namespace}-u{os.getuid()}"
         # Network readiness is indicated by installed kill switch + helper.
@@ -882,8 +907,7 @@ def tunnel_session(name, kind, src, owner_pid):
                         diagnostics.append(f"{path.name}:\n" + path.read_text(errors="replace")[-6000:])
                 fail("Namespace guardian did not become ready. " + "\n".join(diagnostics))
             print(f"vpn-route: tunnel ready ({kind} {endpoint_label})", file=sys.stderr)
-            if os.environ.get("VPN_ROUTE_DEBUG_TIMING") == "1":
-                print(f"vpn-route: namespace/firewall/startup {time.monotonic()-started_at:.3f}s", file=sys.stderr)
+            timing_end("namespace/firewall/startup", started_at)
             session_metadata = {"namespace": actual_namespace, "profile": name, "kind": kind,
                    "protocol": protocol, "ip": ip, "port": port, "network": network,
                    "endpoint_summary": endpoint_label,
@@ -893,6 +917,7 @@ def tunnel_session(name, kind, src, owner_pid):
                    "guardian_helper_ready": str(work / "helper-ready")}
             yield session_metadata
         finally:
+            teardown_started = timing_start()
             if guardian is not None:
                 # A revoking guardian may already have closed its stop reader.
                 # In that case EPIPE is not permission to kill vopono while
@@ -946,6 +971,7 @@ def tunnel_session(name, kind, src, owner_pid):
                 finally:
                     for sig, handler in cleanup_signals.items():
                         signal.signal(sig, handler)
+                    timing_end("teardown", teardown_started)
 
 
 def connect_manager(path, timeout=1.0, *, purpose="attach", expected_pid=None):
@@ -1264,7 +1290,7 @@ def manager_main(name, expected_digest):
     return 1 if session.get("guardian_cleanup_failed") else 0
 
 
-def run(argv):
+def run(argv, *, entries=None, diagnostic=None):
     if not argv:
         fail("Missing profile name")
     nss_isolate = None
@@ -1278,20 +1304,25 @@ def run(argv):
         # Old tty flags are accepted but ignored: terminal always inherited.
     if not argv:
         fail("Missing profile")
-    entries = profiles()
+    if entries is None:
+        with timing_stage("profile/discovery"):
+            entries = profiles()
     name, app = select_profile(argv, entries)
     if app and app[0] == "--":
         app = app[1:]
     if not app:
         fail("Missing application command")
     kind, src = entries[name]
-    src = capture_profile(kind, src, entries)
+    with timing_stage("profile/capture"):
+        src = capture_profile(kind, src, entries)
     app = app_command(app, nss_default(kind, nss_isolate), composite=(kind == "composite"))
     if shared:
-        conn, session = ensure_manager(name, kind, src)
+        with timing_stage("shared/admission"):
+            conn, session = ensure_manager(name, kind, src)
         try:
             print(f"vpn-route: reusing shared namespace {session['namespace']} ({name})", file=sys.stderr)
-            result = run_user_application(session["namespace"], app)
+            with timing_stage("application"):
+                result = run_user_application(session["namespace"], app)
             # Inspect only this attachment, not a log that a new manager may
             # already have reused. No thread or modification of app TTY/exit.
             try:
@@ -1302,15 +1333,24 @@ def run(argv):
                 disconnected = True
             if disconnected:
                 print("vpn-route: shared runtime disconnected while application was running", file=sys.stderr)
+                if diagnostic is not None:
+                    diagnostic["runtime_failed"] = True
             return result
         finally:
             conn.close()
     with tunnel_session(name, kind, src, os.getpid()) as session:
         with isolated_registration(session):
-            result = run_user_application(session["namespace"], app)
+            with timing_stage("application"):
+                result = run_user_application(session["namespace"], app)
             if not session_alive(session):
                 print("vpn-route: " + session_failure_reason(session), file=sys.stderr)
-            return result
+                if diagnostic is not None:
+                    diagnostic["runtime_failed"] = True
+    # The guardian outcome is populated only on context-manager exit. Keep
+    # it separate from the application exit code for ordinary run callers.
+    if diagnostic is not None and session.get("guardian_cleanup_failed"):
+        diagnostic["cleanup_failed"] = True
+    return result
 
 
 # Distinguish remote endpoint reachability (host-side ICMP) from actual
@@ -1480,13 +1520,25 @@ def check_profile(name, entries, options, url):
     mode = "--shared" if options.shared else "--isolated"
     print(f"vpn-route: checking {url} through {name} ({'shared' if options.shared else 'isolated'} tunnel)",
           file=sys.stderr)
-    result = run([mode, name, "--", *curl])
+    diagnostic = {}
+    result = run([mode, name, "--", *curl], entries=entries, diagnostic=diagnostic)
     if result:
         print("vpn-route: HTTP check failed; see curl diagnostics above", file=sys.stderr)
+    if diagnostic.get("cleanup_failed"):
+        print("vpn-route: Tunnel cleanup failed", file=sys.stderr)
+        return result or 1
+    if diagnostic.get("runtime_failed"):
+        print("vpn-route: Tunnel runtime failed during check", file=sys.stderr)
+        return result or 1
     return result
 
 
 def check_vpn(argv):
+    with timing_stage("total"):
+        return _check_vpn(argv)
+
+
+def _check_vpn(argv):
     parser = help_parser("check")
     options = parser.parse_args(argv)
     if not 1 <= options.timeout <= 60:
@@ -1496,7 +1548,8 @@ def check_vpn(argv):
         fail("--ping-server cannot be combined with --url or --shared")
     # Validate all common inputs before starting the first group member.
     url = None if options.ping_server else check_url(options.url)
-    entries = profiles()
+    with timing_stage("profile/discovery"):
+        entries = profiles()
     name = profile_name(options.profile)
     targets, group = check_targets(name, entries, force_group=options.group)
     if not group:
@@ -1640,7 +1693,7 @@ def help_parser(command=None):
                 "Related environment variables:\n"
                 "  VPN_ROUTE_SHARED_IDLE_SECONDS   Shared idle timeout (default: 30)\n"
                 "  VPN_ROUTE_PROBE_URL             Optional VPN health check URL\n"
-                "  VPN_ROUTE_DEBUG_TIMING          Set to 1 to print startup timings\n"
+                "  VPN_ROUTE_DEBUG_TIMING          Set to 1 to print runtime stage timings\n"
                 "  VPN_ROUTE_LOG_LEVEL             sing-box logging level"
             ),
         )

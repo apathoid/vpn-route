@@ -11,6 +11,71 @@ SCRIPT = (Path(__file__).resolve().parents[1] / "src") / 'session.sh'
 
 
 class SessionTests(unittest.TestCase):
+    def test_stop_child_uses_active_owned_jobs_and_preserves_grace(self):
+        source = SCRIPT.with_name("privileged.sh").read_text()
+        functions = source[source.index("stop_child() {"):source.index("\ncleanup() {")]
+        for case, setup, expected in (
+                ("normal", "command sleep 20 & child=$!", "fast"),
+                ("completed", "(exit 0) & child=$!; command sleep .1", "fast"),
+                ("stopped", "command sleep 20 & child=$!; kill -STOP \"$child\"; command sleep .1", "any"),
+                ("ignores_term", "bash -c 'trap \"\" TERM; touch \"$1\"; exec sleep 20' _ \"$READY\" & child=$!\n"
+                                 "while [[ ! -f \"$READY\" ]]; do command sleep .02; done", "grace"),
+                ("unowned", "child=$$", "unowned")):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                body = functions + "\n" + setup + "\n" + r"""
+ticks=0
+sleep() { ticks=$((ticks+1)); command sleep "$@"; }
+stop_child "$child"
+if [[ "$EXPECTED" == unowned ]]; then
+  [[ "$ticks" == 0 ]]
+else
+  ! kill -0 "$child" 2>/dev/null
+  if [[ "$EXPECTED" == fast ]]; then [[ "$ticks" -lt 30 ]]; fi
+  if [[ "$EXPECTED" == grace ]]; then [[ "$ticks" == 30 ]]; fi
+fi
+"""
+                result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body],
+                    env=dict(os.environ, READY=str(Path(tmp)/"ready"), EXPECTED=expected),
+                    capture_output=True, text=True, timeout=12)
+                self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+
+    def test_awg_cleanup_distinguishes_absence_from_query_or_delete_failure(self):
+        source = SCRIPT.with_name("privileged.sh").read_text()
+        functions = source[source.index("stop_child() {"):source.index("\ncleanup() {")]
+        body = functions + r"""
+mock_ip() {
+  if [[ "$*" == "-o link show" ]]; then
+    [[ "$CASE" != query_error ]] || return 2
+    printf '1: lo: <LOOPBACK> mtu 65536\n'
+    if [[ "$CASE" != absent && ! -f "$REMOVED" ]]; then
+      printf '3: awgabcdef: <UP> mtu 1420\n'
+    fi
+  elif [[ "$*" == "link del dev awgabcdef" ]]; then
+    printf 'delete\n'
+    case "$CASE" in
+      success) touch "$REMOVED"; return 0;;
+      raced) touch "$REMOVED"; return 1;;
+      *) return 1;;
+    esac
+  else
+    return 2
+  fi
+}
+VPN_ROUTE_IP=mock_ip
+cleanup_awg_interface awgabcdef
+cleanup_awg_interface awgabcdef
+"""
+        for case, status, deletes in (("absent", 0, 0), ("success", 0, 1),
+                                       ("raced", 0, 1), ("delete_error", 1, 1),
+                                       ("query_error", 1, 0)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body],
+                    env=dict(os.environ, CASE=case, REMOVED=str(Path(tmp)/"removed")),
+                    capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.count("delete"), deletes)
+                self.assertEqual("AmneziaWG interface cleanup failed" in result.stderr, bool(status))
+
     def test_guardian_stays_alive_until_owner_closes_fifo(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

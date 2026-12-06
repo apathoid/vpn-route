@@ -282,20 +282,75 @@ sing_pid=''
 awg_pid=''
 guard_installed=false
 stop_child() {
-  local pid="$1" attempt
-  # Only signal a job still owned by this shell, not a recycled PID.
-  if jobs -p | grep -Fxq -- "$pid"; then
-    kill -TERM "$pid" 2>/dev/null || true
+  local pid="$1" attempt job
+  # Only running/stopped jobs count. Completed jobs may remain in Bash's
+  # job table until wait. Signal by jobspec, not an arbitrary numeric PID.
+  if job=$(active_child_job "$pid"); then
+    kill -TERM "$job" 2>/dev/null || true
     for ((attempt=0; attempt<30; attempt++)); do
-      if ! jobs -p | grep -Fxq -- "$pid"; then break; fi
+      if ! active_child_job "$pid" >/dev/null; then break; fi
       sleep 0.1
     done
-    if jobs -p | grep -Fxq -- "$pid"; then
-      kill -KILL "$pid" 2>/dev/null || true
+    if job=$(active_child_job "$pid"); then
+      if ! kill -KILL "$job" 2>/dev/null && active_child_job "$pid" >/dev/null; then
+        echo 'vpn-route: backend process cleanup failed' >&2
+        return 1
+      fi
     fi
   fi
-  wait "$pid" 2>/dev/null || true
+  # A nonzero child exit status is normal after a termination signal.
+  # -f waits for termination, not merely a stopped state under job control.
+  wait -f "$pid" 2>/dev/null || true
 }
+
+active_child_job() {
+  local pid="$1" line listing
+  # The job number and PID prefix are independent of the localized status.
+  # Backends are single commands, not pipelines. A stopped process may be
+  # reported as running without job control; both states require cleanup.
+  local pattern='^\[([0-9]+)\][+ -][[:space:]]+([0-9]+)[[:space:]]'
+  listing="$(jobs -lr; jobs -ls)"
+  while IFS= read -r line; do
+    if [[ "$line" =~ $pattern && "${BASH_REMATCH[2]}" == "$pid" ]]; then
+      printf '%%%s\n' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done <<< "$listing"
+  return 1
+}
+
+awg_interface_state() {
+  local iface="$1" listing line present=false
+  # A successful complete inventory establishes absence; a failed per-device
+  # lookup alone cannot distinguish ENODEV from an operational error.
+  local pattern='^[0-9]+: ([^:]+):[[:space:]]'
+  if ! listing=$("$VPN_ROUTE_IP" -o link show 2>/dev/null) || [[ -z "$listing" ]]; then
+    return 2
+  fi
+  while IFS= read -r line; do
+    if [[ ! "$line" =~ $pattern ]]; then return 2; fi
+    if [[ "${BASH_REMATCH[1]}" == "$iface" || "${BASH_REMATCH[1]}" == "$iface@"* ]]; then
+      present=true
+    fi
+  done <<< "$listing"
+  if [[ "$present" == true ]]; then return 0; fi
+  return 1
+}
+
+cleanup_awg_interface() {
+  local iface="$1" state
+  if awg_interface_state "$iface"; then
+    if "$VPN_ROUTE_IP" link del dev "$iface" 2>/dev/null; then return 0; fi
+    # The backend may have removed the interface between query and delete.
+    if awg_interface_state "$iface"; then state=0; else state=$?; fi
+  else
+    state=$?
+  fi
+  if [[ "$state" == 1 ]]; then return 0; fi
+  echo 'vpn-route: AmneziaWG interface cleanup failed' >&2
+  return 1
+}
+
 cleanup() {
   local result=$?
   trap - EXIT
@@ -326,7 +381,7 @@ cleanup() {
   fi
   if [[ -n "$awg_pid" ]]; then
     stop_child "$awg_pid" || result=1
-    "$VPN_ROUTE_IP" link del dev "$awg_iface" 2>/dev/null || result=1
+    cleanup_awg_interface "$awg_iface" || result=1
   fi
   if [[ -n "$root_proxy_dir" ]]; then
     rm -f -- "$root_proxy_dir/config.json" "$root_proxy_dir/backend-started" || result=1

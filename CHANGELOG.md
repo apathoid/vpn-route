@@ -77,3 +77,10 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 - Import profiles sharing a provider label/protocol when their source endpoints differ. Endpoint changes now create a new identity; retained profiles preserve names through order, credential and transport changes.
 - State v2 records endpoint-aware identity; reads v1 without rewriting, upgrades atomically on successful update. Old builds cannot read v2; no automatic downgrade.
 - Report remaining duplicate identities using original entry indices and fixed safe reasons, without raw labels/endpoints/credentials.
+
+
+## Unreleased — C02R.8 runtime teardown and check diagnostics
+
+- Avoid waiting for completed backend jobs while retaining graceful termination and forced-stop fallback. Treat already absent AWG interfaces as cleaned only after successful state observation.
+- Reuse the captured profile catalog for check, preserve shared-manager digest validation, and report opt-in independent runtime stage durations.
+- Fail isolated checks on owned-runtime cleanup failure; preserve ordinary application exit codes and shared manager lifetime.

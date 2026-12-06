@@ -35,6 +35,77 @@ class CheckTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_isolated_check_uses_one_catalog_and_observes_cleanup_after_exit(self):
+        for cleanup_failed in (False, True):
+            with self.subTest(cleanup_failed=cleanup_failed):
+                session = {"namespace": "fixture"}
+
+                @contextlib.contextmanager
+                def tunnel(*args):
+                    yield session
+                    if cleanup_failed:
+                        session["guardian_cleanup_failed"] = True
+
+                with mock.patch.object(m, "profiles", wraps=m.profiles) as discovery, \
+                     mock.patch.object(m, "tunnel_session", side_effect=tunnel), \
+                     mock.patch.object(m, "isolated_registration", return_value=contextlib.nullcontext()), \
+                     mock.patch.object(m, "run_user_application", return_value=0), \
+                     contextlib.redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(m.main(["check", "wrk"]), int(cleanup_failed))
+                    discovery.assert_called_once_with()
+                    self.assertEqual(m.run(["--isolated", "wrk", "--", "true"]), 0)
+                self.assertEqual("Tunnel cleanup failed" in log.getvalue(), cleanup_failed)
+
+    def test_group_passes_same_captured_catalog_and_continues_after_cleanup_failure(self):
+        expected = self.make_group()
+        calls = []
+
+        def launch(argv, *, entries, diagnostic):
+            calls.append((argv[1], entries))
+            if argv[1] == expected[0]:
+                diagnostic["cleanup_failed"] = True
+            return 0
+
+        with mock.patch.object(m, "profiles", wraps=m.profiles) as discovery, \
+             mock.patch.object(m, "run", side_effect=launch), \
+             contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(m.main(["check", "xeovo"]), 1)
+        discovery.assert_called_once_with()
+        self.assertEqual([name for name, _ in calls], expected)
+        self.assertTrue(all(entries is calls[0][1] for _, entries in calls))
+        self.assertIn("Tunnel cleanup failed", log.getvalue())
+        self.assertNotIn("HTTP check failed", log.getvalue())
+        self.assertIn("group xeovo: 4/5 passed, 1 failed", log.getvalue())
+
+    def test_shared_check_observes_disconnect_but_does_not_stop_manager(self):
+        for disconnected in (False, True):
+            conn = mock.Mock()
+            if disconnected:
+                conn.recv.return_value = b""
+            else:
+                conn.recv.side_effect = BlockingIOError
+            with self.subTest(disconnected=disconnected), \
+                 mock.patch.object(m, "profiles", wraps=m.profiles) as discovery, \
+                 mock.patch.object(m, "ensure_manager", return_value=(conn, {"namespace": "fixture"})), \
+                 mock.patch.object(m, "tunnel_session") as tunnel, \
+                 mock.patch.object(m, "run_user_application", return_value=0), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(m.main(["check", "--shared", "wrk"]), int(disconnected))
+                discovery.assert_called_once_with()
+                tunnel.assert_not_called()
+                conn.close.assert_called_once_with()
+
+    def test_check_timing_is_opt_in_and_does_not_include_credentials(self):
+        for enabled in ("0", "1"):
+            with mock.patch.dict(os.environ, {"VPN_ROUTE_DEBUG_TIMING": enabled}), \
+                 mock.patch.object(m, "run", return_value=0), \
+                 contextlib.redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(m.main(["check", "wrk"]), 0)
+            output = log.getvalue()
+            for stage in ("profile/discovery", "total"):
+                self.assertEqual(f"timing {stage} " in output, enabled == "1")
+            self.assertNotIn("secret", output)
+
     def test_https_check_is_ephemeral_by_default_and_never_dumps_html(self):
         with mock.patch.object(m, 'run', return_value=0) as launch, \
              contextlib.redirect_stderr(io.StringIO()):

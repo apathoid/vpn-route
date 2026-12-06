@@ -53,3 +53,7 @@ Root DNS compatibility проверяется до network effects по уже �
 ## C02R.7: managed identity and public names
 
 Both state versions are independently structurally validated; version-specific labeled length and exact outbound protocol/server/port coherence, no repair of malformed state. Effective identity is computed only on validated stored entries. Label extraction covers both labeled shapes; original label or unlabeled hostname and final slug checked against all known credentials including transient skipped values. Labeled host is not used as public slug base. Identity collision diagnostics use entry indices and fixed protocol/reason only, never raw label/endpoint/config/credentials. Atomic publication and private file permissions unchanged; no automatic backups or downgrade.
+
+## C02R.8: Scoped cleanup
+
+Standalone backend termination selects active (running or stopped) Bash jobs and signals the associated jobspec, retaining the existing 30 × 100 ms grace and wait. Completed job records do not trigger extra waits. AWG deletion is idempotent only when a successful link inventory confirms the expected interface is absent; query errors and surviving interfaces remain failures. No changes to readiness withdrawal, egress guard, forwarding revocation, sudo policy, or cleanup ownership. Native network and adversarial process-race verification remain separate.

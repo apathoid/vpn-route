@@ -1,4 +1,8 @@
-# STATUS — C02R.7 endpoint-aware identity / historical evidence
+# STATUS — C02R.8 runtime teardown / historical evidence
+
+## C02R.8 — Runtime Teardown Performance & Check Diagnostics (2026-12-06)
+
+Baseline `3a8d942ddf02620bc440815d3815571ffd1122a3`; branch `feature/proxy-subscriptions`. Scope R50–R55. Implementation: active Bash jobspec termination, idempotent AWG link cleanup, per-invocation catalog reuse, monotonic stage timings, and diagnostic runtime outcome independent of application status. Added rootless process, interface and check fixtures. Local reproduction: completed Bash job appeared in `jobs -p` but not active jobs; stopped child without job control appeared running. Isolated function microbenchmarks showed normal exit without the three-second wait and stopped/TERM-ignoring children retained the grace. Full regression, Nix/package and CI evidence for this change pending. The specific user AWG cleanup cause, real tunnel timings, and native routing/security acceptance remain UNVERIFIED. Previous PASS evidence below is historical.
 
 ## C02R.7 — Endpoint-aware Profile Identity (2026-12-05)
 

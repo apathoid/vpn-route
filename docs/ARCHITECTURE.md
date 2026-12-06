@@ -78,3 +78,7 @@ URI format normalization принадлежит converter, не native transport
 ## C02R.7: endpoint-aware managed identity
 
 D15 replaced by D44: source label (if present), protocol, source server and port form exact identity. Retained profiles keep slug through credential/transport rotation and legacy upgrade, endpoint replacement is remove+add. Converter node_identity is reused by state validation/effective_identity and synchronization; v1 remains readable without mutation, v2 is published only on successful add/update under existing lock. Failure metadata preserves original version/identities. Same effective identity used for names, counters and parsed unsupported transitions. No DNS resolution, runtime changes, new registry or migration machinery. Canonical outbound bytes/digest and composite snapshot binding unchanged.
+
+## C02R.8: Check catalog and teardown
+
+The check invocation passes its discovered catalog into the existing run path, preserving managed bytes across group checks. Manual files are captured at selection and composite dependencies are bound from that catalog. A new shared manager still independently discovers profiles and verifies the expected digest before startup. No persistent cache or change to profile identity/storage. Isolated check evaluates the guardian cleanup result after the session context exits; run retains native application status. Shared check does not own manager teardown.
