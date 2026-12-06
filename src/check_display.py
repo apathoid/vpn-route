@@ -50,7 +50,8 @@ def check_type_label(options):
 
 
 def profile_marker(status, name, unicode):
-    label = styled(mark(status, unicode), status)
+    label = Text()
+    label.append(mark(status, unicode), COLORS[status])
     label.append(" " + name)
     return label
 
