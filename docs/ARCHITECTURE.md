@@ -74,6 +74,10 @@ Composite policy is sole owner of routes and DNS. Two adapters provide validated
 
 Native proxy validation remains batched for subscription schema, exact config for runtime. Sealed composite config, private bounded stream readers and expected TUN registration preserve independent check/use binding. Reader startup/join failures continue remaining cleanup with safe diagnostics. No duplicate native routing or DNS engines.
 
+## Check presentation and last results
+
+The existing sequential check owns profile selection, capture and execution. Rich display consumes bounded immutable progress snapshots; it neither schedules probes nor owns the VPN runtime. Unprivileged check state stores only the latest observation per canonical scope, logical profile and check type; a short atomic reset establishes ownership and conditional per-result commits release the database before the next probe. List reads current discovery and compares the captured digest and kind against the saved observation, without starting a tunnel. Ordinary run does not depend on presentation or check storage.
+
 ## Change policy
 
 First establish whether native mechanism exists; change vpn-route only for concrete responsibility. Compare native backend with vpn-route when diagnosing regressions. Current documents define public behavior; native acceptance establishes actual boundaries (see [matrix](../tests/ACCEPTANCE_MATRIX.md)). Historical C02 and remediation decisions are in [history](roadmap/HISTORY.md).
