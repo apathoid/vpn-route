@@ -92,3 +92,66 @@ A31/A35/A36 (C04R3-E01–E23): `test_c04r3.CliAliasTests` checks equivalence of 
 A31/A34/A35/A37 (C04R4-E01–E15): `test_c04r4.CompilerTests` uses the actual composite compiler and production tunnel entry for invalid configs, with healthy WG and native networking stubbed. Test default types/name, malformed proxy JSON, invalid protocol/header shapes, deterministic parser/deep-copy recursion, continued group checks, captured FAIL fingerprint, no native launch, real SIGINT/SIGTERM at parser and unexpected error propagation. `test_c04r4.PresentationTests` covers exact-fit and wrapped full group headers from 40 to 320 columns, distinct long-name previews for every state with strict ASCII/Unicode, real TERM=dumb PTY CLI and actual terminal dimensions, unmodified TSV, Live warning/full persistence footer and cursor restoration, and one geometry calculation per refresh. A38 (E16–E18): existing optional benchmark, required production-renderer captures, exact-SHA workflow and test-ID evidence in STATUS. No native VPN acceptance claimed.
 
 C04R.4 final composite DNS fix (C04R4-F01–F08, remaining E03): `test_c04r4.CompilerTests.test_invalid_dns_rule_via_group_continues` exercises list/dict/null/number/bool/unknown DNS roles through the production compiler and grouped VPN check. Requires 4/4 checked, 3 PASS, 1 FAIL, exit 1, exact captured failure fingerprint, no native launch for the invalid member, fixed safe diagnostic and no traceback. `test_dns_rule_via_compiler_reason_and_valid_policy` checks the exact compiler error, no compiled manifest on failure, unchanged valid policy and canonical resolver paths, and the same pure DNS contract loaded by the privileged validator (no privileged execution). `test_adjacent_composite_validation_shapes_group_continues` checks malformed routing/DNS nested structures and proxy metadata/transport/network/TLS/multiplex shapes. Existing cancellation and unexpected-error propagation tests remain required. Exact revision and CI evidence: STATUS. No presentation changes or new native acceptance claimed.
+
+## C06 — Domain-based Composite VPN Routing (planned; all UNVERIFIED)
+
+Scope and investigation gate: [C06 plan](../docs/roadmap/C06_DOMAIN_BASED_COMPOSITE_ROUTING.md). The following are the sole C06 criteria. Native procedures N06-01–08 are in [native acceptance](../docs/roadmap/NATIVE_ACCEPTANCE.md). E56 is not a waiver for missing critical native evidence; C06.0 approval precedes production implementation. Prior criteria remain applicable. E24/E25 require explicit approved supported cases and fail-safe unsupported behavior, not an unrestricted DNS engine.
+
+| ID | Contract | Required evidence |
+|---|---|---|
+| C06-E01 | Static-only profiles retain behavior and no extra runtime | Regression + native comparison |
+| C06-E02 | Domain-only rule accepted; empty static routes safe | Compiler/root/setup fixtures |
+| C06-E03 | Mixed static/domain rule accepted | Compiler/root fixtures |
+| C06-E04 | Empty split policy rejected | Contract tests |
+| C06-E05 | Invalid domain types, syntax, label/name limits rejected | Contract tests |
+| C06-E06 | Canonical normalization/dedup/order and bounds | Contract tests |
+| C06-E07 | Exact or label-boundary descendant matching | DNS fixtures |
+| C06-E08 | Independent strict root manifest validation before effects | Crafted manifest tests |
+| C06-E09 | Declarative change affects existing digest; learned state does not | Snapshot tests |
+| C06-E10 | DNS policy remains independent of destination classification | Compiler + native DNS path |
+| C06-E11 | First matching DNS response permits immediate correct path | Native packet test without artificial delay |
+| C06-E12 | All relevant reachable A records classified; unrelated records excluded | DNS fixtures + native |
+| C06-E13 | Changed DNS IP learned without restart | Synthetic upstream + native |
+| C06-E14 | TTL expiration does not remove split classification | Native packet test |
+| C06-E15 | Repeated registration idempotent and no redundant kernel update | Fault/operation fixtures |
+| C06-E16 | Concurrent registrations serialized, bounded, no lost update | Concurrency tests |
+| C06-E17 | Shared IP split wins after classification; old flows may break but never wrong-path | Native packet test |
+| C06-E18 | Static CIDR policy preserved including effective precedence | Regression + native |
+| C06-E19 | Unclassified IP uses existing default policy, subject to protected rules | Native packet test |
+| C06-E20 | Correct source IP and interface for both roles | Native packet test |
+| C06-E21 | Response publication only after confirmed policy application | Delayed/failed update injection + native |
+| C06-E22 | Cache hit cannot acknowledge incomplete classification | DNS/state fault tests |
+| C06-E23 | CNAME with relevant A in same response classified | Synthetic DNS |
+| C06-E24 | Multi-level CNAME and separate target queries follow approved bounded contract or safe rejection | Synthetic DNS + browser |
+| C06-E25 | HTTPS/SVCB hints and targets follow approved bounded contract or safe rejection | Synthetic DNS + browser |
+| C06-E26 | UDP DNS semantics preserved | Native + fixture |
+| C06-E27 | TCP DNS/framing/truncation/EDNS preserved | Native + fixture |
+| C06-E28 | NXDOMAIN/NODATA/SERVFAIL/timeout do not publish spurious destinations | DNS fixtures |
+| C06-E29 | Malformed DNS/unrelated additional records cannot induce unauthorized kernel changes | Negative fixtures |
+| C06-E30 | Internal resolver and DoH listeners cannot bypass required classification in defined network threat model | Native UDP/TCP negative tests |
+| C06-E31 | VPN endpoints cannot be captured by learned routes | Negative + native |
+| C06-E32 | DNS upstream pinning retained; same-role no-op, conflicting role rejected | Negative + native |
+| C06-E33 | Learned IP checked against actual applied split capability/AllowedIPs | WG/AWG native + validation |
+| C06-E34 | Route failure/partial update never causes wrong-tunnel fallback or false ack | Fault injection + native |
+| C06-E35 | Split tunnel failure never falls back to default | Native packet observer |
+| C06-E36 | Default tunnel failure never falls back to split | Native packet observer |
+| C06-E37 | Failed/delayed guard publication never yields successful unclassified matching address | Fault injection + native |
+| C06-E38 | Capacity exhaustion preserves existing protection and fails new classification safely | Capacity/fault tests |
+| C06-E39 | No expanded sudo authority | Source/package review + actual authority |
+| C06-E40 | Classification channel scoped, bounded, no arbitrary privileged authority; actual privileges verified | Negative tests + native UID/caps |
+| C06-E41 | IPv6/direct egress protection preserved, including loopback/proxy DNAT paths | Native packet observer |
+| C06-E42 | Diagnostics do not expose credentials or DNS history | Regression + review |
+| C06-E43 | Shared attachments reuse namespace-scoped learned state | Lifecycle + native |
+| C06-E44 | Isolated namespaces have independent state | Lifecycle + native |
+| C06-E45 | Parallel checks independent only on approved C05 native concurrency contract; otherwise UNVERIFIED | Native C05 integration when available |
+| C06-E46 | Required component death/hung update follows existing failure lifecycle | Fault + native |
+| C06-E47 | Egress closed before learned protection removed; scoped cleanup | Fault + native resource inventory |
+| C06-E48 | No persistent/global learned routes or cache | Lifecycle + review |
+| C06-E49 | No-domain profiles have no additional components or kernel path | Regression + measurement |
+| C06-E50 | All nine backend pairings contract-compatible; each backend in both roles native tested, untested combinations marked | Contract + real VPN |
+| C06-E51 | All baseline regression IDs retained and pass | Exact candidate comparison |
+| C06-E52 | New contract, fault and integration fixtures pass | Regression |
+| C06-E53 | Existing Static/Regression/Distribution checks succeed on exact candidate | CI |
+| C06-E54 | Representative comparative performance, limits and complexity documented | Benchmark |
+| C06-E55 | Subject docs/examples match implemented contract and limitations | Review |
+| C06-E56 | C06.0 decision approved, native evidence explicitly PASS/FAIL/PARTIAL/UNVERIFIED; critical native guarantees required before acceptance | Independent review + native procedures |
