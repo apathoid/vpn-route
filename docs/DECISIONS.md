@@ -119,3 +119,7 @@ Reject native dnsmasq nftset alone for confirmed-policy-before-DNS publication. 
 ### C06.0R.1 — refinement (pending independent approval)
 
 Native dnsmasq nftset alone remains rejected. Investigate dnsdist 2.0.10 first: default async expiration is fail-open, so only sanitized held response restored on confirmed ACK is a candidate; no production dependency chosen. /32 and existing guard remain provisional routing candidate. Alias/cache and SVCB limitations, socket-identity isolation, partial failure/cleanup and backend DNAT require remaining evidence. No own DNS resolver/cache, multiple production mechanisms or new privilege. [Checkpoint R1](roadmap/C06_ARCHITECTURE_CHECKPOINT.md) records source evidence, rootless fixtures and blockers. Architecture approval remains BLOCKED.
+
+### C06.0R.2 — frontend feasibility (BLOCKED; pending independent review)
+
+Corrected rootless probe uses native holder expiry (not strict deadline), sanitized fallback before suspend and exact synthetic ACK correlation. Pinned dnsdist 2.0.10 ordinary Lua 5.2 exposes native A overlay but no compressed CNAME RDATA decoding API found; FFI decoder exists but is not available in the pinned LuaJIT-free definition. No full classifier or publication proof. Use one exact-version rootless diagnostic command before further native work; no own parser, extra service or production dependency approved. See [checkpoint](roadmap/C06_ARCHITECTURE_CHECKPOINT.md).

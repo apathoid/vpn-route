@@ -35,6 +35,19 @@ class WireFixtures(unittest.TestCase):
         self.assertEqual(str(r.answer[1][0].target), str(r.answer[2].name))
         self.assertEqual(r.answer[2][0].address, '192.0.2.3')
 
+    def test_compressed_cname_rdata(self):
+        r = response(answers=[('work.example.', 60, 'CNAME', 'cdn.example.'),
+                              ('cdn.example.', 60, 'A', '192.0.2.3')])
+        wire = r.to_wire()
+        # The suffix example. starts at offset 17 in this synthetic question.
+        offset = wire.index(b'\x03cdn\xc0\x11')
+        target, consumed = dns.name.from_wire(wire, offset)
+        self.assertEqual(str(target), 'cdn.example.')
+        self.assertEqual(consumed, 6)
+        # A detached RDATA string cannot resolve the pointer into the packet.
+        with self.assertRaises(dns.exception.DNSException):
+            dns.name.from_wire(wire[offset:offset+consumed], 0)
+
     def test_alias_only_and_cached_target_counterexample(self):
         r = response(answers=[('work.example.', 60, 'CNAME', 'cdn.example.net.')])
         cached = {'cdn.example.net.': '192.0.2.3'}  # hypothetical client cache

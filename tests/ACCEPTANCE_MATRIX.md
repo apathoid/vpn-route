@@ -196,5 +196,32 @@ These criteria supplement C06, not replace production/native acceptance. See [re
 | C06R1-E32 | Performance evaluation | UNVERIFIED | No feasible binary/native benchmark |
 | C06R1-E33 | Minimal architecture and dependencies | PARTIAL | Alternatives compared, no final decision |
 | C06R1-E34 | No unauthorized production changes | PASS | Only research/docs/matrix; verify final diff |
-| C06R1-E35 | All CI on checked HEAD | UNVERIFIED | Final commit CI pending; baseline 3/3 |
+| C06R1-E35 | All CI on checked HEAD | PASS | R1 exact SHA 5ad8c2a5f7c69e9d4f28d6b402abebac7fb9e152; Static 48585221023, Regression 48585220862, Distribution 48585221206 SUCCESS |
 | C06R1-E36 | Update checkpoint and identify blockers | PASS | Documentation submitted; architecture approval BLOCKED |
+
+## C06.0R.2 — DNS frontend feasibility proof (research only)
+
+R1 acceptance above is historical; R2 supplements it, not production/native acceptance. Evidence and limits in [checkpoint](../docs/roadmap/C06_ARCHITECTURE_CHECKPOINT.md). PASS for recording a blocker is not architecture approval.
+
+| ID | Contract | Status | Evidence / limitation |
+|---|---|---|---|
+| C06R2-E01 | Baseline, scope and CI | PASS | Exact R1 CI 3/3 and 357 IDs verified |
+| C06R2-E02 | NetworkListener lifetime | PARTIAL | Global ownership and GC scenario; actual GC unverified |
+| C06R2-E03 | IPC send and callback errors | PARTIAL | Checked send, safe resume, events; native run absent |
+| C06R2-E04 | Negative assertions and liveness | PARTIAL | Rootless harness self-test PASS; frontend fault run absent |
+| C06R2-E05 | Safe fallback before suspend | PARTIAL | Source-reviewed setContent + native rcode; native timeout unverified |
+| C06R2-E06 | ACK restores original response | UNVERIFIED | Exact dnsdist binary absent |
+| C06R2-E07 | NACK, timeout and failures do not publish success | UNVERIFIED | Fault scenarios prepared, not run on frontend |
+| C06R2-E08 | Correlation distinct requests and IPv4 batches | UNVERIFIED | Synthetic registrar self-test; held-object behavior untested |
+| C06R2-E09 | Late, duplicate and malformed ACK | UNVERIFIED | Scenarios prepared |
+| C06R2-E10 | Timeout contract | PARTIAL | Native expiry chosen, no strict wall-clock claim; runtime unverified |
+| C06R2-E11 | DNS semantics preserved on restore | UNVERIFIED | Expected wire comparison prepared |
+| C06R2-E12 | UDP/TCP and concurrent requests | UNVERIFIED | Direct synthetic server tested only |
+| C06R2-E13 | Exact native parsing APIs | PASS | Pinned source, Lua package definition, compressed CNAME fixture |
+| C06R2-E14 | Minimal classification mechanism | PARTIAL | A overlay candidate; compressed CNAME decoder gap |
+| C06R2-E15 | Registration trust boundary | PARTIAL | Private path and foreign-path scenario; no UID isolation proof |
+| C06R2-E16 | Useful DNS and browser scope | PARTIAL | 13 wire fixtures; Firefox unavailable |
+| C06R2-E17 | Resource bounds and full cost | PARTIAL | Native limits investigated; holder bound and performance unverified |
+| C06R2-E18 | Reproducible probe or exact blocker | PASS | Rootless self-test PASS; full run exit 1 binary unavailable |
+| C06R2-E19 | Preserve baseline tests, production and CI | PARTIAL | Research/docs-only candidate; exact R2 CI pending |
+| C06R2-E20 | Frontend decision or concrete blocker | PASS | BLOCKED; exact binary and parser issue recorded |
