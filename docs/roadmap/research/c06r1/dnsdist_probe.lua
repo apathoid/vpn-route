@@ -101,16 +101,21 @@ local function hold(dr)
     return DNSResponseAction.Drop
   end
   event('SUSPENDED', id, name)
-  if name:match('^callback%-after%.') then error('synthetic after suspend') end
-  -- Echoing raw wire is solely a synthetic correlation test; production
-  -- authority would receive a bounded canonical IPv4 batch, not raw DNS.
-  if not registrar:send(string.format('%010d:', id) .. wire) then
-    event('SEND_FAILED', id)
-    local obj = take(id)
-    if obj then resume(obj, id) end -- no positive restore on failed send
-  else
-    event('REGISTRATION_SENT', id)
-  end
+  -- After suspend, keep native ownership even when our callback fails.
+  -- The holder can expire only with the sanitized response.
+  local ok, err = pcall(function()
+    if name:match('^callback%-after%.') then error('synthetic after suspend') end
+    -- Raw wire echo is only for synthetic correlation. Production authority
+    -- would receive a bounded canonical IPv4 batch, not raw DNS.
+    if not registrar:send(string.format('%010d:', id) .. wire) then
+      event('SEND_FAILED', id)
+      local obj = take(id)
+      if obj then resume(obj, id) end -- no positive restore on failed send
+    else
+      event('REGISTRATION_SENT', id)
+    end
+  end)
+  if not ok then event('CALLBACK_FAILED', id, err) end
   return DNSResponseAction.Allow
 end
 addResponseAction(AllRule(), LuaResponseAction(function(dr)

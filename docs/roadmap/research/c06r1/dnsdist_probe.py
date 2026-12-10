@@ -211,6 +211,14 @@ def main(self_test=False):
                     assert isinstance(err.__cause__, ValueError)
                 else:
                     raise AssertionError('worker failure not propagated')
+                with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+                    child.wait(timeout=3)
+                    try:
+                        health(child)
+                    except AssertionError:
+                        pass
+                    else:
+                        raise AssertionError('dead child accepted')
                 print('PASS: synthetic UDP/TCP, registrar, ownership and error propagation (no dnsdist)', flush=True)
             return
 
@@ -222,34 +230,40 @@ def main(self_test=False):
         env = dict(os.environ, C06_FRONTEND=str(port), C06_UPSTREAM=str(udp.server_address[1]),
                    C06_REGISTRAR=str(td/'reg'), C06_REPLY=reply)
         log = stack.enter_context((td/'dnsdist.log').open('w+'))
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        stack.callback(pool.shutdown, wait=True, cancel_futures=True)
         proc = subprocess.Popen([executable, '--supervised', '-C', str(pathlib.Path(__file__).with_suffix('.lua').resolve())],
                                 cwd=td, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         completed = False
         def stop():
-            if proc.poll() is None:
+            unexpected_exit = proc.poll()
+            if unexpected_exit is None:
                 proc.terminate()
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=3)
-            pool.shutdown(wait=True, cancel_futures=True)
             log.seek(0)
             events = log.read()
             print('--- dnsdist diagnostics ---\n' + events, flush=True)
             if completed:
+                assert unexpected_exit is None, ('unexpected frontend exit before cleanup', unexpected_exit)
+                health()
                 for event in ('SUSPENDED', 'REGISTRATION_SENT', 'SEND_FAILED', 'ACK_RECEIVED',
-                              'NACK_RECEIVED', 'STALE_ACK', 'BAD_ACK', 'RESPONSE_RESTORED', 'CALLBACK_FAILED', 'GC_DONE'):
+                              'NACK_RECEIVED', 'STALE_ACK', 'BAD_ACK', 'RESPONSE_RESTORED', 'CALLBACK_FAILED', 'GC_DONE', 'CLASSIFIER_LIMITATION',
+                              'OVERLAY_A - multi.match.test. 192.0.2.30', 'OVERLAY_A - multi.match.test. 192.0.2.31'):
                     assert event in events, ('missing event', event)
+                assert 'OVERLAY_A - ns.match.test.' not in events, 'unrelated Additional inspected as Answer'
                 print('PASS: dnsdist publication scenarios (not native routing or classifier)', flush=True)
         stack.callback(stop)
 
         def alive():
             health(proc)
             assert owned_listeners(proc.pid, port), 'frontend listener ownership lost'
-            q = make_query(secrets.token_hex(4) + '.other.test.')
-            check_response(q, lookup(q, port, 'udp'), False)
+            for transport in ('udp', 'tcp'):
+                q = make_query(secrets.token_hex(4) + '.other.test.')
+                check_response(q, lookup(q, port, transport), transport == 'tcp')
             health(proc)
 
         until = time.monotonic() + 10
