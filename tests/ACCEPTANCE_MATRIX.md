@@ -210,12 +210,12 @@ R1 acceptance above is historical; R2 supplements it, not production/native acce
 | C06R2-E03 | IPC send and callback errors | PARTIAL | Checked send, safe resume, events; native run absent |
 | C06R2-E04 | Negative assertions and liveness | PARTIAL | Rootless harness self-test PASS; frontend fault run absent |
 | C06R2-E05 | Safe fallback before suspend | PARTIAL | Source-reviewed setContent + native rcode; native timeout unverified |
-| C06R2-E06 | ACK restores original response | UNVERIFIED | Exact dnsdist binary absent |
+| C06R2-E06 | ACK restores original response | PARTIAL | User run at exact R2: five positive UDP scenarios PASS; wide UDP FAIL, TCP unverified |
 | C06R2-E07 | NACK, timeout and failures do not publish success | UNVERIFIED | Fault scenarios prepared, not run on frontend |
 | C06R2-E08 | Correlation distinct requests and IPv4 batches | UNVERIFIED | Synthetic registrar self-test; held-object behavior untested |
 | C06R2-E09 | Late, duplicate and malformed ACK | UNVERIFIED | Scenarios prepared |
 | C06R2-E10 | Timeout contract | PARTIAL | Native expiry chosen, no strict wall-clock claim; runtime unverified |
-| C06R2-E11 | DNS semantics preserved on restore | UNVERIFIED | Expected wire comparison prepared |
+| C06R2-E11 | DNS semantics preserved on restore | FAIL | wide UDP flags/RCODE comparison failed after ACK; exact flags not captured |
 | C06R2-E12 | UDP/TCP and concurrent requests | UNVERIFIED | Direct synthetic server tested only |
 | C06R2-E13 | Exact native parsing APIs | PASS | Pinned source, Lua package definition, compressed CNAME fixture |
 | C06R2-E14 | Minimal classification mechanism | PARTIAL | A overlay candidate; compressed CNAME decoder gap |
@@ -223,5 +223,32 @@ R1 acceptance above is historical; R2 supplements it, not production/native acce
 | C06R2-E16 | Useful DNS and browser scope | PARTIAL | 13 wire fixtures; Firefox unavailable |
 | C06R2-E17 | Resource bounds and full cost | PARTIAL | Native limits investigated; holder bound and performance unverified |
 | C06R2-E18 | Reproducible probe or exact blocker | PASS | Rootless self-test PASS; full run exit 1 binary unavailable |
-| C06R2-E19 | Preserve baseline tests, production and CI | PARTIAL | Research/docs-only candidate; exact R2 CI pending |
+| C06R2-E19 | Preserve baseline tests, production and CI | PASS | Exact R2 2c9a02d6247f89e0536e817de78bb1c35e0cdc18: Static 48592583166, Regression 48592583182, Distribution 48592583286 SUCCESS; 357 identical baseline IDs |
 | C06R2-E20 | Frontend decision or concrete blocker | PASS | BLOCKED; exact binary and parser issue recorded |
+
+## C06 lightweight routing — L0–L4 (active)
+
+Previous C06-E01–E56, N06 and C06R1/R2 criteria document the superseded strict-publication contract and research, not a current mandate. Existing inherited safety acceptance remains. Conditional snapshot/dynamic cases may be NOT APPLICABLE only with recorded reviewed mechanism choice. All new criteria initially UNVERIFIED; planning/source reading is not native evidence. See [plan](../docs/roadmap/C06_LIGHTWEIGHT_ROUTING.md).
+
+| ID | Contract | Status |
+|---|---|---|
+| C06L-E01 | Baseline and unchanged old profile semantics | UNVERIFIED |
+| C06L-E02 | Native source/egress comparison; select minimal mechanism | UNVERIFIED |
+| C06L-E03 | Host alternate one VPN + direct; no fake adapter or new broad authority | UNVERIFIED |
+| C06L-E04 | Independent schema and root validation; legacy compatibility | UNVERIFIED |
+| C06L-E05 | Static direct only authorized IPv4/CIDR via verified WAN gateway | UNVERIFIED |
+| C06L-E06 | Scoped host forward, return, native NAT and host-local protection | UNVERIFIED |
+| C06L-E07 | Known static/selected destinations cannot fallback to wrong route | UNVERIFIED |
+| C06L-E08 | Endpoint, DNS pins, local/connected and protected address precedence | UNVERIFIED |
+| C06L-E09 | VPN loss does not enable default direct egress; IPv6 remains blocked | UNVERIFIED |
+| C06L-E10 | Exact-name snapshot or chosen native dynamic contract explicit | UNVERIFIED |
+| C06L-E11 | Existing namespace DNS policy, no host DNS fallback | UNVERIFIED |
+| C06L-E12 | All A addresses/canonical bounds, AllowedIPs and unsafe conflicts | UNVERIFIED |
+| C06L-E13 | Snapshot resolution/admission/refresh semantics if selected | UNVERIFIED |
+| C06L-E14 | Native dynamic source, nftset/PBR/guard, misses and host scope if selected | UNVERIFIED |
+| C06L-E15 | Shared IP, DNS changes, alias/hints limitations honest | UNVERIFIED |
+| C06L-E16 | Independent packet observation WG/AWG/proxy applicable roles | UNVERIFIED |
+| C06L-E17 | Scoped lifecycle/cleanup, no-domain unchanged, native TTY/shared/check | UNVERIFIED |
+| C06L-E18 | No new DNS frontend/broker/cache/upstream patch or global authority | UNVERIFIED |
+| C06L-E19 | 357 baseline IDs, existing CI, new regressions and docs | UNVERIFIED |
+| C06L-E20 | Review decision and native obligations; no unsupported feature claims | UNVERIFIED |

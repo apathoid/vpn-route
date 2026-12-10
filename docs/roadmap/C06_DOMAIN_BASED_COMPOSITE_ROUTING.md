@@ -1,5 +1,7 @@
 # C06 — Domain-based Composite VPN Routing
 
+> Historical plan: superseded by [Lightweight composite routing](C06_LIGHTWEIGHT_ROUTING.md) on 2026-12-10. Strict DNS publication/ACK research remains evidence, not current implementation authority. Do not execute C06.1–C06.8 as written below.
+
 ## Authority and scope
 
 Approved direction: automatically route IPv4 destinations learned through the composite namespace DNS according to declarative domain suffixes, preserving static CIDRs, native VPN transport, explicit DNS policy and fail-closed routing. Prefer the smallest sufficient native integration, not the smallest diff or maximum feature coverage. This plan authorizes C06.0 investigation and, only after the checkpoint below, C06.1–C06.8 within the approved design. No merge, upstream patch, new sudo authority or privileged network experiment on an unapproved host is authorized.
