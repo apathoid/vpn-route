@@ -116,3 +116,7 @@ D45 — C02R.8 (historical duplicate ID, retained as written; distinct from D45 
 
 - Stop parallel VPN admission at the backend boundary on source-supported vopono 1.0.1 subnet allocation and shared NAT/bridge teardown races. Do not compensate with a check-local mutex or new scheduler. See [implementation record](roadmap/C05_IMPLEMENTATION_RECORD.md) for evidence and open native ownership work.
 - GC snapshots existing tagged rule handles before successful namespace inventory; no second lookup by reusable tag. An unsuccessful deletion is accepted only if a successful re-inventory confirms handle absence. Keep ordinary owned teardown and privileged authority unchanged; arbitrary external chain replacement is not verified.
+
+## C05-A.0 — native lifetime decision checkpoint
+
+Retain current guardian runtime; do not implement a speculative lifecycle lock or replace it with explicit persistent namespaces. Native create-only deliberately detaches, explicit stop can terminate user processes and name removal does not certify complete native cleanup. Guardian autonomous teardown and daemon response-before-Drop leave unproven completion and crash boundaries. Neither parallel production option is selected until authorized comparative evidence establishes a minimal safe mechanism. No new recovery engine or native patch. Independent CLI selection uses repeatable explicit --target instead of interpreting positional tokens by catalog existence. See [record](roadmap/C05_IMPLEMENTATION_RECORD.md).

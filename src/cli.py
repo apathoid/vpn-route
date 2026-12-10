@@ -1723,6 +1723,32 @@ def check_targets(name, entries, *, force_group=False):
     fail(f"Unknown profile or group {name!r}. Available: {', '.join(entries)}")
 
 
+def check_selection(options, entries):
+    """Resolve all requested paths before reset, preserving positional grammar.
+
+    Each explicit target is one slash-qualified logical path. Mixing the two
+    forms is rejected, rather than guessing from the current catalog.
+    """
+    if options.profile and options.target:
+        fail("Use a positional profile path or --target, not both")
+    if not options.target:
+        name = profile_name(options.profile)
+        targets, group = check_targets(name, entries, force_group=options.group)
+        return name, targets, group, name
+
+    names = [profile_name([value]) for value in options.target]
+    selected = {}
+    for name in names:
+        targets, group = check_targets(name, entries, force_group=options.group)
+        for target in targets:
+            selected.setdefault(target, None)
+    if len(names) == 1:
+        return names[0], list(selected), group, names[0]
+    # The union has no single list selector. Do not invent a persisted-results
+    # hint or shorten names relative to a nonexistent common group.
+    return "Selected profiles", list(selected), True, None
+
+
 def check_warning(message, diagnostic=None):
     if diagnostic and diagnostic.get("warn"):
         diagnostic["warn"](message)
@@ -1812,6 +1838,10 @@ def _check_vpn(argv):
     from datetime import datetime, timezone
     parser = help_parser("check")
     options = parser.parse_intermixed_args(argv)
+    if not options.profile and not options.target:
+        parser.error("a profile path or --target is required")
+    if options.profile and options.target:
+        parser.error("use a positional profile path or --target, not both")
     if not 1 <= options.timeout <= 60:
         fail("--timeout must be between 1 and 60 seconds")
     custom = options.url is not None
@@ -1820,14 +1850,14 @@ def _check_vpn(argv):
     url = None if options.ping_server else check_url(options.url if custom else DEFAULT_CHECK_URL)
     with timing_stage("profile/discovery"):
         entries = profiles()
-    name = profile_name(options.profile)
-    targets, group = check_targets(name, entries, force_group=options.group)
+    name, targets, group, hint_name = check_selection(options, entries)
     check_modules_path()
     from check_control import CheckCancellation, CheckInterrupted
     from check_display import CheckDisplay
     check_type = "icmp" if options.ping_server else "vpn"
     quiet = not options.verbose and os.environ.get("VPN_ROUTE_DEBUG_TIMING") != "1"
-    hint = "vpn-route list -" + ("g" if options.group else "") + ("p" if options.ping_server else "") + "P " + shlex.quote(name)
+    hint = ("vpn-route list -" + ("g" if options.group else "") + ("p" if options.ping_server else "")
+            + "P " + shlex.quote(hint_name)) if hint_name is not None else None
     store = token = None
     cancel = CheckCancellation()
     display = CheckDisplay(sys.stderr, name, targets, group, options, hint=hint)
@@ -2137,14 +2167,15 @@ def help_parser(command=None):
     if command == "check":
         parser = argparse.ArgumentParser(
             prog="vpn-route check", description=COMMANDS[command],
-            usage="vpn-route check [OPTIONS] [GROUP ...] PROFILE | GROUP",
+            usage="vpn-route check [OPTIONS] ([GROUP ...] PROFILE | GROUP | --target PATH [--target PATH ...])",
             formatter_class=argparse.RawDescriptionHelpFormatter,
             epilog=("Default: issue an HTTPS GET through a temporary isolated VPN namespace; "
                     "HTTP 2xx/3xx after redirects passes, 4xx/5xx or connection failures fail.\n"
                     "--shared reuses or creates a shared session and participates in its idle timer.\n"
                     "A directory group checks all descendant profiles (including nested folders) in name order.\n"
                     "An exact profile name takes precedence; --group selects the directory on collision.\n"
-                    "Group checks continue after failures and return success only if every member passes.\n"
+                    "Repeat --target PATH to check an ordered union of profiles/groups; do not mix with positional paths.\n"
+                    "Group and multiple-target checks continue after failures and return success only if every member passes.\n"
                     "Check results are saved unless --no-save is supplied.\n"
                     "Colors default to auto (terminal only); NO_COLOR disables automatic color.\n"
                     "--ping-server instead sends an ICMP request to each endpoint from the host, "
@@ -2154,10 +2185,11 @@ def help_parser(command=None):
                     "  vpn-route check --shared --url https://example.com/ wrk\n"
                     "  vpn-route check --ping-server xeovo uk\n"
                     "  vpn-route check xeovo                  # all profiles under xeovo/\n"
-                    "  vpn-route check --group --ping-server xeovo"))
+                    "  vpn-route check --group --ping-server xeovo\n"
+                    "  vpn-route check --target xeovo/uk --target wrk"))
         parser.add_argument("-u", "--url", default=None,
                             help="HTTP(S) URL to GET through VPN (default: https://example.com/)")
-        parser.add_argument("-t", "--timeout", type=int, default=10,
+        parser.add_argument("-t", "--timeout", "--t", type=int, default=10,
                             help="Timeout in seconds, 1–60 (default: 10)")
         parser.add_argument("-s", "--shared", action="store_true",
                             help="Reuse/create a shared tunnel instead of temporary isolated one")
@@ -2172,7 +2204,9 @@ def help_parser(command=None):
         parser.add_argument("-o", "--output", choices=("auto","dashboard","plain"), default="auto")
         parser.add_argument("-v", "--verbose", action="store_true", help="Show technical diagnostics in plain output")
         parser.add_argument("-N", "--no-save", action="store_true", help="Check without accessing saved results")
-        parser.add_argument("profile", nargs="+", metavar="PROFILE",
+        parser.add_argument("--target", action="append", metavar="PATH",
+                            help="Repeatable slash-qualified profile or group path; no positional path")
+        parser.add_argument("profile", nargs="*", metavar="PROFILE",
                             help="Profile or directory group (path parts can be separated by spaces)")
         return parser
     parser = argparse.ArgumentParser(prog=f"vpn-route {command}", description=COMMANDS[command],
@@ -2318,7 +2352,20 @@ def completion_suggestions(previous_words):
         parser = help_parser(command)
         actions = parser._option_string_actions
         remaining, used, pending, ended = completion_options(rest, actions)
+        target_action = actions.get("--target") if command == "check" else None
         if pending is not None:
+            if target_action is not None and pending is target_action:
+                if remaining:
+                    return []
+                # Explicit values are complete logical paths, not separate
+                # positional components; include recursive directory groups.
+                choices = {}
+                for name in entries:
+                    parts = name.split("/")
+                    for index in range(1, len(parts)+1):
+                        key = "/".join(parts[:index])
+                        choices[key] = "Profile or group"
+                return [("word", key, choices[key]) for key in sorted(choices)]
             if pending.choices is not None:
                 return [("word", value, "Option value") for value in pending.choices]
             return [("argument", "", "Option value")]
@@ -2326,9 +2373,11 @@ def completion_suggestions(previous_words):
             if remaining or ended:
                 return []
             return [("word", flag, "Status option") for flag, action in actions.items() if action not in used]
-        return (completion_profile_position(remaining, entries, for_stop=True)
-                + ([] if ended else [("word", flag, "Command option") for flag, action in actions.items()
-                                      if action not in used]))
+        explicit = target_action is not None and target_action in used
+        return ([] if explicit else completion_profile_position(remaining, entries, for_stop=True)) + (
+            [] if ended else [("word", flag, "Command option") for flag, action in actions.items()
+                              if (action not in used or action is target_action)
+                              and not (remaining and action is target_action)])
     if command == "gc":
         return [] if rest else [("word", flag, "Show help") for flag in ("-h","--help")]
     if command in ("-h", "--help"):

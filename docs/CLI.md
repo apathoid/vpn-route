@@ -130,6 +130,16 @@ Check/list use native argparse boolean clusters and attached/separate option val
 
 By default check performs a complete HTTP(S) GET via a new temporary isolated tunnel. --shared checks through an existing/new shared attachment. --ping-server instead sends host ICMP to endpoint(s), without VPN. --url, --timeout (1–60 seconds; default 10), --group, --color=auto/always/never and --no-color control checking. Host ICMP cannot be combined with --url or --shared, including unambiguous argparse abbreviations. Explicit URL presence is taken from the parsed option; even an explicitly supplied default URL is custom, and an empty value is invalid. Exact profile wins over group unless --group. Group checks sequentially continue after failures; aggregate zero only if all pass. Isolated check owns runtime teardown and fails on cleanup failure; shared check observes its attachment without owning teardown. Managed group catalog is captured once; concurrent subscription changes do not replace captured bytes or cancel the check. See [diagnostics](DIAGNOSTICS.md) for precise exit, color and reporting semantics.
 
+A positional path remains a single target: `check provider uk` and `check provider/uk` are equivalent. To select independent paths, use repeatable explicit targets:
+
+```bash
+vpn-route check --target provider/uk --target wrk
+vpn-route check --target provider --target other/nested
+vpn-route check --group --target provider --target other
+```
+
+Each `--target PATH` (or `--target=PATH`) resolves an exact profile first, otherwise a recursive group. `--group` forces every requested path to be a group. Do not mix positional and explicit paths. All paths must resolve before reset or runtime effects; duplicates and overlapping groups check each logical profile once, in first-selection order (members retain catalog order). Multiple explicit selections use aggregate exit semantics and omit the single-selector saved-results hint. Completion offers full paths after a separate `--target` and permits repetition. The historical `--t` timeout abbreviation remains accepted. Execution remains sequential; this does not enable C05 parallelism.
+
 ## List and saved check results
 
 ```bash

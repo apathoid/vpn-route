@@ -140,3 +140,5 @@ Prior archive reported 153 regression tests PASS; Nix build and actual VPN/firew
 
 - Snapshot exact tagged host forwarding rule handles before namespace inventory; do not delete newly published rules by re-enumerating reusable tags. Report failed inventories and unconfirmed deletions. Add deterministic rootless fixtures.
 - Parallel VPN execution remains unimplemented pending native subnet allocation, namespace identity and shared-table lifecycle safety; no CLI/default or privilege changes. See roadmap implementation record.
+
+- C05 continuation: repeatable explicit `check --target PATH` selects independent profiles/groups without changing historical positional path grammar; deduplicates before effects. VPN execution remains sequential pending native safety evidence.
