@@ -1,11 +1,12 @@
 # Active implementation plan
 
-## C05 — Parallel VPN Checks (C05.0 PARTIAL; native blocker)
+## C05 — Parallel VPN Checks & Minimal Backend Lifecycle Coordination (C05.0 PARTIAL; native blocker)
 
 - Working branch: `feature/parallel-checks`.
 - C05.0 [implementation record](C05_IMPLEMENTATION_RECORD.md): vopono source-supported subnet and shared table lifecycle races block parallel VPN admission. Scoped GC correction and baseline IDs recorded; remaining work not implemented. Follow the detailed plan's stop condition; resolve native ownership before enabling affected execution.
 - Implementation baseline: `e25fe42a4a73559064f70c3f5cc82338b4b2ecbc` (C04 merged in [PR #3](https://github.com/apathoid/vpn-route/pull/3)).
-- Scope C05.0–C05.8, acceptance C05-E01–C05-E50; [authorized detailed plan](C05_PARALLEL_VPN_CHECKS.md), [single acceptance matrix](../../tests/ACCEPTANCE_MATRIX.md), [STATUS](STATUS.md).
+- Scope C05.0–C05.8 with continuation C05-A/B/C, acceptance C05-E01–C05-E75; [authorized detailed plan](C05_PARALLEL_VPN_CHECKS.md), [single acceptance matrix](../../tests/ACCEPTANCE_MATRIX.md), [STATUS](STATUS.md).
+- Continue from implementation checkpoint `8b3f15623151f1a86763a1b60bdb5043e3237712`. First compare guardian-based and explicit native lifecycle in controlled experiments; record decision before production integration. Do not implement a persistent resource registry, recovery engine, resource-aware scheduler, continual backend observer or upstream/local patch. Stop if no minimal safe solution. Native Safety Gate precedes parallel VPN admission; unapproved environment is a blocker, not a waiver. Independent CLI target selection and verified local fixes may proceed.
 - Parallelize existing isolated VPN and ICMP checks with invocation-local bounded processes. First investigate actual native concurrency, GC and namespace identity; extract a unified single-check contract, jointly design execution/cancellation and keep native runtime, CheckStore and C04 renderer responsibilities separate. Preserve backend-first, profile-agnostic, fail-closed, privilege and ordinary run contracts.
 - Initial default 1; explicit --jobs/-j opt-in, shared remains sequential. Do not increase default without native evidence and separate user approval. No provider heuristics, global scheduler, permanent workers, new VPN backend, storage schema change or unrelated refactor. Select process lifetime model by evidence, not assumed optimization.
 - Retain all prior applicable criteria and CI; rootless and native evidence remain distinct. No real privileged testing on unapproved host, no automatic PR/merge.

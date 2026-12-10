@@ -95,7 +95,7 @@ C04R.4 final composite DNS fix (C04R4-F01–F08, remaining E03): `test_c04r4.Com
 
 ## C05 — Parallel VPN Checks (C05.0 partial)
 
-Current evidence: [C05 implementation record](../docs/roadmap/C05_IMPLEMENTATION_RECORD.md) and [baseline IDs](../docs/roadmap/C05_BASELINE_TEST_IDS.txt). E01/E05 PARTIAL (source package evidence and targeted GC ordering only); E02–E04 and E06–E50 UNVERIFIED. No parallel runtime or native acceptance; unchanged sequential behavior is not E48 acceptance. Candidate CI and full suite must be verified separately.
+Current evidence: [C05 implementation record](../docs/roadmap/C05_IMPLEMENTATION_RECORD.md) and [baseline IDs](../docs/roadmap/C05_BASELINE_TEST_IDS.txt). E01/E05 PARTIAL (source package evidence and targeted GC ordering only); E02–E04 and E06–E75 UNVERIFIED. No parallel runtime or native acceptance; unchanged sequential behavior is not E48 acceptance. Candidate CI and full suite must be verified separately.
 
 These delivery criteria supplement A01–A38 and all C04 remediation coverage; see [C05 detailed plan](../docs/roadmap/C05_PARALLEL_VPN_CHECKS.md) for T01–T90/R01–R12 scenario definitions. All C05 criteria are initially UNVERIFIED; actual per-criterion status and exact evidence belong in STATUS. Do not infer native PASS from rootless tests or a planning CI run.
 
@@ -151,3 +151,30 @@ These delivery criteria supplement A01–A38 and all C04 remediation coverage; s
 | C05-E48 | Safe default decision backed by native results and separate user approval; retain 1 meanwhile | Native performance/acceptance; UNVERIFIED until approved |
 | C05-E49 | All baseline/new regression, static and distribution checks on exact candidate SHA; installed execution | Exact CI/test ID evidence |
 | C05-E50 | Current subject docs, roadmap/matrix/status, artifacts and limitations accurately updated | Review evidence; no unperformed PASS |
+| C05-E51 | No upstream modification or local vopono patch | Package/source diff |
+| C05-E52 | Comparative native lifecycle decision; minimal safe approach or explicit blocker | C05-A.0 decision record, actual native evidence for safe implementation |
+| C05-E53 | Trustworthy startup and completion boundaries | Source plus authorized native transition evidence |
+| C05-E54 | Only conflicting mutations serialized, not probe/application | Deterministic overlap and native timing |
+| C05-E55 | Stable secure coordination across cooperating invocations/runtime paths | Real process fixtures and native coexistence |
+| C05-E56 | Run/shared startup/idle/stop respect lifecycle; upgrade compatibility restriction | Manager/ordinary run fixtures, native coexistence, upgrade procedure |
+| C05-E57 | GC and lifecycle do not conflict | Retain seven GC fixtures, deterministic and native interleavings |
+| C05-E58 | Lock owner loss cannot authorize unsafe transition | Fault injection and native evidence |
+| C05-E59 | Autonomous teardown cannot harm another session | Authorized guardian/helper/client failure and overlap |
+| C05-E60 | Unconfirmed lifecycle stops conflicting admission across cooperating processes | Failure injection, native evidence, fixed diagnostic |
+| C05-E61 | Forced namespace collision/reuse cannot attach to foreign session | Rootless and authorized native collision |
+| C05-E62 | Destructive cleanup requires current verified ownership and independent root authority | Source/security review and native negative cases |
+| C05-E63 | Proven WG/AWG session conflict cannot disrupt active application | Controlled remote peer and run/check tests |
+| C05-E64 | Check conflicts handled safely and cancellably; independent available slots continue without resource scheduler | Real worker contention tests, measured impact |
+| C05-E65 | Composite captured dependencies participate in proven incompatibility handling | Snapshot fixtures and native standalone/composite conflict |
+| C05-E66 | Unexecuted/unknown infrastructure outcome unchecked; confirmed C04 observations preserved in both job modes | Classification, exit, reset, store and UI regressions |
+| C05-E67 | Detectable foreign/external conflicts handled without destructive actions; no claim of external serialization | Native negative cases and documented boundary |
+| C05-E68 | Native client capacity handled explicitly, bounded admission, no fake FAIL or hidden retry | Native saturation and rootless executor fixtures |
+| C05-E69 | Actual independent egress/DNS/IPv6 and fail-closed under concurrency | Authorized independent packet observation |
+| C05-E70 | Supported native crash/abort scenarios preserve other sessions and security | Authorized failure matrix; exact catastrophic limits documented |
+| C05-E71 | Unambiguous multiple target selection; historical paths, dedup and completion preserved | CLI/selection/completion fixtures |
+| C05-E72 | C05-A.3 Safety Gate before exposing parallel VPN; no source/mock-only native PASS | Decision and exact implementation native acceptance record |
+| C05-E73 | Sequential lifecycle overhead and actual parallel gain measured separately | Repeated baseline/candidate benchmark |
+| C05-E74 | Scope and old-version/foreign/multi-UID limitations explicit | Subject docs and supported-scope evidence |
+| C05-E75 | No persistent registry/recovery engine/resource scheduler/continual backend observation, unjustified privileges or layers | Architecture and diff review; hard stop if required |
+
+E51–E75 refine the original C05 contracts under the [authorized continuation](../docs/roadmap/C05_PARALLEL_VPN_CHECKS.md). All are UNVERIFIED at planning; a decision to stop establishes honest blocker evidence, not acceptance of parallel VPN. Native criteria require actual authorized experiments, not rootless substitutes. Reuse existing tests where they establish multiple criteria.
