@@ -21,3 +21,20 @@ Useful diagnostic commands and interpretations are in [diagnostics](../DIAGNOSTI
 ## Remaining obligations and limits
 
 A09–A12/A14/A30 native acceptance remains UNVERIFIED; A13 and A27 remain PARTIAL (source/module/fixtures do not replace native authority and adversarial audit). A25–A26 rootless scenarios are verified at prior checkpoints but native lifetime, roles and route/DNS tests remain open. No real provider import/REALITY handshake or native security audit is established by CI. Verify actual TLS/WS plugin traffic and mux interoperability separately where applicable. Hard SIGKILL, simultaneous cleanup failures, stale vopono resources, root-only residue and non-atomic admission are known boundaries; the existing guard is not an observed packet-level proof. Investigate actual native AWG teardown timings and specific cleanup cause separately from rootless job-table microbenchmarks. Active global VPN/NetworkManager coexistence is not accepted. Historical coverage and measurements are indexed in [HISTORY](HISTORY.md). No additional native execution is authorized by C03.
+
+## C06 native procedures (planned; no execution authorized here)
+
+Use the existing environment/evidence rules above. Use synthetic DNS and endpoints for repeatable tests, independent observers on split/default/host paths, exact native versions, and safe rollback. Record expected/observed, packet path/source IP, actual privileges, failure injection, cleanup and evidence status. Do not equate HTTP success with correct routing.
+
+| Procedure | Scenario |
+|---|---|
+| N06-01 | User-reported resource scenario: remove only redundant literal IP from private test profile, add matching suffix, fresh isolated check; record actual DNS result, HTTP status and packet path. Keep real profiles private. |
+| N06-02 | Synthetic matching A/multi-A/CNAME, immediate TCP/UDP after DNS response, actual current IP/source/interface; PBR-aware inspection if selected. Inject delayed/failed policy update, missing route and protected conflict; no wrong path. |
+| N06-03 | Unclassified/default IP, static CIDR and shared IP transition with preexisting default flow; verify no wrong-tunnel traffic, IPv6/direct and proxy DNAT exceptions. |
+| N06-04 | Fresh browser instance with verified namespace DNS and no process delegation; matching and unmatched resources, approved alias/SVCB cases, simultaneous tabs and long-lived flows. Test private listeners over UDP/TCP, actual identity/caps. |
+| N06-05 | Controlled changing DNS answers, TTL zero/expiry, cache hits, capacity, concurrent duplicate updates, partial failures; sticky classification retained and no false acknowledgement. |
+| N06-06 | Multiple shared attachments, idle/teardown, independent isolated namespaces and faulted startup/update/cleanup; compare host resources. Parallel tests only after C05 native ownership contract approved. |
+| N06-07 | Controlled split/default loss, dynamic route removal, DNS/classifier failure, cancellation and hung update; verify actual traffic stops rather than falls back; verify egress closure before cleanup. Cover each WG/AWG/proxy in both roles; untested combinations UNVERIFIED. |
+| N06-08 | DNS routing independence: matching name resolved via declared default DoH while traffic uses split; corporate DNS via selected role; conflicts and upstream failure fail closed. Verify resolver/relay isolation and no host fallback. |
+
+Critical packet-path, source-address, publication/guard failure and privilege tests must pass before C06 acceptance; unavailable environments are blockers, not grounds for claiming PASS. Inherited native obligations unchanged.
