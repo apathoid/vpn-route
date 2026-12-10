@@ -155,3 +155,46 @@ Scope and investigation gate: [C06 plan](../docs/roadmap/C06_DOMAIN_BASED_COMPOS
 | C06-E54 | Representative comparative performance, limits and complexity documented | Benchmark |
 | C06-E55 | Subject docs/examples match implemented contract and limitations | Review |
 | C06-E56 | C06.0 decision approved, native evidence explicitly PASS/FAIL/PARTIAL/UNVERIFIED; critical native guarantees required before acceptance | Independent review + native procedures |
+
+## C06.0R.1 — Minimal Architecture Validation (research only)
+
+These criteria supplement C06, not replace production/native acceptance. See [research evidence](../docs/roadmap/C06_ARCHITECTURE_CHECKPOINT.md). PASS for checkpoint documentation or architecture ownership does not approve production work. Candidate CI evidence is exact-SHA only.
+
+| ID | Contract | Status | Evidence / limitation |
+|---|---|---|---|
+| C06R1-E01 | Confirm revision and baseline | PASS | GitHub exact branch and workflow logs |
+| C06R1-E02 | Retain 357 baseline test IDs | PASS | Compared three baseline logs; final commit CI pending |
+| C06R1-E03 | Address review P1.1–P1.6 and P2.1–P2.6 | PARTIAL | Evidence and remaining blockers mapped |
+| C06R1-E04 | Inspect exact dnsdist 2.0.10 APIs | PASS | Pinned upstream tag and Nix source inspected |
+| C06R1-E05 | Positive registration ACK | UNVERIFIED | Probe requires binary |
+| C06R1-E06 | NACK, timeout, EOF and callback failure | UNVERIFIED | Source timeout/exception behavior; probe not run |
+| C06R1-E07 | Correlation, duplicate and late ACK | UNVERIFIED | Native holder contract and test proposal |
+| C06R1-E08 | UDP/TCP and concurrent requests | UNVERIFIED | Probe not run |
+| C06R1-E09 | Justify frontend selection or rejection | PARTIAL | Native-only rejected; dnsdist candidate unverified |
+| C06R1-E10 | Reproducible DNS experiments | PARTIAL | 12 wire fixtures PASS; dnsdist harness unexecuted |
+| C06R1-E11 | Minimal DNS classification contract | PARTIAL | Conservative scope proposed; practical utility unverified |
+| C06R1-E12 | A, multi-A and complete CNAME chains | PARTIAL | Wire fixtures PASS; classification not implemented |
+| C06R1-E13 | Separate alias query and cached target | PARTIAL | Counterexample fixture; real client behavior unverified |
+| C06R1-E14 | HTTPS/SVCB and ipv4hint | PARTIAL | Wire fixtures/RFC; browser unverified |
+| C06R1-E15 | Browser compatibility limits | PARTIAL | Explicit limitations; no Firefox |
+| C06R1-E16 | Compare /32 and PBR actual packet path | UNVERIFIED | Approved VM required |
+| C06R1-E17 | Correct source IP | UNVERIFIED | Approved VM required |
+| C06R1-E18 | No wrong-tunnel fallback | UNVERIFIED | Approved VM required |
+| C06R1-E19 | Existing connection behavior | UNVERIFIED | Approved VM required |
+| C06R1-E20 | Minimal privilege model | PARTIAL | Provisional socket-identity contract |
+| C06R1-E21 | Actual dnsmasq privileges | UNVERIFIED | Source only; target unavailable |
+| C06R1-E22 | Internal listener protection UDP/TCP | UNVERIFIED | Approved VM required |
+| C06R1-E23 | Bounded registration contract | PARTIAL | Data-only design; actual IPC unverified |
+| C06R1-E24 | Single dynamic policy owner | PASS | Existing runtime is only proposed policy owner |
+| C06R1-E25 | Partial/ambiguous update failure | UNVERIFIED | Contract clarified, no actual fault test |
+| C06R1-E26 | Idempotency and lost ACK | UNVERIFIED | Contract clarified, no actual test |
+| C06R1-E27 | Inherited cleanup risk | PARTIAL | Source-confirmed WAN fallback; native proof absent |
+| C06R1-E28 | sing-box DNAT compatibility | PARTIAL | Pinned source path; actual packets unverified |
+| C06R1-E29 | Minimal integrated proof of concept | UNVERIFIED | Prerequisites blocked |
+| C06R1-E30 | Packet path immediately after DNS response | UNVERIFIED | Approved VM required |
+| C06R1-E31 | Justify resource bounds | UNVERIFIED | Limits hypotheses |
+| C06R1-E32 | Performance evaluation | UNVERIFIED | No feasible binary/native benchmark |
+| C06R1-E33 | Minimal architecture and dependencies | PARTIAL | Alternatives compared, no final decision |
+| C06R1-E34 | No unauthorized production changes | PASS | Only research/docs/matrix; verify final diff |
+| C06R1-E35 | All CI on checked HEAD | UNVERIFIED | Final commit CI pending; baseline 3/3 |
+| C06R1-E36 | Update checkpoint and identify blockers | PASS | Documentation submitted; architecture approval BLOCKED |

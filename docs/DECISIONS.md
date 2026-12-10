@@ -115,3 +115,7 @@ D45 — C02R.8 (historical duplicate ID, retained as written; distinct from D45 
 ## C06.0 — research decision (pending independent approval)
 
 Reject native dnsmasq nftset alone for confirmed-policy-before-DNS publication. Prefer investigating native /32 routes with existing guard ownership and a bounded DNS response boundary while retaining dnsmasq; neither this nor a new dependency is approved for production. See [C06 architecture checkpoint](roadmap/C06_ARCHITECTURE_CHECKPOINT.md) for source evidence, alternatives, unresolved privilege/alias/native contracts and stop condition. No new numbered accepted decision until review.
+
+### C06.0R.1 — refinement (pending independent approval)
+
+Native dnsmasq nftset alone remains rejected. Investigate dnsdist 2.0.10 first: default async expiration is fail-open, so only sanitized held response restored on confirmed ACK is a candidate; no production dependency chosen. /32 and existing guard remain provisional routing candidate. Alias/cache and SVCB limitations, socket-identity isolation, partial failure/cleanup and backend DNAT require remaining evidence. No own DNS resolver/cache, multiple production mechanisms or new privilege. [Checkpoint R1](roadmap/C06_ARCHITECTURE_CHECKPOINT.md) records source evidence, rootless fixtures and blockers. Architecture approval remains BLOCKED.
