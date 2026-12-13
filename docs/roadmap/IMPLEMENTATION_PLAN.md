@@ -1,12 +1,11 @@
 # Active implementation plan
 
-## C06 — Lightweight composite routing (L0 planned; no production changes)
+## C06 — Native multi-VPN and domain routing (L0 BLOCKED; L1 PARTIAL)
 
-- Branch `feature/domain-based-routing`; research baseline `e25fe42a4a73559064f70c3f5cc82338b4b2ecbc`; direction-reset parent `2c9a02d6247f89e0536e817de78bb1c35e0cdc18`.
-- [Active plan](C06_LIGHTWEIGHT_ROUTING.md) L0–L4, [single acceptance matrix](../../tests/ACCEPTANCE_MATRIX.md) C06L-E01–E20, [native procedures](NATIVE_ACCEPTANCE.md).
-- [Historical strict publication plan](C06_DOMAIN_BASED_COMPOSITE_ROUTING.md) and [research evidence](C06_ARCHITECTURE_CHECKPOINT.md) superseded for execution, not erased. No further dnsdist work or own DNS subsystem.
-- L0: compact comparison of explicit static direct via existing WAN, startup exact-name namespace DNS snapshots, and conditional native dnsmasq+nftset+PBR. Select minimal viable approach after actual source/egress/guard and host permission tests; no new architecture by speculation. Separately approve native test environment; review selected design and exact user-visible domain semantics before production effects. No broad WAN permissions, new sudo, upstream patch, or automatic fallback.
-- C05 remains separate/blocked; do not introduce parallel admission. Preserve existing static/VPN-only contracts, backend-first/profile-agnostic, native TTY, fail-closed known destinations. See [STATUS](STATUS.md).
+- Branch feature/domain-based-routing, baseline/master e25fe42a4a73559064f70c3f5cc82338b4b2ecbc, starting planning HEAD 1b552f665299833e2b9181e407e28cfcb2a85901.
+- [Active plan](C06_LIGHTWEIGHT_ROUTING.md) L0–L8, [single acceptance matrix](../../tests/ACCEPTANCE_MATRIX.md) C06L-E01–E65 and [native procedures](NATIVE_ACCEPTANCE.md) N06L-01–40. N real VPNs and explicit Host; public-domain Dynamic Direct mandatory, independent DNS, no automatic fallback or strict domain identity guarantee.
+- L0 checkpoint A: actual native paths, source, guard, conntrack, host trust boundary and DNS privileges. Environment approval and native evidence required; independent pure L1 validation may proceed. L1 generalize policy, captured manifest/root validation and DNS contract; partial pure contract work only. L2 static multi-VPN, L3 Static Host (B), L4 DNS nftset/PBR, L5 final guard/SNAT (C), L6 Dynamic Direct (D), L7 lifecycle/CLI, L8 acceptance/performance/docs.
+- [Historical strict publication plan](C06_DOMAIN_BASED_COMPOSITE_ROUTING.md) and [research evidence](C06_ARCHITECTURE_CHECKPOINT.md) superseded for execution, not erased. No dnsdist/custom DNS/routing subsystem, new sudo or global host policy. C05 separate. Existing executable legacy shape and fail-closed guard retained until native paths verified. See [STATUS](STATUS.md).
 
 ## Previous work and evidence
 

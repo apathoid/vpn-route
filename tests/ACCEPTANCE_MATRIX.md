@@ -226,29 +226,74 @@ R1 acceptance above is historical; R2 supplements it, not production/native acce
 | C06R2-E19 | Preserve baseline tests, production and CI | PASS | Exact R2 2c9a02d6247f89e0536e817de78bb1c35e0cdc18: Static 48592583166, Regression 48592583182, Distribution 48592583286 SUCCESS; 357 identical baseline IDs |
 | C06R2-E20 | Frontend decision or concrete blocker | PASS | BLOCKED; exact binary and parser issue recorded |
 
-## C06 lightweight routing — L0–L4 (active)
+## C06 native multi-VPN and domain routing — L0–L8 (active)
 
-Previous C06-E01–E56, N06 and C06R1/R2 criteria document the superseded strict-publication contract and research, not a current mandate. Existing inherited safety acceptance remains. Conditional snapshot/dynamic cases may be NOT APPLICABLE only with recorded reviewed mechanism choice. All new criteria initially UNVERIFIED; planning/source reading is not native evidence. See [plan](../docs/roadmap/C06_LIGHTWEIGHT_ROUTING.md).
+Previous C06, N06 and C06R1/R2 criteria remain historical evidence. Prior lightweight C06L-E01–E20 proposal is preserved in [historical matrix](https://github.com/apathoid/vpn-route/blob/1b552f665299833e2b9181e407e28cfcb2a85901/tests/ACCEPTANCE_MATRIX.md). Current C06L-E01–E65 are not claims of native PASS. See [plan](../docs/roadmap/C06_LIGHTWEIGHT_ROUTING.md), [checkpoint](../docs/roadmap/C06_ARCHITECTURE_CHECKPOINT.md) and [native procedures](../docs/roadmap/NATIVE_ACCEPTANCE.md). E30 is mandatory; no NOT APPLICABLE without changing the user-authorized scope. All initially UNVERIFIED pending evidence on current implementation.
 
 | ID | Contract | Status |
 |---|---|---|
-| C06L-E01 | Baseline and unchanged old profile semantics | UNVERIFIED |
-| C06L-E02 | Native source/egress comparison; select minimal mechanism | UNVERIFIED |
-| C06L-E03 | Host alternate one VPN + direct; no fake adapter or new broad authority | UNVERIFIED |
-| C06L-E04 | Independent schema and root validation; legacy compatibility | UNVERIFIED |
-| C06L-E05 | Static direct only authorized IPv4/CIDR via verified WAN gateway | UNVERIFIED |
-| C06L-E06 | Scoped host forward, return, native NAT and host-local protection | UNVERIFIED |
-| C06L-E07 | Known static/selected destinations cannot fallback to wrong route | UNVERIFIED |
-| C06L-E08 | Endpoint, DNS pins, local/connected and protected address precedence | UNVERIFIED |
-| C06L-E09 | VPN loss does not enable default direct egress; IPv6 remains blocked | UNVERIFIED |
-| C06L-E10 | Exact-name snapshot or chosen native dynamic contract explicit | UNVERIFIED |
-| C06L-E11 | Existing namespace DNS policy, no host DNS fallback | UNVERIFIED |
-| C06L-E12 | All A addresses/canonical bounds, AllowedIPs and unsafe conflicts | UNVERIFIED |
-| C06L-E13 | Snapshot resolution/admission/refresh semantics if selected | UNVERIFIED |
-| C06L-E14 | Native dynamic source, nftset/PBR/guard, misses and host scope if selected | UNVERIFIED |
-| C06L-E15 | Shared IP, DNS changes, alias/hints limitations honest | UNVERIFIED |
-| C06L-E16 | Independent packet observation WG/AWG/proxy applicable roles | UNVERIFIED |
-| C06L-E17 | Scoped lifecycle/cleanup, no-domain unchanged, native TTY/shared/check | UNVERIFIED |
-| C06L-E18 | No new DNS frontend/broker/cache/upstream patch or global authority | UNVERIFIED |
-| C06L-E19 | 357 baseline IDs, existing CI, new regressions and docs | UNVERIFIED |
-| C06L-E20 | Review decision and native obligations; no unsupported feature claims | UNVERIFIED |
+| C06L-E01 | Baseline, versions and CI verified | UNVERIFIED |
+| C06L-E02 | Native feasibility checkpoint completed | UNVERIFIED |
+| C06L-E03 | Generalized N VPN connection model | UNVERIFIED |
+| C06L-E04 | Host is not a fake VPN backend | UNVERIFIED |
+| C06L-E05 | Existing composite profiles remain compatible | UNVERIFIED |
+| C06L-E06 | Legacy connection label does not collide with Host | UNVERIFIED |
+| C06L-E07 | Compiler and independent root validation agree | UNVERIFIED |
+| C06L-E08 | Explicit module responsibilities | UNVERIFIED |
+| C06L-E09 | Backend-first and profile-agnostic preserved | UNVERIFIED |
+| C06L-E10 | No new DNS engines, daemons or registries | UNVERIFIED |
+| C06L-E11 | No expanded sudo permissions | UNVERIFIED |
+| C06L-E12 | No dependency on incomplete C05 | UNVERIFIED |
+| C06L-E13 | Native default route works | UNVERIFIED |
+| C06L-E14 | Multiple static VPN directions work | UNVERIFIED |
+| C06L-E15 | Multiple VPNs of the same backend kind | UNVERIFIED |
+| C06L-E16 | Mixed backend combinations | UNVERIFIED |
+| C06L-E17 | Endpoint pinning preserved | UNVERIFIED |
+| C06L-E18 | Static CIDR conflicts rejected | UNVERIFIED |
+| C06L-E19 | AllowedIPs checked for each VPN | UNVERIFIED |
+| C06L-E20 | Connected network conflicts validated | UNVERIFIED |
+| C06L-E21 | Backend resource identities unique | UNVERIFIED |
+| C06L-E22 | Route failure cannot fall back | UNVERIFIED |
+| C06L-E23 | Legacy static-only policy has no unnecessary PBR | UNVERIFIED |
+| C06L-E24 | Static Direct works | UNVERIFIED |
+| C06L-E25 | Verified native WAN/NAT infrastructure reused | UNVERIFIED |
+| C06L-E26 | Scoped host forwarding boundary agreed | UNVERIFIED |
+| C06L-E27 | No implicit host-local access | UNVERIFIED |
+| C06L-E28 | No global host policy modification | UNVERIFIED |
+| C06L-E29 | No automatic Direct fallback | UNVERIFIED |
+| C06L-E30 | Dynamic Direct for public domains without manual CIDRs | UNVERIFIED |
+| C06L-E31 | Dynamic Direct permissions only on explicit use | UNVERIFIED |
+| C06L-E32 | VPN/Direct shared-IP semantics defined and tested | UNVERIFIED |
+| C06L-E33 | Direct route failure cannot fall back | UNVERIFIED |
+| C06L-E34 | Domain names normalized and validated | UNVERIFIED |
+| C06L-E35 | Native suffix matching correct | UNVERIFIED |
+| C06L-E36 | Domain suffix conflicts unambiguous | UNVERIFIED |
+| C06L-E37 | dnsmasq populates relevant nftsets | UNVERIFIED |
+| C06L-E38 | Dynamic PBR selects VPN for TCP | UNVERIFIED |
+| C06L-E39 | Dynamic PBR selects VPN for UDP | UNVERIFIED |
+| C06L-E40 | Multi-A records handled | UNVERIFIED |
+| C06L-E41 | UDP/TCP DNS and cache tested | UNVERIFIED |
+| C06L-E42 | Deterministic direction priority | UNVERIFIED |
+| C06L-E43 | Shared-IP semantics documented | UNVERIFIED |
+| C06L-E44 | DNS independent of application routing | UNVERIFIED |
+| C06L-E45 | DNS upstream checked for every VPN | UNVERIFIED |
+| C06L-E46 | DNS-derived addresses cannot override protected policy | UNVERIFIED |
+| C06L-E47 | Cache, capacity, CNAME and HTTPS/SVCB limits recorded | UNVERIFIED |
+| C06L-E48 | Actual egress interface verified | UNVERIFIED |
+| C06L-E49 | Scoped SNAT corrects source address | UNVERIFIED |
+| C06L-E50 | Incompatible source address blocked | UNVERIFIED |
+| C06L-E51 | PBR route failure cannot fall back | UNVERIFIED |
+| C06L-E52 | Active connections safe under classification change | UNVERIFIED |
+| C06L-E53 | Proxy DNAT cannot bypass effective policy | UNVERIFIED |
+| C06L-E54 | Multiple sing-box processes safe | UNVERIFIED |
+| C06L-E55 | Backend transport not misclassified | UNVERIFIED |
+| C06L-E56 | No IPv6 leak | UNVERIFIED |
+| C06L-E57 | DNS privileges and application privilege drop verified | UNVERIFIED |
+| C06L-E58 | Partial startup cannot admit applications | UNVERIFIED |
+| C06L-E59 | Runtime failure retains guard or safely tears down | UNVERIFIED |
+| C06L-E60 | Cleanup scoped to session resources | UNVERIFIED |
+| C06L-E61 | Native WG/AWG/sing-box acceptance | UNVERIFIED |
+| C06L-E62 | Native N VPN + Host scenario | UNVERIFIED |
+| C06L-E63 | Browser scenario and performance | UNVERIFIED |
+| C06L-E64 | Baseline IDs preserved and CI successful | UNVERIFIED |
+| C06L-E65 | Documentation matches implemented contract | UNVERIFIED |

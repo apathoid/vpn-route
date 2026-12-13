@@ -41,4 +41,49 @@ Critical packet-path, source-address, publication/guard failure and privilege te
 
 ## C06 lightweight routing (current plan)
 
-The preceding N06 strict-DNS publication trials are historical after scope reset. Retain applicable route, guard, DNS policy, backend and cleanup obligations; do not rerun ACK/dnsdist tests for a retired mechanism. [Active L0 experiment](C06_LIGHTWEIGHT_ROUTING.md#l0--one-compact-native-feasibility-experiment-then-choose) requires separately approved disposable VM, synthetic endpoints, independent packet observation, sequential sessions only. Compare static host route via existing gateway and vopono NAT/host firewall, exact-name startup DNS resolution, and small native nftset/PBR trial (source address, actual interface, guard, protected addresses, host forward scope, cache/miss/stale/shared IP). Stop early on incorrect path or disproportionate compensation. Once selected, validate both VPN roles and direct alternate for WG/AWG/proxy, route/interface and DNS failure, IPv6, host INPUT/forwarding, scoped cleanup, legacy behavior. No C06L native PASS until performed; no global host policy modification or real credentials.
+N06 strict-publication trials are historical. The current [active plan](C06_LIGHTWEIGHT_ROUTING.md) requires actual N-VPN and Host paths and public-domain Dynamic Direct. All N06L scenarios below are UNVERIFIED. No privileged execution authorized by this document.
+
+Use a separately agreed disposable test VM with synthetic credentials/endpoints and independent receiving-side observations; record exact kernel, vopono, iproute2, nftables, dnsmasq, WG, AWG and sing-box versions/build capabilities, interface identities, routes/rules, namespace/host chains, NAT, UID/GID/caps, expected and actual path/source, negative-path observations, fault injection, exit and cleanup. Read-only version inventory before approval is permitted; never run destructive fault tests on an unapproved host. Sequential namespace creation only. Snapshot/rollback and scoped ownership required; no raw private logs in Git. For each critical path prove correct receiver and absence at wrong receivers; ip route get or HTTP alone insufficient. L0 checkpoint A covers WG/AWG/proxy, multiple proxy, Static/Dynamic Direct, host INPUT/FORWARD, route failure, conntrack and DNS privileges; remaining L2–L8 scenarios build on those results. Current blocker is unavailable approved environment, not proven infeasibility.
+
+| ID | Scenario | Status |
+|---|---|---|
+| N06L-01 | Legacy composite with two VPNs | UNVERIFIED |
+| N06L-02 | WG + Static Direct | UNVERIFIED |
+| N06L-03 | AWG + Static Direct | UNVERIFIED |
+| N06L-04 | sing-box + Static Direct | UNVERIFIED |
+| N06L-05 | Three WG tunnels with distinct static routes | UNVERIFIED |
+| N06L-06 | WG default to dynamic WG | UNVERIFIED |
+| N06L-07 | WG to AWG and reverse | UNVERIFIED |
+| N06L-08 | WG/AWG to sing-box | UNVERIFIED |
+| N06L-09 | sing-box to WG/AWG | UNVERIFIED |
+| N06L-10 | sing-box A to sing-box B | UNVERIFIED |
+| N06L-11 | Three sing-box instances | UNVERIFIED |
+| N06L-12 | Multiple VPNs + Host in one namespace | UNVERIFIED |
+| N06L-13 | Dynamic Direct for public domain | UNVERIFIED |
+| N06L-14 | Actual TCP/UDP source and return path | UNVERIFIED |
+| N06L-15 | Protected VPN endpoint matches learned address | UNVERIFIED |
+| N06L-16 | Pinned DNS/DoH address matches learned address | UNVERIFIED |
+| N06L-17 | Learned address outside AllowedIPs | UNVERIFIED |
+| N06L-18 | Shared IP across VPN directions | UNVERIFIED |
+| N06L-19 | Shared IP across VPN and Dynamic Direct | UNVERIFIED |
+| N06L-20 | Static Direct conflicts with Dynamic VPN | UNVERIFIED |
+| N06L-21 | nftset capacity exhaustion | UNVERIFIED |
+| N06L-22 | Missing nftset entries with cached DNS | UNVERIFIED |
+| N06L-23 | TCP DNS followed by immediate application connection | UNVERIFIED |
+| N06L-24 | Multi-A, CNAME, changing DNS records | UNVERIFIED |
+| N06L-25 | Classification change during active TCP | UNVERIFIED |
+| N06L-26 | Classification change during active UDP | UNVERIFIED |
+| N06L-27 | Selected PBR route deletion | UNVERIFIED |
+| N06L-28 | Individual VPN failure | UNVERIFIED |
+| N06L-29 | dnsmasq/DoH relay failure | UNVERIFIED |
+| N06L-30 | Partial startup and subsequent restart | UNVERIFIED |
+| N06L-31 | Host firewall/NAT and existing global VPN | UNVERIFIED |
+| N06L-32 | Host INPUT, DNAT and changed local destination | UNVERIFIED |
+| N06L-33 | Application source/interface binding | UNVERIFIED |
+| N06L-34 | Wrong egress attempt | UNVERIFIED |
+| N06L-35 | IPv6, local destinations and proxy DNAT | UNVERIFIED |
+| N06L-36 | Shared session with several applications | UNVERIFIED |
+| N06L-37 | Two independently created sequential sessions | UNVERIFIED |
+| N06L-38 | Browser use case with multiple directions | UNVERIFIED |
+| N06L-39 | Large static and domain policy | UNVERIFIED |
+| N06L-40 | Cleanup of all owned session resources | UNVERIFIED |
