@@ -23,6 +23,15 @@ MAX_COMPILED_ROUTES = 4096
 MAX_POLICY_BYTES = 1024 * 1024
 
 
+def policy_contract_module():
+    path = os.environ.get('VPN_ROUTE_POLICY_CONTRACT',
+                          str(Path(__file__).with_name('composite_policy.py')))
+    spec = importlib.util.spec_from_file_location('vpn_route_policy_contract', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def dns_contract_module():
     path = os.environ.get('VPN_ROUTE_DNS_CONTRACT',
                           str(Path(__file__).with_name('composite_dns_contract.py')))
@@ -48,27 +57,13 @@ def ipv4(value):
 
 def subnet(value, allow_default=False):
     try:
-        net = ipaddress.ip_network(value, strict=False)
-    except ValueError:
-        error('invalid destination CIDR: ' + repr(value))
-    if net.version != 4 or (net.prefixlen == 0 and not allow_default) or net.is_multicast or net.is_loopback or net.is_link_local or net.is_unspecified and net.prefixlen > 0:
-        error('unsupported destination CIDR: ' + repr(value))
-    return str(net)
+        return policy_contract_module().subnet(value, allow_default)
+    except ValueError as exc:
+        error(str(exc))
 
 
 def first_uncovered_route(destinations, allowed_ips):
-    """Find an IPv4 route not covered by the union of peer AllowedIPs.
-
-    Routes are normalized independently; merging adjacent destinations must
-    not require the peer to contain an identically aggregated AllowedIPs entry.
-    """
-    allowed_union = list(ipaddress.collapse_addresses(
-        ipaddress.ip_network(a, strict=False) for a in allowed_ips))
-    for destination in destinations:
-        network = ipaddress.ip_network(destination, strict=False)
-        if not any(network.subnet_of(allowed) for allowed in allowed_union):
-            return network
-    return None
+    return policy_contract_module().first_uncovered_route(destinations, allowed_ips)
 
 
 def parse_wg(src, target, resolver):
@@ -165,13 +160,12 @@ def compile_policy(policy_file, lookup, workdir, resolver, *, adapters=None):
     if (not isinstance(cidrs, list) or not cidrs or len(cidrs) > MAX_INPUT_DESTINATIONS
             or any(not isinstance(c, str) for c in cidrs)):
         error('invalid destination list')
-    # Merge duplicate/adjacent/contained ranges. Individual IPv4 addresses
-    # are accepted as /32 by ip_network(). Use numeric network ordering.
-    networks = list(ipaddress.collapse_addresses(
-        ipaddress.ip_network(subnet(c)) for c in cidrs))
-    if len(networks) > MAX_COMPILED_ROUTES:
-        error('too many distinct split routes after CIDR normalization')
-    cidrs = [str(net) for net in networks]
+    # Shared pure policy contract; the executable schema stays legacy.
+    try:
+        normalized = policy_contract_module().normalize_routing(connections, routing)
+    except ValueError as exc:
+        error(str(exc))
+    cidrs = normalized['static_routes'][other]
     compilers = {'wireguard': parse_wg}
     compilers.update(adapters or {})
     manifest_connections = {}

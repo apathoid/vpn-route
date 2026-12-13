@@ -5,6 +5,7 @@ let
   proxyContract = pkgs.writeText "vpn-route-proxy-contract.py" (builtins.readFile ../src/proxy_composite_contract.py);
   compositeModule = pkgs.writeText "vpn-route-composite.py" (builtins.readFile ../src/composite.py);
   dnsContract = pkgs.writeText "vpn-route-composite-dns-contract.py" (builtins.readFile ../src/composite_dns_contract.py);
+  policyContract = pkgs.writeText "vpn-route-composite-policy.py" (builtins.readFile ../src/composite_policy.py);
   dohForwarder = pkgs.writeText "vpn-route-composite-doh-forwarder.py" (builtins.readFile ../src/composite_doh_forwarder.py);
   compositePrivileged = pkgs.writeText "vpn-route-composite-privileged.py" (builtins.readFile ../src/composite_privileged.py);
   # Composite DNS must stay resolvable when the host's systemd-resolved socket
@@ -36,6 +37,7 @@ let
       VPN_ROUTE_SINGBOX = "${singBox}/bin/sing-box";
       VPN_ROUTE_DNSMASQ = "${pkgs.dnsmasq}/bin/dnsmasq";
       VPN_ROUTE_DNS_CONTRACT = "${dnsContract}";
+      VPN_ROUTE_POLICY_CONTRACT = "${policyContract}";
       VPN_ROUTE_DOH_FORWARDER = "${dohForwarder}";
       VPN_ROUTE_DOH_CA_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
       VPN_ROUTE_COMPOSITE_HELPER = "${compositePrivileged}";
@@ -76,6 +78,7 @@ let
       VPN_ROUTE_BWRAP_BIN = "${pkgs.bubblewrap}/bin/bwrap";
       VPN_ROUTE_COMPOSITE_MODULE = "${compositeModule}";
       VPN_ROUTE_DNS_CONTRACT = "${dnsContract}";
+      VPN_ROUTE_POLICY_CONTRACT = "${policyContract}";
       VPN_ROUTE_PROXY_CONTRACT = "${proxyContract}";
       VPN_ROUTE_COMPOSITE_RESOLV_CONF = "${compositeResolv}";
     };

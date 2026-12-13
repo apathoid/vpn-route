@@ -32,6 +32,15 @@ def cmd(*args, capture=False, check=True):
     return result.stdout.strip() if capture else result
 
 
+def policy_contract_module():
+    path = os.environ.get('VPN_ROUTE_POLICY_CONTRACT',
+                          str(Path(__file__).with_name('composite_policy.py')))
+    spec = importlib.util.spec_from_file_location('vpn_route_policy_contract', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def dns_contract_module():
     path = os.environ.get('VPN_ROUTE_DNS_CONTRACT',
                           str(Path(__file__).with_name('composite_dns_contract.py')))
@@ -185,18 +194,7 @@ def start_proxy(peer, iface, wan_iface, ip, singbox, created, proxy_processes, *
 
 
 def first_uncovered_route(destinations, allowed_ips):
-    """Find an IPv4 route not covered by the union of peer AllowedIPs.
-
-    Routes are normalized independently; merging adjacent destinations must
-    not require the peer to contain an identically aggregated AllowedIPs entry.
-    """
-    allowed_union = list(ipaddress.collapse_addresses(
-        ipaddress.ip_network(a, strict=False) for a in allowed_ips))
-    for destination in destinations:
-        network = ipaddress.ip_network(destination, strict=False)
-        if not any(network.subnet_of(allowed) for allowed in allowed_union):
-            return network
-    return None
+    return policy_contract_module().first_uncovered_route(destinations, allowed_ips)
 
 
 def guard_script(ifaces, connections, wan_iface, split_role, split_routes, dns_paths):
@@ -529,20 +527,22 @@ def main():
     connections = plan['connections']
     if not isinstance(connections, dict) or len(connections) != 2 or plan['default'] not in connections or plan['split'] not in connections or plan['default'] == plan['split']:
         die('invalid connection roles')
-    if not isinstance(plan['routes'], list) or not 1 <= len(plan['routes']) <= 4096:
+    if (not isinstance(plan['routes'], list) or not 1 <= len(plan['routes']) <= 4096
+            or any(not isinstance(route, str) for route in plan['routes'])):
         die('invalid routes')
-    routes = []
-    for subnet in plan['routes']:
-        network = ipaddress.ip_network(subnet, strict=False)
-        if network.version != 4 or network.prefixlen == 0 or str(network) != subnet:
-            die('invalid route')
-        routes.append(network)
-    if len(set(routes)) != len(routes):
+    if len(set(plan['routes'])) != len(plan['routes']):
         die('duplicate route')
-    # Reject noncanonical or overlapping networks rather than allowing a
-    # crafted manifest to bypass the compiler's CIDR normalization.
-    if list(ipaddress.collapse_addresses(routes)) != routes:
+    # Independently validate the untrusted legacy manifest with shared policy.
+    try:
+        normalized = policy_contract_module().normalize_routing(connections, {
+            'default': plan['default'],
+            'rules': [{'via': plan['split'], 'destinations': plan['routes']}],
+        })
+    except ValueError as exc:
+        die('invalid route: ' + str(exc))
+    if normalized['static_routes'][plan['split']] != plan['routes']:
         die('routes must be canonical non-overlapping CIDRs')
+    routes = [ipaddress.ip_network(route) for route in plan['routes']]
     dns = plan['dns']
     def valid_ip(value):
         addr = ipaddress.ip_address(value)

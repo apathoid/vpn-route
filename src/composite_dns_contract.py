@@ -69,11 +69,12 @@ TCP_ONLY_DNS_ERROR = 'Composite DNS policy requires UDP but the selected proxy s
 UDP_ONLY_DNS_ERROR = 'Composite DNS policy requires TCP but the selected proxy supports UDP only; select a compatible DNS upstream'
 
 
-def normalize_policy(dns, connections, default, split, split_routes, *, proxy_configs=None):
+def normalize_policy(dns, connections, default, split=None, split_routes=None, *, proxy_configs=None):
     """Return canonical DNS policy and pinned resolver IP -> VPN role.
 
-    A server can be reached over one and only one tunnel. Split DNS routing
-    works by using an explicit server for each suffix; no system fallback.
+    A server can be reached over one and only one tunnel; no system fallback.
+    Optional split and split_routes retain the legacy caller contract; DNS
+    coverage is checked for every selected VPN independently of app routes.
     """
     if (not isinstance(dns, dict) or set(dns) != {'default_servers', 'rules'}
             or not isinstance(dns['default_servers'], list)
@@ -81,7 +82,9 @@ def normalize_policy(dns, connections, default, split, split_routes, *, proxy_co
             or not isinstance(dns['rules'], list) or len(dns['rules']) > MAX_RULES):
         raise ValueError('DNS requires default_servers and rules')
     roles = set(connections)
-    if default not in roles or split not in roles or default == split:
+    if (not isinstance(default, str) or default not in roles
+            or (split is not None and (not isinstance(split, str)
+                                       or split not in roles or default == split))):
         raise ValueError('invalid DNS routing roles')
     paths = {}
     # These are compiled/captured validated outbounds, not manifest endpoint
@@ -133,9 +136,9 @@ def normalize_policy(dns, connections, default, split, split_routes, *, proxy_co
     if set(paths).intersection(endpoints):
         raise ValueError('DNS server may not equal VPN endpoint')
     for address, role in paths.items():
-        if role == split:
-            allowed = list(ipaddress.collapse_addresses(
-                ipaddress.ip_network(a, strict=False) for a in connections[role]['allowed']))
-            if not any(ipaddress.ip_address(address) in network for network in allowed):
-                raise ValueError('split DNS server not covered by AllowedIPs: ' + address)
+        allowed = list(ipaddress.collapse_addresses(
+            ipaddress.ip_network(a, strict=False) for a in connections[role]['allowed']))
+        if not any(ipaddress.ip_address(address) in network for network in allowed):
+            prefix = 'split ' if role == split else ''
+            raise ValueError(prefix + 'DNS server not covered by AllowedIPs: ' + address)
     return {'default_servers': default_servers, 'rules': rules}, paths
