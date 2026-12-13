@@ -10,7 +10,16 @@
     in {
       packages = forSystems (pkgs: let
         package = import ./nix/package.nix { inherit pkgs; };
-      in { default = package; vpn-route = package; });
+      in {
+        default = package;
+        vpn-route = package;
+        # Opt-in native VM test; ordinary flake checks remain rootless.
+        native-c06 = import ./nix/tests/c06.nix { inherit pkgs; };
+      });
+      nixosConfigurations.vpn-route-test = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [ ./nix/tests/manual-vm.nix ];
+      };
       apps = forSystems (pkgs: let
         app = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/vpn-route"; };
       in { default = app; vpn-route = app; });

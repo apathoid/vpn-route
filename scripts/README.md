@@ -30,6 +30,11 @@ the tracked-file check. Historical source exceptions are the exact archived
 STATUS and C02 plan; their original links and wording are evidence, not current
 contracts. See [roadmap status](../docs/roadmap/STATUS.md).
 
+## Optional native VM tests
+
+See [disposable native guest](../nix/tests/README.md) for the opt-in C06
+native test and interactive NixOS VM. Ordinary checks remain rootless.
+
 ## Optional subscription benchmark
 
 ```bash

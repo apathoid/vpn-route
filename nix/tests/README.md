@@ -1,0 +1,69 @@
+# Disposable native network test guest
+
+This is development-only infrastructure for C06 L0 and later native acceptance.
+It uses the repository's locked nixpkgs, the actual NixOS module and the same
+sing-box package selection as the product. No change to production runtime,
+sudo grants, firewall or services. The first probe uses real kernel WireGuard
+and native dnsmasq/nftables/iproute2, not mocked calls.
+
+## Automated first run (preferred)
+
+On an x86_64 Linux machine with Nix flakes and working KVM, from the checkout:
+
+```bash
+nix build --no-update-lock-file .#native-c06 --print-build-logs 2>&1 | tee /tmp/vpn-route-native-c06.log
+```
+
+Use Bash with set -o pipefail if checking the pipeline exit status. The
+derivation is opt-in: ordinary flake check does not build the native test.
+A successful cached build is not a new experiment; use --rebuild to request
+a fresh run. The Nix daemon/builder (not just the interactive user) must have
+access to KVM. Inspect the error if not available; do not broaden permissions
+or use sudo on the host as a workaround.
+
+## Interactive guest
+
+```bash
+nh os build-vm .#vpn-route-test --run
+```
+
+Alternatively build the explicit flake VM output:
+
+```bash
+nix build --no-update-lock-file .#nixosConfigurations.vpn-route-test.config.system.build.vm
+./result/bin/run-vpn-route-test-vm
+```
+
+The guest has root console autologin, a temporary disk, a Nix store image,
+no shared host directories or forwarded ports, restricted QEMU user network.
+Never use this configuration as a real host system. Inside the VM:
+
+```bash
+vpn-route-native-probe
+poweroff
+```
+
+The probe refuses to run without root, a test guest marker and QEMU/KVM
+detection. All networking is in three unique guest namespaces, with two veth
+pairs and freshly generated synthetic keys. It neither needs external network
+access nor edits the guest's global routing/firewall. It terminates owned
+processes and deletes owned namespaces on ordinary failure; discard the guest
+after interruption or failed cleanup. Do not copy real profiles into the guest.
+
+## Evidence and boundaries
+
+The WG probe checks default TCP/UDP via peer A, a real DNS answer populating a
+namespace-local nftset, dynamic PBR and scoped SNAT via peer B (both peers
+report observed source IP and independent receive counters), then selected
+route removal with no packets at either receiver. It also checks cleanup.
+The final guard is a narrowly scoped experiment, not the production guard.
+dnsmasq runs as root in this probe; no production capability/drop claim.
+No vopono path is exercised by this probe; the installed service is only a
+starting point for future actual vopono tests. AWG, sing-box, Host Direct,
+active conntrack changes, IPv6, lifecycle, host forwarding/NAT, actual
+production admission and the full native matrix remain unverified.
+
+Report the exact commit, command, full test output, kernel/tool versions
+and success/failure; the synthetic logs contain no real credentials.
+See [C06 plan](../../docs/roadmap/C06_LIGHTWEIGHT_ROUTING.md) and
+[native acceptance](../../docs/roadmap/NATIVE_ACCEPTANCE.md).
