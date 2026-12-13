@@ -5,7 +5,7 @@ let
   probe = pkgs.writeShellApplication {
     name = "vpn-route-native-probe";
     runtimeInputs = with pkgs; [
-      python3 iproute2 wireguard-tools nftables dnsmasq bind curl systemd
+      python3 iproute2 wireguard-tools nftables dnsmasq bind.dnsutils curl systemd
     ];
     text = ''
       exec python3 ${../../tests/native/c06_wireguard_probe.py}
@@ -23,7 +23,7 @@ in {
   systemd.tmpfiles.rules = [ "d /var/lib/vpn-route-test/profiles 0700 vpnroute-test users -" ];
   environment.systemPackages = with pkgs; [
     probe iproute2 nftables iptables wireguard-tools amneziawg-tools
-    amneziawg-go dnsmasq bind conntrack-tools tcpdump curl python3 jq
+    amneziawg-go dnsmasq bind.dnsutils conntrack-tools tcpdump curl python3 jq
     vopono vpnRoute.singBox
   ];
   system.stateVersion = "26.05";

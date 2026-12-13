@@ -1,0 +1,33 @@
+name: Native VM (experimental)
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'nix/tests/**'
+      - 'tests/native/**'
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/native-vm.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  c06-wireguard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check KVM device
+        run: |
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Build and execute native guest test
+        run: nix build --no-update-lock-file --print-build-logs .#native-c06
+      - name: Verify lock integrity
+        if: always()
+        run: git diff --exit-code -- flake.lock

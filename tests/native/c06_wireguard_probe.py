@@ -102,6 +102,16 @@ def main():
     def packet_counts():
         return (count(first), count(second))
 
+    def quiet_counts():
+        previous = packet_counts()
+        for _ in range(10):
+            time.sleep(0.5)
+            current = packet_counts()
+            if current == previous:
+                return current
+            previous = current
+        raise RuntimeError("receiver traffic did not become quiescent")
+
     def http():
         return ns(client, "curl", "--noproxy", "*", "-fsS", "--connect-timeout",
                   "3", "--max-time", "5", f"http://{TARGET}:18080").stdout.strip()
@@ -189,10 +199,10 @@ table inet probe {
     }
 }
 """)
-            before = packet_counts()
+            before = quiet_counts()
             require(http() == "A:10.77.0.2", "default TCP receiver/source mismatch")
             require(udp() == "A:10.77.0.2", "default UDP receiver/source mismatch")
-            default = packet_counts()
+            default = quiet_counts()
             require(default[0] > before[0] and default[1] == before[1],
                     "default receiver counters mismatch")
             print("PASS default WG: TCP/UDP receiver A, source 10.77.0.2", default)
@@ -201,11 +211,11 @@ table inet probe {
             # Root is intentional for this feasibility probe only; production
             # DNS capabilities/drop and failure lifecycle are separate tests.
             upstream, _ = start(first, "dns-upstream", "dnsmasq", "--keep-in-foreground",
-                                "--no-resolv", "--no-hosts", "--bind-interfaces",
+                                "--no-resolv", "--no-hosts", "--bind-interfaces", "--pid-file=",
                                 "--listen-address=10.77.0.1", "--user=root", "--group=root",
                                 "--address=/route.test/" + TARGET)
             resolver, _ = start(client, "dns-client", "dnsmasq", "--keep-in-foreground",
-                                "--no-resolv", "--no-hosts", "--bind-interfaces",
+                                "--no-resolv", "--no-hosts", "--bind-interfaces", "--pid-file=",
                                 "--listen-address=127.0.0.1", "--user=root", "--group=root",
                                 "--server=10.77.0.1",
                                 "--nftset=/route.test/4#inet#probe#learned")
@@ -223,22 +233,22 @@ table inet probe {
             else:
                 raise RuntimeError("DNS response / native nftset discovery not observed")
             print("PASS native DNS response and learned nftset element")
-            before = packet_counts()
+            before = quiet_counts()
             require(http() == "B:10.78.0.2", "dynamic TCP receiver/source mismatch")
             require(udp() == "B:10.78.0.2", "dynamic UDP receiver/source mismatch")
-            dynamic = packet_counts()
+            dynamic = quiet_counts()
             require(dynamic[0] == before[0] and dynamic[1] > before[1],
                     "dynamic receiver counters mismatch")
             print("PASS dynamic WG: TCP/UDP receiver B, source 10.78.0.2", dynamic)
 
             ip(client, "route", "del", "default", "table", "100")
-            before = packet_counts()
+            before = quiet_counts()
             failed = ns(client, "curl", "--noproxy", "*", "-fsS", "--connect-timeout",
                         "2", "--max-time", "4", f"http://{TARGET}:18080", check=False)
             require(failed.returncode != 0, "TCP unexpectedly succeeded after route removal")
             failed = ns(client, sys.executable, "-c", UDP_CLIENT, TARGET, check=False)
             require(failed.returncode != 0, "UDP unexpectedly succeeded after route removal")
-            require(packet_counts() == before, "receiver observed payload after route removal")
+            require(quiet_counts() == before, "receiver observed payload after route removal")
             print("PASS selected route removal: TCP/UDP fail, neither receiver sees payload")
         except Exception:
             for log in logs:

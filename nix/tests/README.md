@@ -19,7 +19,10 @@ derivation is opt-in: ordinary flake check does not build the native test.
 A successful cached build is not a new experiment; use --rebuild to request
 a fresh run. The Nix daemon/builder (not just the interactive user) must have
 access to KVM. Inspect the error if not available; do not broaden permissions
-or use sudo on the host as a workaround.
+or use sudo on the host as a workaround. The separate experimental Native VM
+workflow attempts this test on GitHub Actions for test/flake changes and
+manual dispatch. A missing KVM device or builder access is a failure, not
+a native PASS; the existing distribution and regression jobs are unchanged.
 
 ## Interactive guest
 
