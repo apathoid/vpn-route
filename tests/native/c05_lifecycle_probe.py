@@ -163,6 +163,18 @@ def setup(work):
     owner = pwd.getpwnam(USER)
     RUNTIME.mkdir(mode=0o700)
     os.chown(RUNTIME, owner.pw_uid, owner.pw_gid)
+    # vopono 1.0.1 setup_namespace calls root create_dir_all(vopono_dir)
+    # before its dropped-UID lock writer. Initialize the ordinary user's
+    # config tree as that user, just as an existing installation would have.
+    # No chown of daemon state, privilege change or product workaround.
+    config = Path(owner.pw_dir) / ".config"
+    call(*user("mkdir", "-p", "-m", "700", str(config / "vopono/locks")))
+    for directory in (config, config / "vopono", config / "vopono/locks"):
+        st = directory.stat()
+        if directory.is_symlink() or st.st_uid != owner.pw_uid:
+            raise RuntimeError("unexpected vopono config directory ownership")
+        emit("user-config", path=str(directory), uid=st.st_uid, mode=oct(st.st_mode & 0o777))
+    call(*user("test", "-w", str(config / "vopono/locks")))
     folder = PROFILE / "wireguard"
     folder.mkdir(mode=0o700)
     os.chown(folder, owner.pw_uid, owner.pw_gid)

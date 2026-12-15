@@ -4,7 +4,7 @@
 
 C01–C04 merged. C04 merge / C05 implementation baseline: [`e25fe42a4a73559064f70c3f5cc82338b4b2ecbc`](https://github.com/apathoid/vpn-route/commit/e25fe42a4a73559064f70c3f5cc82338b4b2ecbc), [PR #3](https://github.com/apathoid/vpn-route/pull/3). The user reported acceptance of C04 dashboard in the project discussion; this is not a claim that all inherited native scenarios or formal independent audits were completed. Original C04 pending wording and detailed intermediate/final evidence remain available in the [immutable merge STATUS](https://github.com/apathoid/vpn-route/blob/e25fe42a4a73559064f70c3f5cc82338b4b2ecbc/docs/roadmap/STATUS.md), indexed in [HISTORY](HISTORY.md).
 
-Active work: C05 — Parallel VPN Checks, branch `feature/parallel-checks`, scope C05.0–C05.8 with continuation C05-A/B/C, C05-E01–E75. See [active plan](IMPLEMENTATION_PLAN.md), [detailed plan](C05_PARALLEL_VPN_CHECKS.md) and [matrix](../../tests/ACCEPTANCE_MATRIX.md). C05.0 partial: native source investigation found subnet allocation and shared native table lifetime races; local forwarding GC correction with seven new rootless fixtures. Explicit target selection exists; no parallel admission or worker implementation. See [C05 implementation record](C05_IMPLEMENTATION_RECORD.md) and [baseline test IDs](C05_BASELINE_TEST_IDS.txt). E01/E05 PARTIAL; remaining C05 criteria including E51–E75 UNVERIFIED. No native runs or comparative C05 benchmark.
+Active work: C05 — Parallel VPN Checks, branch `feature/parallel-checks`, scope C05.0–C05.8 with continuation C05-A/B/C, C05-E01–E75. See [active plan](IMPLEMENTATION_PLAN.md), [detailed plan](C05_PARALLEL_VPN_CHECKS.md) and [matrix](../../tests/ACCEPTANCE_MATRIX.md). C05.0 partial: native source investigation found subnet allocation and shared native table lifetime races; local forwarding GC correction with seven new rootless fixtures. Explicit target selection exists; no parallel admission or worker implementation. See [C05 implementation record](C05_IMPLEMENTATION_RECORD.md) and [baseline test IDs](C05_BASELINE_TEST_IDS.txt). E01/E05 PARTIAL; remaining C05 criteria including E51–E75 UNVERIFIED. First guest run failed before guardian readiness; no successful native lifecycle or comparative C05 benchmark.
 
 ## Observed engineering evidence
 
@@ -29,8 +29,7 @@ Planning continuation authorized on top of implementation checkpoint `8b3f156231
 Authorized disposable NixOS VM only; no privileged networking on the host. C06
 test-only guest/workflow patterns reused from `8c1b2b2fbafe185614dcf5383ef8347b7b7221cb`; no C06 product changes.
 C05-R1 baseline IDs recorded (372), integration and completion fixtures added,
-opt-in native-c05 and manual guest implemented. Candidate CI and VM execution
-must be established for exact new HEAD. Initial probe covers selected N05 and
+opt-in native-c05 and manual guest implemented. On eebbc10cebb34ca9a1fc8b2eb552e24beb124006, standard CI 3/3 SUCCESS and regression 379/379 with all 372 baseline IDs. Native VM 49594631446 booted and ran production vopono 1.0.1, but N05-01 failed on native lock directory EACCES. Initialize test user config tree and rerun. New candidate evidence pending. Initial probe covers selected N05 and
 B1 cases plus active-run and shared lifecycle; B2 None/composite and B3–B4, conditional concurrency and failure experiments
 remain open. Native Safety Gate BLOCKED; no production lifecycle or parallel
 executor changes. Next action: run native-c05 on KVM, inspect observations and
