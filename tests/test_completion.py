@@ -1,4 +1,15 @@
 import contextlib
+import errno
+import fcntl
+import json
+import pty
+import re
+import select
+import shlex
+import signal
+import struct
+import termios
+import time
 import importlib.util
 import io
 import os
@@ -168,6 +179,96 @@ class CompletionTests(unittest.TestCase):
         result = subprocess.check_output(["zsh", "-f", "-c", script], env=env, text=True)
         self.assertIn("provider:Profile or group", result)
         self.assertNotIn("provider/fi:", result)
+
+
+    def test_interactive_target_completion_bash_and_zsh(self):
+        # Actual Readline/ZLE tab insertion, not synthetic COMP_WORDS or
+        # _describe. Only __complete invokes the production CLI; Enter
+        # prints the resolved argv, so the test cannot start a tunnel.
+        folder = self.root / "wireguard/provider/nested"
+        folder.mkdir(parents=True)
+        (folder / "fi.conf").write_text("dummy")
+        (folder.parent / "de.conf").write_text("dummy")
+        (self.root / "wireguard/provider.conf").write_text("dummy")
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        wrapper = bindir / "vpn-route"
+        python = shlex.quote(os.sys.executable)
+        source = shlex.quote(str(ROOT / "cli.py"))
+        report = shlex.quote('import json,sys; print("__C05_ARGV__"+json.dumps(sys.argv[1:]))')
+        wrapper.write_text("#!" + shutil.which("bash") + "\n"
+                           'if [[ "$1" == __complete ]]; then exec ' + python + " " + source + ' "$@"; fi\n'
+                           "exec " + python + " -c " + report + ' "$@"\n')
+        wrapper.chmod(0o755)
+        env = dict(os.environ, PATH=str(bindir) + ":" + os.environ.get("PATH", ""),
+                   TERM="xterm", HISTFILE="/dev/null", ZDOTDIR=str(self.root))
+        adapter = ROOT.parent / "completions"
+        cases = [
+            ("check --target provider/nested/f", ["check", "--target", "provider/nested/fi"]),
+            ("check --target=provider/d", ["check", "--target=provider/de"]),
+            ("check --target=wrk --target provider/d", ["check", "--target=wrk", "--target", "provider/de"]),
+            ("check --group --target provider/n", ["check", "--group", "--target", "provider/nested"]),
+            ("check provider n", ["check", "provider", "nested"]),
+            ("check --timeout 5 --target provider/d", ["check", "--timeout", "5", "--target", "provider/de"]),
+            ("check --target wrk pr", ["check", "--target", "wrk", "pr"]),
+        ]
+        shells = [
+            ("bash", ["--noprofile", "--norc", "-i"],
+             "source " + shlex.quote(str(adapter / "vpn-route.bash"))),
+        ]
+        if shutil.which("zsh"):
+            shells.append(("zsh", ["-f", "-i"],
+                           "fpath=(" + shlex.quote(str(adapter)) + " $fpath); "
+                           "autoload -Uz compinit; compinit -u -D; "
+                           "autoload -Uz _vpn-route; compdef _vpn-route vpn-route"))
+        for shell, flags, setup in shells:
+            with self.subTest(shell=shell):
+                pid, master = pty.fork()
+                if pid == 0:
+                    try:
+                        os.execvpe(shell, [shell, *flags], env)
+                    except OSError:
+                        os._exit(127)
+                def read_until(pattern, timeout=12):
+                    data = bytearray()
+                    deadline = time.monotonic() + timeout
+                    while time.monotonic() < deadline:
+                        if select.select([master], [], [], .1)[0]:
+                            try:
+                                data.extend(os.read(master, 65536))
+                            except OSError as exc:
+                                if exc.errno != errno.EIO:
+                                    raise
+                                break
+                            match = re.search(pattern, data)
+                            if match:
+                                return match.groups()
+                    self.fail("interactive completion missing result: " +
+                              data[-3000:].decode(errors="replace"))
+                try:
+                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+                    os.write(master, (setup + "; printf '__C05_%s__\\n' READY\n").encode())
+                    read_until(rb"__C05_READY__")
+                    for command, expected in cases:
+                        with self.subTest(command=command):
+                            os.write(master, ("vpn-route " + command + "\t\n").encode())
+                            (argv,) = read_until(rb"__C05_ARGV__(\[[^\r\n]*\])\r?\n")
+                            self.assertEqual(json.loads(argv), expected)
+                finally:
+                    try:
+                        os.write(master, b"exit\n")
+                    except OSError:
+                        pass
+                    deadline = time.monotonic() + 2
+                    while time.monotonic() < deadline:
+                        done, _ = os.waitpid(pid, os.WNOHANG)
+                        if done:
+                            break
+                        time.sleep(.02)
+                    else:
+                        os.kill(pid, signal.SIGKILL)
+                        os.waitpid(pid, 0)
+                    os.close(master)
 
 
 if __name__ == '__main__':
