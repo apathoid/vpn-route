@@ -12,7 +12,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     print(machine.succeed("vpn-route --help"))
     failed = []
-    for mode in ("wg", "awg", "wg-proxy", "proxy-wg", "proxy", "awg-proxy", "proxy-awg"):
+    for mode in ("wg", "awg", "wg-proxy", "proxy-wg", "proxy", "awg-proxy", "proxy-awg", "proxy3"):
         status, output = machine.execute("vpn-route-native-probe --backend " + mode)
         print(output)
         if status != 0:

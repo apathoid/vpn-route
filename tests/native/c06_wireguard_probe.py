@@ -13,6 +13,7 @@ import time
 import uuid
 
 TARGET = "203.0.113.10"
+THIRD_TARGET = "203.0.113.11"
 PEER = """
 import http.server, socketserver, threading, sys
 target, label = sys.argv[1:]
@@ -63,14 +64,18 @@ def main():
             {"qemu", "kvm"}, "QEMU/KVM guest required")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("wg", "awg", "proxy", "wg-proxy",
-                                               "proxy-wg", "awg-proxy", "proxy-awg"),
+                                               "proxy-wg", "awg-proxy", "proxy-awg", "proxy3"),
                         default="wg")
     mode = parser.parse_args().backend
-    backends = mode.split("-") if "-" in mode else [mode, mode]
+    backends = ["proxy"] * 3 if mode == "proxy3" else (mode.split("-") if "-" in mode else [mode, mode])
     kind = mode.upper()
     os.umask(0o077)
     suffix = uuid.uuid4().hex[:8]
-    client, first, second = [f"vrprobe-{suffix}-{role}" for role in ("c", "a", "b")]
+    client = f"vrprobe-{suffix}-client"
+    peers = [f"vrprobe-{suffix}-{i}" for i in range(len(backends))]
+    first = peers[0]
+    outer_prefixes = ("192.0.2", "198.51.100", "203.0.113")
+    targets = [TARGET, THIRD_TARGET] if mode == "proxy3" else [TARGET]
     created = []
     processes = []
     logs = []
@@ -85,7 +90,7 @@ def main():
                       f"10.{77 + i}.0.2" for i, backend in enumerate(backends)]
     receiver_sources = [outer + ".1" if backend == "proxy" else client_sources[i]
                         for i, (outer, backend) in enumerate(zip(
-                            ("192.0.2", "198.51.100"), backends))]
+                            outer_prefixes, backends))]
     awg_sockets = []
 
     def ns(name, *args, **kwargs):
@@ -179,7 +184,7 @@ def main():
         return counters[0]
 
     def packet_counts():
-        return (count(first), count(second))
+        return tuple(count(peer) for peer in peers)
 
     def quiet_counts():
         previous = packet_counts()
@@ -191,12 +196,12 @@ def main():
             previous = current
         raise RuntimeError("receiver traffic did not become quiescent")
 
-    def http():
+    def http(target=TARGET):
         return ns(client, "curl", "--noproxy", "*", "-fsS", "--connect-timeout",
-                  "3", "--max-time", "5", f"http://{TARGET}:18080").stdout.strip()
+                  "3", "--max-time", "5", f"http://{target}:18080").stdout.strip()
 
-    def udp():
-        return ns(client, sys.executable, "-c", UDP_CLIENT, TARGET).stdout.strip()
+    def udp(target=TARGET):
+        return ns(client, sys.executable, "-c", UDP_CLIENT, target).stdout.strip()
 
     print(f"C06 L0 {kind} probe: synthetic, isolated, no production profiles", flush=True)
     commands = [("uname", "-r"), ("ip", "-V"), ("nft", "--version"),
@@ -215,13 +220,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="vpn-route-native-") as tmp:
         directory = Path(tmp)
         try:
-            for name in (client, first, second):
+            for name in (client, *peers):
                 run("ip", "netns", "add", name)
                 created.append(name)
                 ip(name, "link", "set", "lo", "up")
-            for idx, (peer, outer, inner, label) in enumerate([
-                    (first, "192.0.2", "10.77.0", "A"),
-                    (second, "198.51.100", "10.78.0", "B")]):
+            for idx, peer in enumerate(peers):
+                outer, inner, label = outer_prefixes[idx], f"10.{77 + idx}.0", "ABC"[idx]
                 backend = backends[idx]
                 wan = f"wan{idx}"
                 wg = client_ifaces[idx]
@@ -260,49 +264,53 @@ def main():
                     ip(peer, "addr", "add", f"{inner}.1/30", "dev", peer_iface)
                     ip(client, "link", "set", wg, "up")
                     ip(peer, "link", "set", peer_iface, "up")
-                ip(peer, "addr", "add", TARGET + "/32", "dev", "lo")
+                for target in targets:
+                    ip(peer, "addr", "add", target + "/32", "dev", "lo")
                 ns(peer, "nft", "-f", "-", data=f"""
 table inet probe {{
     counter payload {{}}
     chain receive {{
         type filter hook input priority filter; policy accept;
-        ip daddr {TARGET} meta l4proto {{ tcp, udp }} counter name payload
+        ip daddr {{ {", ".join(targets)} }} meta l4proto {{ tcp, udp }} counter name payload
     }}
 }}
 """)
-                proc, log = start(peer, "receiver-" + label, sys.executable,
-                                  "-u", "-c", PEER, TARGET, label)
-                wait_ready(proc, log)
+                for target in targets:
+                    proc, log = start(peer, "receiver-" + label + "-" + target, sys.executable,
+                                      "-u", "-c", PEER, target, label)
+                    wait_ready(proc, log)
 
             ip(client, "route", "add", "default", "dev", client_ifaces[0], "src", client_sources[0])
-            ip(client, "route", "add", "default", "dev", client_ifaces[1], "src", client_sources[1],
-               "table", "100")
-            ip(client, "rule", "add", "pref", "100", "fwmark", "0x66", "lookup", "100")
-            ip(client, "rule", "add", "pref", "101", "fwmark", "0x66", "prohibit")
-            ns(client, "nft", "-f", "-", data="""
-table inet probe {
-    set learned { type ipv4_addr; size 128; }
-    chain classify {
-        type route hook output priority mangle; policy accept;
-        ip daddr @learned meta mark set 0x66
-    }
-    chain translate {
-        type nat hook postrouting priority srcnat; policy accept;
-        ip daddr @learned oifname "wg1" snat ip to 10.78.0.2
-    }
-    chain final {
-        type filter hook postrouting priority 110; policy accept;
-        ip daddr @learned oifname != "wg1" drop
-        ip daddr @learned ip saddr != 10.78.0.2 drop
-    }
-}
-""".replace('"wg1"', json.dumps(client_ifaces[1]))
-                .replace("10.78.0.2", client_sources[1]))
+            # One independent native table and terminal rule for each learned direction.
+            sets, classify, translate, final = [], [], [], []
+            for idx in range(1, len(backends)):
+                set_name = "learned" if idx == 1 else "learned_third"
+                mark = hex(0x65 + idx)
+                table_id = str(99 + idx)
+                priority = 100 + 2 * (idx - 1)
+                iface, source = json.dumps(client_ifaces[idx]), client_sources[idx]
+                ip(client, "route", "add", "default", "dev", client_ifaces[idx],
+                   "src", source, "table", table_id)
+                ip(client, "rule", "add", "pref", str(priority), "fwmark", mark, "lookup", table_id)
+                ip(client, "rule", "add", "pref", str(priority + 1), "fwmark", mark, "prohibit")
+                sets.append(f"set {set_name} {{ type ipv4_addr; size 128; }}")
+                classify.append(f"ip daddr @{set_name} meta mark set {mark}")
+                translate.append(f"ip daddr @{set_name} oifname {iface} snat ip to {source}")
+                final.extend([f"ip daddr @{set_name} oifname != {iface} drop",
+                              f"ip daddr @{set_name} ip saddr != {source} drop"])
+            rules = ["table inet probe {", *sets]
+            for name, hook, statements in (
+                    ("classify", "type route hook output priority mangle", classify),
+                    ("translate", "type nat hook postrouting priority srcnat", translate),
+                    ("final", "type filter hook postrouting priority 110", final)):
+                rules.extend([f"chain {name} {{ {hook}; policy accept;",
+                              *(statement + ";" for statement in statements), "}"])
+            ns(client, "nft", "-f", "-", data="\n".join(rules + ["}"]))
             before = quiet_counts()
             require(http() == f"A:{receiver_sources[0]}", "default TCP receiver/source mismatch")
             require(udp() == f"A:{receiver_sources[0]}", "default UDP receiver/source mismatch")
             default = quiet_counts()
-            require(default[0] > before[0] and default[1] == before[1],
+            require(default[0] > before[0] and default[1:] == before[1:],
                     "default receiver counters mismatch")
             print(f"PASS default {kind}: TCP/UDP receiver A, source {receiver_sources[0]}", default)
 
@@ -312,12 +320,14 @@ table inet probe {
             upstream, _ = start(first, "dns-upstream", "dnsmasq", "--keep-in-foreground",
                                 "--no-resolv", "--no-hosts", "--bind-interfaces", "--pid-file=",
                                 "--listen-address=10.77.0.1", "--user=root", "--group=root",
-                                "--address=/route.test/" + TARGET)
+                                "--address=/route.test/" + TARGET,
+                                *(["--address=/third.test/" + THIRD_TARGET] if mode == "proxy3" else []))
             resolver, _ = start(client, "dns-client", "dnsmasq", "--keep-in-foreground",
                                 "--no-resolv", "--no-hosts", "--bind-interfaces", "--pid-file=",
                                 "--listen-address=127.0.0.1", "--user=root", "--group=root",
                                 "--server=10.77.0.1",
-                                "--nftset=/route.test/4#inet#probe#learned")
+                                "--nftset=/route.test/4#inet#probe#learned",
+                                *(["--nftset=/third.test/4#inet#probe#learned_third"] if mode == "proxy3" else []))
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 require(upstream.poll() is None and resolver.poll() is None,
@@ -336,10 +346,26 @@ table inet probe {
             require(http() == f"B:{receiver_sources[1]}", "dynamic TCP receiver/source mismatch")
             require(udp() == f"B:{receiver_sources[1]}", "dynamic UDP receiver/source mismatch")
             dynamic = quiet_counts()
-            require(dynamic[0] == before[0] and dynamic[1] > before[1],
+            require(dynamic[0] == before[0] and dynamic[1] > before[1]
+                    and dynamic[2:] == before[2:],
                     "dynamic receiver counters mismatch")
             print(f"PASS dynamic {kind}: TCP/UDP receiver B, source {receiver_sources[1]}", dynamic)
 
+            if mode == "proxy3":
+                answer = ns(client, "dig", "+short", "+time=2", "+tries=2",
+                            "@127.0.0.1", "third.test", "A")
+                require(answer.stdout.strip() == THIRD_TARGET, "third DNS answer mismatch")
+                ns(client, "nft", "get", "element", "inet", "probe",
+                   "learned_third", "{", THIRD_TARGET, "}")
+                before = quiet_counts()
+                require(http(THIRD_TARGET) == f"C:{receiver_sources[2]}",
+                        "third TCP receiver/source mismatch")
+                require(udp(THIRD_TARGET) == f"C:{receiver_sources[2]}",
+                        "third UDP receiver/source mismatch")
+                after = quiet_counts()
+                require(after[:2] == before[:2] and after[2] > before[2],
+                        "third receiver counters mismatch")
+                print("PASS third simultaneous proxy direction", after)
             ip(client, "route", "del", "default", "table", "100")
             before = quiet_counts()
             failed = ns(client, "curl", "--noproxy", "*", "-fsS", "--connect-timeout",
@@ -348,7 +374,16 @@ table inet probe {
             failed = ns(client, sys.executable, "-c", UDP_CLIENT, TARGET, check=False)
             require(failed.returncode != 0, "UDP unexpectedly succeeded after route removal")
             require(quiet_counts() == before, "receiver observed payload after route removal")
-            print("PASS selected route removal: TCP/UDP fail, neither receiver sees payload")
+            print("PASS selected route removal: TCP/UDP fail, no receiver sees payload")
+            if mode == "proxy3":
+                before = quiet_counts()
+                require(http(THIRD_TARGET) == f"C:{receiver_sources[2]}" and
+                        udp(THIRD_TARGET) == f"C:{receiver_sources[2]}",
+                        "unrelated direction failed after route removal")
+                after = quiet_counts()
+                require(after[:2] == before[:2] and after[2] > before[2],
+                        "unrelated direction receiver counters mismatch")
+                print("PASS third direction survives second route removal", after)
         except Exception:
             if client in created:
                 for command in (("ip", "addr"), ("ip", "rule"), ("ip", "route", "show", "table", "all"),

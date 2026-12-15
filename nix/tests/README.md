@@ -50,6 +50,7 @@ vpn-route-native-probe --backend proxy-wg
 vpn-route-native-probe --backend proxy
 vpn-route-native-probe --backend awg-proxy
 vpn-route-native-probe --backend proxy-awg
+vpn-route-native-probe --backend proxy3
 vpn-route-direct-probe
 poweroff
 ```
@@ -63,7 +64,9 @@ after interruption or failed cleanup. Do not copy real profiles into the guest.
 
 ## Evidence and boundaries
 
-All modes use the same two-direction test topology. AWG starts four foreground
+Pair modes use the same two-direction test topology. The proxy3 mode adds a
+third real TUN and independently DNS-learned destination/table; it also
+checks the third direction still works after the second route is removed. AWG starts four foreground
 amneziawg-go processes with globally unique UAPI names and non-default
 synthetic obfuscation parameters, waits for link/UAPI readiness and checks
 process and socket cleanup. Proxy modes use real sing-box Shadowsocks servers,
@@ -82,8 +85,8 @@ actual vopono daemon and unprivileged client, a synthetic uplink/receiver,
 native vopono NAT and test-only host/namespace firewall rules. It deliberately
 removes its namespace guard to demonstrate the risk of delegated host transit;
 never run this on a real host or real uplink. Fresh disposable VM required.
-This is not an integrated VPN + Direct scenario or production authorization. WG/AWG passed both manual and automated runs; newly added proxy/mixed modes,
-three proxies, Host Direct,
+This is not an integrated VPN + Direct scenario or production authorization. WG/AWG passed manual and automated runs; all seven pair modes passed native CI
+on c7e7ffeb537ae3927c74fe695e03c22815d47c85. The new three-proxy mode, Host Direct,
 active conntrack changes, IPv6, lifecycle, host forwarding/NAT, actual
 production admission and the full native matrix remain unverified.
 
