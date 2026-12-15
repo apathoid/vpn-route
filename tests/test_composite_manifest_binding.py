@@ -134,4 +134,35 @@ Endpoint = home.test:51820
         with self.assertRaisesRegex(RuntimeError, 'unsafe compiled VPN configuration'):
             priv.validate_compiled_config_files(plan['connections'], self.root, os.getuid()+1)
 
+
+    def test_three_files_bind_by_index_not_json_order(self):
+        plan = self.compile()
+        extra = self.root / 'px-2.json'
+        extra.write_text('{}')
+        extra.chmod(0o600)
+        plan['connections']['extra'] = {'kind': 'proxy', 'config': str(extra)}
+        ordered = json.loads(json.dumps(plan['connections'], sort_keys=True))
+        self.assertEqual(priv.validate_compiled_config_files(
+            ordered, self.root, os.getuid()), {'work': 0, 'personal': 1, 'extra': 2})
+
+    def test_three_files_reject_index_collision_across_backends(self):
+        plan = self.compile()
+        extra = self.root / 'px-1.json'
+        extra.write_text('{}')
+        extra.chmod(0o600)
+        plan['connections']['extra'] = {'kind': 'proxy', 'config': str(extra)}
+        with self.assertRaisesRegex(RuntimeError, 'missing or duplicated'):
+            priv.validate_compiled_config_files(plan['connections'], self.root, os.getuid())
+
+    def test_three_files_reject_noncanonical_or_out_of_range_index(self):
+        plan = self.compile()
+        for filename in ('px-02.json', 'px-3.json', 'px-2.conf'):
+            with self.subTest(filename=filename):
+                extra = self.root / filename
+                extra.write_text('{}')
+                extra.chmod(0o600)
+                plan['connections']['extra'] = {'kind': 'proxy', 'config': str(extra)}
+                with self.assertRaisesRegex(RuntimeError, 'unsafe compiled'):
+                    priv.validate_compiled_config_files(plan['connections'], self.root, os.getuid())
+
 if __name__ == '__main__': unittest.main()

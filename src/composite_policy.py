@@ -160,3 +160,41 @@ def normalize_routing(connections, routing):
         'domain_routes': {via: sorted(values) for via, values in canonical.items()},
         'direction_priority': priority,
     }
+
+
+def validate_normalized_routing(connections, policy):
+    """Independently rederive canonical routing from an untrusted manifest.
+
+    JSON object key order is irrelevant; explicit direction_priority carries
+    the original first-appearance order. Never accept caller-supplied native
+    identifiers. Connection metadata/coverage and actual native resources
+    are checked separately by their owners.
+    """
+    if (not isinstance(policy, dict)
+            or set(policy) != {'default', 'static_routes', 'domain_routes',
+                               'direction_priority'}):
+        raise ValueError('invalid normalized routing keys')
+    static = policy['static_routes']
+    domains = policy['domain_routes']
+    order = policy['direction_priority']
+    if (not isinstance(static, dict) or not isinstance(domains, dict)
+            or not isinstance(order, list) or len(order) > MAX_RULES
+            or any(not isinstance(via, str) for via in order)
+            or len(set(order)) != len(order)
+            or set(order) != set(static) | set(domains)):
+        raise ValueError('invalid normalized routing directions')
+    rules = []
+    for via in order:
+        rule = {'via': via}
+        for field, mapping in (('destinations', static), ('domains', domains)):
+            if via in mapping:
+                values = mapping[via]
+                if not isinstance(values, list) or not values:
+                    raise ValueError('empty or invalid normalized routing list')
+                rule[field] = values
+        rules.append(rule)
+    canonical = normalize_routing(connections, {'default': policy['default'],
+                                                'rules': rules})
+    if canonical != policy:
+        raise ValueError('noncanonical normalized routing')
+    return canonical

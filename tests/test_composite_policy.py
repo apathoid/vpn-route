@@ -127,6 +127,66 @@ class GeneralPolicyTests(unittest.TestCase):
         self.assertEqual(result['direction_priority'], [policy.HOST])
 
 
+class NormalizedManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.connections = {'personal': {}, 'work': {}, 'extra': {}}
+        self.rules = [
+            {'via': 'work', 'domains': ['work.example'],
+             'destinations': ['10.0.0.0/8']},
+            {'via': policy.HOST, 'domains': ['public.example']},
+            {'via': 'extra', 'domains': ['extra.example']},
+        ]
+        self.canonical = policy.normalize_routing(
+            self.connections, {'default': 'personal', 'rules': self.rules})
+
+    def test_roundtrip_sorted_json_preserves_explicit_order(self):
+        wire = json.loads(json.dumps(self.canonical, sort_keys=True))
+        self.assertEqual(policy.validate_normalized_routing(self.connections, wire),
+                         self.canonical)
+        self.assertEqual(wire['direction_priority'], ['work', policy.HOST, 'extra'])
+
+    def test_invalid_priorities_and_unknown_fields(self):
+        for changed in (
+                {'direction_priority': ['work', 'extra']},
+                {'direction_priority': ['work', policy.HOST, 'work']},
+                {'direction_priority': ['work', policy.HOST, []]},
+                {'direction_priority': ['work', policy.HOST, 'extra', 'missing']},
+                {'default': policy.HOST}, {'mark': 66}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                policy.validate_normalized_routing(self.connections,
+                                                   self.canonical | changed)
+
+    def test_rejects_noncanonical_lists_and_cross_direction_conflicts(self):
+        for changed in (
+                {'static_routes': {'work': ['10.1.2.3/8']}},
+                {'static_routes': {'work': ['10.0.0.0/8', '10.1.0.0/16']}},
+                {'static_routes': {'work': ['10.0.0.0/8'], 'extra': ['10.1.0.0/16']}},
+                {'domain_routes': {'work': ['WORK.EXAMPLE'], policy.HOST: ['public.example'],
+                                   'extra': ['extra.example']}},
+                {'domain_routes': {'work': ['work.example'], policy.HOST: [],
+                                   'extra': ['extra.example']}},
+                {'domain_routes': {'work': ['work.example'], policy.HOST: ['sub.work.example'],
+                                   'extra': ['extra.example']}}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                policy.validate_normalized_routing(self.connections,
+                                                   self.canonical | changed)
+
+    def test_proxy_address_allocation_across_octets_and_pool_end(self):
+        proxy = load('proxy_composite_contract')
+        for index, expected in ((0, '198.18.0.1/30'), (1, '198.18.0.5/30'),
+                                (63, '198.18.0.253/30'), (64, '198.18.1.1/30'),
+                                (16384, '198.19.0.1/30'), (32767, '198.19.255.253/30')):
+            with self.subTest(index=index):
+                config, iface, address = proxy.tunnel_config({}, index)
+                self.assertEqual(address, expected)
+                self.assertEqual(iface, f'vrpx{index}')
+                self.assertEqual(config['inbounds'][0]['address'], [address])
+                self.assertFalse(config['inbounds'][0]['auto_route'])
+        for bad in (-1, 32768, True, 1.0, '1'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                proxy.tunnel_config({}, bad)
+
+
 class GeneralDnsTests(unittest.TestCase):
     def setUp(self):
         self.connections = {

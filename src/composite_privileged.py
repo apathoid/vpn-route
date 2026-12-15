@@ -390,32 +390,40 @@ def preflight_dnsmasq(args):
 
 
 def validate_compiled_config_files(connections, directory, invoking_uid):
-    """Validate two distinct, owned compiled files independent of JSON key order.
+    """Validate owned compiled files independently of JSON key order.
 
-    The compiler assigns wg-0.conf/wg-1.conf in insertion order, but the
-    manifest is encoded with sort_keys=True. The runtime must not associate
-    those filenames with dictionary iteration order. Check membership and
-    uniqueness instead; still prohibit any other file or path redirection.
+    The legacy root entrypoint still admits exactly two roles. This bounded
+    file-binding check also supports future N-role manifests; it does not
+    authorize execution or establish immutable captured bytes by itself.
     """
+    if (not isinstance(connections, dict)
+            or not 1 <= len(connections) <= policy_contract_module().MAX_CONNECTIONS):
+        die('invalid compiled VPN configuration metadata')
     for peer in connections.values():
         if not isinstance(peer, dict) or peer.get('kind') not in ('wireguard', 'amneziawg', 'proxy'):
             die('invalid compiled VPN configuration metadata')
     seen = set()
-    for peer in connections.values():
-        if not isinstance(peer, dict) or not isinstance(peer.get('config'), str):
+    indices = {}
+    for role, peer in connections.items():
+        if not isinstance(peer.get('config'), str):
             die('invalid compiled VPN configuration metadata')
         conf = Path(peer['config'])
-        if (conf.parent != directory or not re.fullmatch(r'(?:wg-[01]\.conf|px-[01]\.json)',conf.name)
+        match = re.fullmatch(r'(wg|px)-(0|[1-9][0-9]{0,3})\.(conf|json)', conf.name)
+        if (conf.parent != directory or not match
+                or (match[1], match[3]) not in (('wg', 'conf'), ('px', 'json'))
+                or int(match[2]) >= len(connections)
                 or conf.name in seen or conf.is_symlink() or not conf.is_file()
                 or conf.stat().st_uid != int(invoking_uid)
                 or (conf.stat().st_mode & 0o777) != 0o600
                 or conf.stat().st_size > 65536):
             die('unsafe compiled VPN configuration')
-        if (peer['kind'] == 'proxy') != conf.name.startswith('px-'):
+        if (peer['kind'] == 'proxy') != (match[1] == 'px'):
             die('compiled VPN configuration kind/path mismatch')
         seen.add(conf.name)
-    if (len(seen) != 2 or {name.split('-')[1][0] for name in seen} != {'0', '1'}):
+        indices[role] = int(match[2])
+    if set(indices.values()) != set(range(len(connections))):
         die('missing or duplicated compiled VPN configuration')
+    return indices
 
 
 def cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_iface,

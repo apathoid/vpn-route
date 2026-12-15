@@ -375,10 +375,16 @@ def prepare_outbound(original, resolver):
     return obj, ip, obj['server_port'], network
 
 
+# Retain the existing benchmark-address pool and first two allocations.
+# The pool bounds address allocation, not admitted composite tunnel count.
+COMPOSITE_TUN_POOL = ipaddress.IPv4Network('198.18.0.0/15')
+
+
 def tunnel_config(outbound, index):
-    if index not in (0, 1):
+    if (type(index) is not int
+            or not 0 <= index < COMPOSITE_TUN_POOL.num_addresses // 4):
         raise ValueError('invalid composite proxy index')
-    address = f'198.18.0.{1 + index * 4}/30'
+    address = str(COMPOSITE_TUN_POOL.network_address + 1 + index * 4) + '/30'
     iface = f'vrpx{index}'
     config = {
         'log': {'level': 'warn', 'timestamp': True},
