@@ -3,18 +3,33 @@
 _vpn_route_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local -a previous=() candidates=()
-    local kind value description
+    local kind value description prefix=""
     local program_context=0 argument_context=0
     local -A seen=()
 
     if (( COMP_CWORD > 1 )); then
         previous=("${COMP_WORDS[@]:1:COMP_CWORD-1}")
     fi
+    # Bash may split '=' into separate COMP_WORDS (default wordbreaks).
+    # Normalize only the check --target value context; leave run argv alone.
+    if [[ "${previous[0]:-}" == check ]]; then
+        if [[ "$cur" == --target=* ]]; then
+            previous+=(--target)
+            cur="${cur#--target=}"
+            prefix="--target="
+        elif (( ${#previous[@]} >= 3 )) &&
+             [[ "${previous[-2]}" == --target && "${previous[-1]}" == "=" ]]; then
+            unset 'previous[-1]'
+        elif [[ "$cur" == "=" && "${previous[-1]:-}" == --target ]]; then
+            cur=""
+            prefix="="
+        fi
+    fi
     while IFS=$'\t' read -r kind value description; do
         case "$kind" in
             word)
                 if [[ "$value" == "$cur"* && ! -v seen["$value"] ]]; then
-                    candidates+=("$value")
+                    candidates+=("$prefix$value")
                     seen["$value"]=1
                 fi
                 ;;

@@ -1,0 +1,300 @@
+"""Disposable guest only: actual vpn-route/vopono, synthetic WG, receiver evidence.
+
+This is an investigative probe, not a Native Safety Gate. A failed or retained
+transition is evidence, not permission to remove a possibly foreign namespace.
+"""
+import http.server
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+USER = "vpnroute-test"
+PROFILE = Path("/var/lib/vpn-route-test/profiles")
+PEER = "c05-peer"
+URL = "http://10.77.0.1:18080/"
+DIRECT = "http://192.0.2.2:18080/"
+T0 = time.monotonic()
+children = []
+
+
+def emit(event, **fields):
+    print(json.dumps({"t": round(time.monotonic() - T0, 6), "event": event, **fields}), flush=True)
+
+
+def call(*args, input=None, check=True):
+    p = subprocess.run(args, input=input, text=True, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=25)
+    if check and p.returncode:
+        # Do not dump arbitrary arguments or command output (key setup).
+        raise RuntimeError(f"{args[0]} returned {p.returncode}")
+    return p
+
+
+def text(*args):
+    return call(*args).stdout.strip()
+
+
+def user(*args):
+    return ("runuser", "-u", USER, "--", *args)
+
+
+def names():
+    return {line.split()[0] for line in text("ip", "netns", "list").splitlines() if line}
+
+
+def snapshot(label):
+    ns = {}
+    for name in sorted(names()):
+        if not re.fullmatch(r"vo_vr[0-9a-f]{6}-u\d+", name):
+            continue
+        try:
+            st = Path("/run/netns", name).stat()
+        except FileNotFoundError:
+            ns[name] = {"race": "disappeared"}
+            continue
+        state = {"identity": [st.st_dev, st.st_ino]}
+        for k, cmd in {
+            "links": ("ip", "-n", name, "-j", "link", "show"),
+            "routes": ("ip", "-n", name, "-j", "route", "show"),
+            "guard": ("ip", "netns", "exec", name, "nft", "-j", "list", "table", "inet", "vpn_route_guard"),
+            "pids": ("ip", "netns", "pids", name),
+        }.items():
+            p = call(*cmd, check=False)
+            state[k] = {"rc": p.returncode, "value": p.stdout.strip()}
+        ns[name] = state
+    rules = call("nft", "-j", "list", "ruleset")
+    emit("inventory", label=label, namespaces=ns,
+         links=text("ip", "-j", "link", "show"), addresses=text("ip", "-j", "address", "show"),
+         routes=text("ip", "-j", "route", "show", "table", "all"),
+         nft=rules.stdout, processes=text("ps", "-eo", "pid,ppid,comm"),
+         native_status=call(*user("vopono", "list"), check=False).stdout)
+
+
+def launch(*args):
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, start_new_session=True)
+    children.append(p)
+    return p
+
+
+def observe(p, label, timeout=125):
+    # Sampling is deliberately bounded, not a production synchronization API.
+    # A polling interval cannot establish absence of a transient race.
+    deadline = time.monotonic() + timeout
+    last = None
+    while p.poll() is None:
+        current = sorted(names())
+        if current != last:
+            snapshot(label + ":change")
+            last = current
+        if time.monotonic() >= deadline:
+            raise RuntimeError(label + ": timed out")
+        time.sleep(.05)
+    out, _ = p.communicate(timeout=5)
+    emit("client-exit", label=label, code=p.returncode, output=out[-8000:])
+    snapshot(label + ":exit")
+    return p.returncode
+
+
+def settled(label, expected, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        actual = names()
+        if actual == expected:
+            snapshot(label + ":observed-name-set")
+            return True
+        time.sleep(.05)
+    snapshot(label + ":unconfirmed")
+    return False
+
+
+def run_case(label, *args, expected=0):
+    snapshot(label + ":before")
+    rc = observe(launch(*args), label)
+    emit("scenario", id=label, status="PASS" if rc == expected else "FAIL", rc=rc)
+    if rc != expected:
+        raise RuntimeError(label + ": unexpected command status")
+
+
+def setup(work):
+    # Refuse a reused/manual guest with unknown resources rather than clean it.
+    if names() or any(PROFILE.iterdir()):
+        raise RuntimeError("fresh disposable guest required")
+    call("ip", "netns", "add", PEER)
+    call("ip", "link", "add", "c05-host", "type", "veth", "peer", "name", "c05-under")
+    call("ip", "link", "set", "c05-under", "netns", PEER)
+    call("ip", "addr", "add", "192.0.2.1/24", "dev", "c05-host")
+    call("ip", "link", "set", "c05-host", "up")
+    def peer(*args):
+        return call("ip", "netns", "exec", PEER, *args)
+    peer("ip", "link", "set", "lo", "up")
+    peer("ip", "addr", "add", "192.0.2.2/24", "dev", "c05-under")
+    peer("ip", "link", "set", "c05-under", "up")
+    peer("ip", "link", "add", "wg-c05", "type", "wireguard")
+    peer("ip", "addr", "add", "10.77.0.1/24", "dev", "wg-c05")
+    server_key = text("wg", "genkey")
+    server_pub = call("wg", "pubkey", input=server_key+"\n").stdout.strip()
+    keyfile = work / "peer.key"
+    keyfile.write_text(server_key+"\n")
+    peer("wg", "set", "wg-c05", "private-key", str(keyfile), "listen-port", "51820")
+    keyfile.unlink()
+    owner = pwd.getpwnam(USER)
+    folder = PROFILE / "wireguard"
+    folder.mkdir(mode=0o700)
+    os.chown(folder, owner.pw_uid, owner.pw_gid)
+    for name, addr in (("a", "10.77.0.2"), ("b", "10.77.0.3")):
+        secret = text("wg", "genkey")
+        public = call("wg", "pubkey", input=secret+"\n").stdout.strip()
+        peer("wg", "set", "wg-c05", "peer", public, "allowed-ips", addr+"/32")
+        path = folder / (name+".conf")
+        path.write_text("[Interface]\nPrivateKey = "+secret+"\nAddress = "+addr+
+                        "/32\n[Peer]\nPublicKey = "+server_pub+
+                        "\nAllowedIPs = 0.0.0.0/0\nEndpoint = 192.0.2.2:51820\n")
+        path.chmod(0o600)
+        os.chown(path, owner.pw_uid, owner.pw_gid)
+    peer("ip", "link", "set", "wg-c05", "up")
+    # Independent HTTP receiver, including the underlay address for the
+    # negative direct-egress test. Logs only source, destination and nonce.
+    log = work / "receiver.jsonl"
+    receiver = launch("ip", "netns", "exec", PEER, sys.executable, __file__,
+                      "--receiver", str(log))
+    deadline = time.monotonic()+5
+    while not (work/"receiver.ready").exists():
+        if receiver.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("receiver not ready")
+        time.sleep(.05)
+    return log
+
+
+def receiver(path):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            with path.open("a") as f:
+                f.write(json.dumps({"source": self.client_address[0],
+                                    "destination": self.connection.getsockname()[0],
+                                    "path": self.path})+"\n")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+        def log_message(self, *args):
+            pass
+    with http.server.ThreadingHTTPServer(("0.0.0.0",18080), Handler) as server:
+        path.with_name("receiver.ready").touch()
+        server.serve_forever()
+
+
+def require_receiver(log, nonce, source):
+    events = [json.loads(l) for l in log.read_text().splitlines()]
+    matched = [e for e in events if e["path"] == "/"+nonce]
+    emit("egress", nonce=nonce, expected_source=source, observed=matched)
+    if not matched or any(e["source"] != source or e["destination"] != "10.77.0.1" for e in matched):
+        raise RuntimeError("incorrect or missing receiver evidence")
+
+
+def check(label, profile, log, probe=False):
+    args = user("env", "VPN_ROUTE_DEBUG_TIMING=1",
+                "VPN_ROUTE_PROBE_URL="+(URL+"startup" if probe else ""),
+                "vpn-route", "check", "-Nv", "--timeout", "5",
+                "--url", URL+label, profile)
+    run_case(label, *args)
+    require_receiver(log, label, "10.77.0."+("2" if profile == "a" else "3"))
+
+
+def explicit(log):
+    uid = pwd.getpwnam(USER).pw_uid
+    base = "vo_vr0c0501"
+    name = base+"-u"+str(uid)
+    # Same naming contract as production helper. Native create-only is NOT
+    # vpn-route admission; no application traffic is sent through this path.
+    run_case("B1-create", *user("vopono", "exec", "--firewall", "nftables",
+             "--disable-ipv6", "--custom-netns-name", base, "--protocol", "wireguard",
+             "--custom", str(PROFILE/"wireguard/a.conf"), "--create-netns-only", "true"))
+    if name not in names():
+        raise RuntimeError("B1 expected persistent namespace missing")
+    identity = Path("/run/netns", name).stat()
+    run_case("B1-attach", *user("vopono", "exec", "--existing-netns", name, "true"))
+    run_case("B1-keepalive", *user("vopono", "exec", "--existing-netns", name, "--keep-alive", "true"))
+    current = Path("/run/netns", name).stat()
+    if (current.st_dev,current.st_ino) != (identity.st_dev,identity.st_ino):
+        raise RuntimeError("B1 ownership changed; refusing stop")
+    run_case("B1-stop", *user("vopono", "stop", "--namespace", name))
+    if not settled("B1-stop", {PEER}):
+        raise RuntimeError("B1 name removal unconfirmed")
+    emit("scenario", id="B2/B3/B4", status="UNVERIFIED",
+         reason="guard/helper admission and abnormal explicit lifetime require separate review after B1")
+
+
+def main():
+    if os.geteuid() or not Path("/etc/vpn-route-native-test-vm").is_file() or \
+            text("systemd-detect-virt", "--vm") not in ("qemu","kvm"):
+        raise SystemExit("refusing outside disposable test VM")
+    if sys.argv[1:]:
+        if len(sys.argv) == 3 and sys.argv[1] == "--receiver":
+            receiver(Path(sys.argv[2]))
+            return
+        raise SystemExit("unknown arguments")
+    os.umask(0o077)
+    emit("environment", kernel=text("uname","-r"),
+         tools={cmd: {"path": os.path.realpath(shutil.which(cmd) or cmd),
+                      "version": call(cmd,*args,check=False).stdout.strip()}
+                for cmd,args in [("vopono",["--version"]),("wg",["--version"]),
+                                 ("awg",["--version"]),("sing-box",["version"]),
+                                 ("ip",["-Version"]),("nft",["--version"])]},
+         daemon=text("systemctl","show","vopono-daemon","-p","ExecStart","-p","MainPID"))
+    for args in (("exec","--help"),("stop","--help")):
+        emit("native-help", args=args, output=call(*user("vopono",*args),check=False).stdout)
+    with tempfile.TemporaryDirectory(prefix="c05-native-") as temp:
+        try:
+            log = setup(Path(temp))
+            snapshot("baseline")
+            check("N05-01", "a", log)
+            # Deliberately no extra settle before next sequential invocation.
+            check("N05-02", "b", log)
+            if not settled("sequential", {PEER}):
+                raise RuntimeError("sequential teardown unconfirmed")
+            check("N05-07-probe", "a", log, probe=True)
+            if not settled("probe", {PEER}):
+                raise RuntimeError("probe teardown unconfirmed")
+            # Direct underlay HTTP must not reach receiver through a VPN app.
+            run_case("guard-direct", *user("vpn-route","run","--isolated","a","--",
+                     "curl","--noproxy","*","-4","--max-time","3","-sS",DIRECT+"direct"), expected=28)
+            events = [json.loads(l) for l in log.read_text().splitlines()]
+            if any(e["path"]=="/direct" for e in events):
+                raise RuntimeError("unexpected direct egress")
+            if not settled("guard", {PEER}):
+                raise RuntimeError("guard teardown unconfirmed")
+            explicit(log)
+            emit("scenario", id="N05-03/04/05,N05-06-complete-resource-barrier", status="UNVERIFIED",
+                 reason="active application, shared and full completion/failure cases remain open")
+        except Exception as exc:
+            emit("blocked", reason=str(exc), status="FAIL")
+            try:
+                snapshot("failure")
+            except Exception as inventory:
+                emit("inventory-failure", reason=str(inventory))
+            raise
+        finally:
+            # Only processes created by this harness, not arbitrary namespace
+            # PIDs. Guest is disposable; do not force-delete residual native
+            # namespaces or attempt repair after uncertain ownership.
+            for p in reversed(children):
+                if p.poll() is None:
+                    os.killpg(p.pid, signal.SIGTERM)
+                    try:
+                        p.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(p.pid, signal.SIGKILL)
+                        p.wait(timeout=5)
+            emit("disposition", note="discard guest; no global cleanup, no host networking touched")
+
+
+if __name__ == "__main__":
+    main()

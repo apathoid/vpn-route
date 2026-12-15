@@ -20,3 +20,12 @@ C03 merged in [PR #2](https://github.com/apathoid/vpn-route/pull/2). See [C03 pl
 ## Deferred work
 
 Native backend/route/DNS/TTY/cleanup and subscription/REALITY acceptance, independent privileged boundary audit, coexistence with global VPN/NetworkManager, general runtime decomposition, additional architectures/protocols and release policy remain separate. Parallel shared checks, default jobs increase, and provider-aware scheduling are not authorized by C05. Preserve obligations in [native acceptance](NATIVE_ACCEPTANCE.md), [history](HISTORY.md) and product matrix.
+
+## C05-R1 — Review remediation and native testbench
+
+Baseline a96d977d6dd5f140c109cc5d807395fa9d94b162; C05R1-E01–E30 in matrix.
+Implement independent explicit-target integration/completion and an opt-in
+disposable NixOS VM using the actual installed runtime and synthetic peers.
+Compare guardian and explicit native lifetime; no production coordination or
+parallel executor until evidence and independent review. Native guest
+authorization does not extend to host networking. See [guest instructions](../../nix/tests/README.md).

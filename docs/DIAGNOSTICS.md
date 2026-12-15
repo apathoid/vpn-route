@@ -26,7 +26,7 @@ HTTP success demonstrates reachability of one URL under selected policy, not cor
 
 ## Groups and output
 
-Repeatable `--target PATH` selects a union of profiles/groups without changing positional path parsing. See [CLI](CLI.md#check) for ordering, deduplication and validation. Multiple explicit targets omit the single-selector persisted-results hint and retain full logical profile names.
+Repeatable `--target PATH` selects a union of profiles/groups without changing positional path parsing. See [CLI](CLI.md#check) for ordering, deduplication and validation. Multiple explicit targets execute sequentially in first-selection order, deduplicate overlaps, aggregate failures and omit the single-selector persisted-results hint and retain full logical profile names.
 
 Group name is common logical prefix under wireguard/, amneziawg/, proxy/ or routes/, including managed subscription prefix. Groups combine backends and arbitrary nested paths. Slash and space forms equivalent. Exact profile wins on collision unless --group; empty/nonexistent groups rejected. --ping-server cannot combine with --url or --shared. Ordinary HTTPS group check creates an isolated namespace per profile; shared mode may create a shared session per profile.
 

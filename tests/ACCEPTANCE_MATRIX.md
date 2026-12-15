@@ -178,3 +178,40 @@ These delivery criteria supplement A01–A38 and all C04 remediation coverage; s
 | C05-E75 | No persistent registry/recovery engine/resource scheduler/continual backend observation, unjustified privileges or layers | Architecture and diff review; hard stop if required |
 
 E51–E75 refine the original C05 contracts under the [authorized continuation](../docs/roadmap/C05_PARALLEL_VPN_CHECKS.md). All are UNVERIFIED at planning; a decision to stop establishes honest blocker evidence, not acceptance of parallel VPN. Native criteria require actual authorized experiments, not rootless substitutes. Reuse existing tests where they establish multiple criteria.
+
+## C05-R1 — review remediation and reproducible native testbench
+
+Evidence remains separate in STATUS and C05 implementation record. Native observations are not established by rootless CI.
+
+| ID | Contract |
+|---|---|
+| C05R1-E01 | 372 baseline test IDs retained |
+| C05R1-E02 | Production explicit-target flow |
+| C05R1-E03 | Dedup and first-selection order |
+| C05R1-E04 | Reset/persistence/supersession |
+| C05R1-E05 | Cancellation/no-save |
+| C05R1-E06 | Plain/dashboard |
+| C05R1-E07 | Historical grammar |
+| C05R1-E08 | Group completion |
+| C05R1-E09 | Bash completion |
+| C05R1-E10 | Zsh completion |
+| C05R1-E11 | C06 guest reuse |
+| C05R1-E12 | native-c05 target |
+| C05R1-E13 | VM-only harness |
+| C05R1-E14 | Synthetic credentials only |
+| C05R1-E15 | Real installed runtime/daemon |
+| C05R1-E16 | Actual versions |
+| C05R1-E17 | Guardian lifecycle |
+| C05R1-E18 | Client exit vs teardown |
+| C05R1-E19 | Explicit lifecycle |
+| C05R1-E20 | Guard/helper integration |
+| C05R1-E21 | Lifecycle boundaries or explicit unknowns |
+| C05R1-E22 | Concurrency or justified stop |
+| C05R1-E23 | Failure cases or blocker |
+| C05R1-E24 | Independent egress |
+| C05R1-E25 | Comparative decision |
+| C05R1-E26 | No prohibited production infrastructure |
+| C05R1-E27 | No parallel VPN admission |
+| C05R1-E28 | Runnable instructions |
+| C05R1-E29 | Exact-HEAD CI |
+| C05R1-E30 | Consolidated status |

@@ -2360,9 +2360,10 @@ def completion_suggestions(previous_words):
                 # Explicit values are complete logical paths, not separate
                 # positional components; include recursive directory groups.
                 choices = {}
+                groups_only = actions.get("--group") in used
                 for name in entries:
                     parts = name.split("/")
-                    for index in range(1, len(parts)+1):
+                    for index in range(1, len(parts) + (0 if groups_only else 1)):
                         key = "/".join(parts[:index])
                         choices[key] = "Profile or group"
                 return [("word", key, choices[key]) for key in sorted(choices)]

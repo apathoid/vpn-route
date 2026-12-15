@@ -10,6 +10,11 @@ _vpn-route() {
     if (( CURRENT > 2 )); then
         previous=("${(@)words[2,CURRENT-1]}")
     fi
+    # compset removes the option prefix from the completion match, so
+    # _describe inserts only the full logical path after the '='.
+    if [[ "${words[2]:-}" == check ]] && compset -P '--target='; then
+        previous+=(--target)
+    fi
     entries=("${(@f)$(command "$executable" __complete "${previous[@]}" 2>/dev/null)}")
     for line in "${entries[@]}"; do
         # __complete prints KIND<TAB>VALUE<TAB>DESCRIPTION.

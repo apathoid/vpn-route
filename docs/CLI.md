@@ -138,7 +138,7 @@ vpn-route check --target provider --target other/nested
 vpn-route check --group --target provider --target other
 ```
 
-Each `--target PATH` (or `--target=PATH`) resolves an exact profile first, otherwise a recursive group. `--group` forces every requested path to be a group. Do not mix positional and explicit paths. All paths must resolve before reset or runtime effects; duplicates and overlapping groups check each logical profile once, in first-selection order (members retain catalog order). Multiple explicit selections use aggregate exit semantics and omit the single-selector saved-results hint. Completion offers full paths after a separate `--target` and permits repetition. The historical `--t` timeout abbreviation remains accepted. Execution remains sequential; this does not enable C05 parallelism.
+Each `--target PATH` (or `--target=PATH`) resolves an exact profile first, otherwise a recursive group. `--group` forces every requested path to be a group. Do not mix positional and explicit paths. All paths must resolve before reset or runtime effects; duplicates and overlapping groups check each logical profile once, in first-selection order (members retain catalog order). Multiple explicit selections use aggregate exit semantics and omit the single-selector saved-results hint. Completion offers full paths after a separate or attached `--target` and permits repetition. The historical `--t` timeout abbreviation remains accepted. Execution remains sequential; this does not enable C05 parallelism.
 
 ## List and saved check results
 

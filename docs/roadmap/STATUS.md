@@ -4,7 +4,7 @@
 
 C01–C04 merged. C04 merge / C05 implementation baseline: [`e25fe42a4a73559064f70c3f5cc82338b4b2ecbc`](https://github.com/apathoid/vpn-route/commit/e25fe42a4a73559064f70c3f5cc82338b4b2ecbc), [PR #3](https://github.com/apathoid/vpn-route/pull/3). The user reported acceptance of C04 dashboard in the project discussion; this is not a claim that all inherited native scenarios or formal independent audits were completed. Original C04 pending wording and detailed intermediate/final evidence remain available in the [immutable merge STATUS](https://github.com/apathoid/vpn-route/blob/e25fe42a4a73559064f70c3f5cc82338b4b2ecbc/docs/roadmap/STATUS.md), indexed in [HISTORY](HISTORY.md).
 
-Active work: C05 — Parallel VPN Checks, branch `feature/parallel-checks`, scope C05.0–C05.8 with continuation C05-A/B/C, C05-E01–E75. See [active plan](IMPLEMENTATION_PLAN.md), [detailed plan](C05_PARALLEL_VPN_CHECKS.md) and [matrix](../../tests/ACCEPTANCE_MATRIX.md). C05.0 partial: native source investigation found subnet allocation and shared native table lifetime races; local forwarding GC correction with seven new rootless fixtures. No parallel admission, CLI/UI or worker implementation. See [C05 implementation record](C05_IMPLEMENTATION_RECORD.md) and [baseline test IDs](C05_BASELINE_TEST_IDS.txt). E01/E05 PARTIAL; remaining C05 criteria including E51–E75 UNVERIFIED. No native runs or comparative C05 benchmark.
+Active work: C05 — Parallel VPN Checks, branch `feature/parallel-checks`, scope C05.0–C05.8 with continuation C05-A/B/C, C05-E01–E75. See [active plan](IMPLEMENTATION_PLAN.md), [detailed plan](C05_PARALLEL_VPN_CHECKS.md) and [matrix](../../tests/ACCEPTANCE_MATRIX.md). C05.0 partial: native source investigation found subnet allocation and shared native table lifetime races; local forwarding GC correction with seven new rootless fixtures. Explicit target selection exists; no parallel admission or worker implementation. See [C05 implementation record](C05_IMPLEMENTATION_RECORD.md) and [baseline test IDs](C05_BASELINE_TEST_IDS.txt). E01/E05 PARTIAL; remaining C05 criteria including E51–E75 UNVERIFIED. No native runs or comparative C05 benchmark.
 
 ## Observed engineering evidence
 
@@ -18,8 +18,20 @@ Inherited real NixOS/native connectivity/egress, WG/AWG/sing-box (REALITY includ
 
 ## C05-A.0 continuation checkpoint
 
-Comparative source analysis is recorded in [implementation record](C05_IMPLEMENTATION_RECORD.md); neither existing guardian coordination nor explicit persistent native lifecycle has a proven safe narrow startup/teardown/owner-loss contract. No production runtime change, no parallel admission. Native Safety Gate BLOCKED/UNVERIFIED; native procedures added to the guide. Checkpoint and updated planning latest CI all three SUCCESS, regression 364/364 on both, including seven GC regressions. Earlier reported retry timeout cause not established. Independent repeatable explicit target selection implemented; candidate CI and selection tests still require exact-HEAD evidence. E01/E05/E52/E71 PARTIAL; E51/E75 source/diff evidence only pending review; other criteria UNVERIFIED. No comparative benchmark or native packet evidence.
+Comparative source analysis is recorded in [implementation record](C05_IMPLEMENTATION_RECORD.md); neither existing guardian coordination nor explicit persistent native lifecycle has a proven safe narrow startup/teardown/owner-loss contract. No production runtime change, no parallel admission. Native Safety Gate BLOCKED/UNVERIFIED; native procedures added to the guide. Checkpoint and updated planning latest CI all three SUCCESS, regression 364/364 on both, including seven GC regressions. Earlier reported retry timeout cause not established. Independent repeatable explicit target selection implemented; a96d977d6dd5f140c109cc5d807395fa9d94b162 had 372/372 tests and all three workflows SUCCESS (48611835775, 48611835605, 48611835761). E01/E05/E52/E71 PARTIAL; E51/E75 source/diff evidence only pending review; other criteria UNVERIFIED. No comparative benchmark or native packet evidence.
 
 ## Next action
 
 Planning continuation authorized on top of implementation checkpoint `8b3f15623151f1a86763a1b60bdb5043e3237712`; no runtime changes or new test evidence from planning. Follow C05-A.0 in the detailed plan: compare existing guardian and native explicit lifecycle before selecting a production solution. Record decision or blocker; reject any approach requiring persistent resource registry/recovery engine/resource-aware scheduling/continual native observation, local/upstream patches or new authority. Native Safety Gate is mandatory before exposing parallel VPN; if no approved environment or minimal safe approach, retain PARTIAL/UNVERIFIED and report. Verify exact checkpoint CI including reported regression retry; preserve baseline and GC tests. Independent CLI selection work may proceed. Then, only as supported, finish C05.1–8, benchmark and exact candidate evidence. No merge or default increase yet.
+
+## C05-R1 current checkpoint
+
+Authorized disposable NixOS VM only; no privileged networking on the host. C06
+test-only guest/workflow patterns reused from `8c1b2b2fbafe185614dcf5383ef8347b7b7221cb`; no C06 product changes.
+C05-R1 baseline IDs recorded (372), integration and completion fixtures added,
+opt-in native-c05 and manual guest implemented. Candidate CI and VM execution
+must be established for exact new HEAD. Initial probe covers selected N05 and
+B1 cases; N05-03/04/05, B2–B4, conditional concurrency and failure experiments
+remain open. Native Safety Gate BLOCKED; no production lifecycle or parallel
+executor changes. Next action: run native-c05 on KVM, inspect observations and
+failures, then extend only justified scenarios. See nix/tests/README.md.

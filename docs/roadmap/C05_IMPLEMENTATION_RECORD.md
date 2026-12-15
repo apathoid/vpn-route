@@ -66,3 +66,20 @@ A — existing guardian: src/cli.py tunnel_session starts daemon client and wait
 B — explicit native lifetime: [exec.rs:168–192](https://github.com/jamesmcm/vopono/blob/1d4d774f7e11e8132fbc080289f3964faa27276b/src/exec.rs#L168-L192) create-only writes lockfile, drops provider forwarder, marks persistent and detaches without application; [daemon.rs:580–595](https://github.com/jamesmcm/vopono/blob/1d4d774f7e11e8132fbc080289f3964faa27276b/src/daemon.rs#L580-L595) replies after detach. This is a candidate native setup response, not vpn-route helper guard readiness or exclusive ownership. Keep-alive persistence is marked late on ordinary child exit, not a crash contract. Explicit [stop](https://github.com/jamesmcm/vopono/blob/1d4d774f7e11e8132fbc080289f3964faa27276b/src/control.rs#L90-L157) marks stopping and terminates UID processes, may defer teardown to live handler, and checks name removal; [control.rs:288–340](https://github.com/jamesmcm/vopono/blob/1d4d774f7e11e8132fbc080289f3964faa27276b/src/control.rs#L288-L340) sends TERM then KILL, polls namespace inventory. Explicit stop is not a non-destructive completion barrier for existing apps. Detached namespaces may persist after owner loss; for non-WG, create-only uses native None setup before our helper installs guard. Do not admit apps into that intermediate state. No safe owner-loss cleanup, release of all conflicting resources or guard/egress contract demonstrated. The same allocation and NAT races remain. Replacing guardian with persistent lifetime would require additional ownership/recovery obligations unless experiments establish a narrow native solution.
 
 Decision: retain current sequential guardian runtime unchanged. Reject check-local/global whole-probe mutex, unconditional explicit stop, name-only polling, fixed sleeps, backend patch or new persistent recovery/control plane. Both approaches remain unselected for parallel production integration, not proven impossible in every environment. No coordination code or executor until C05-A.3. Source-supported critical sections and timing observations are not measured lock-hold durations or native leak proof. No approved host, Nix or checkout network; controlled experiment procedures in NATIVE_ACCEPTANCE. C05-A.0 PARTIAL (comparative source analysis done, native decision blocked), A.1/A.2/A.3 and parallel C05.1–8 UNVERIFIED. Independent selection uses repeatable --target, no change to legacy positional grammar/run/list, no new jobs flag. No PR or merge.
+
+## C05-R1 first testbench checkpoint
+
+Exact input SHA a96d977d6dd5f140c109cc5d807395fa9d94b162: static 48611835775,
+regression 48611835605 (372/372, 48.495s), distribution 48611835761, all SUCCESS.
+Captured 372 unique IDs in C05_R1_BASELINE_TEST_IDS.txt. C06 source inspected
+at `8c1b2b2fbafe185614dcf5383ef8347b7b7221cb`; common guest/manual guest and native workflow adapted, not C06
+functional code. Existing runtime/helper and GC unchanged. Completion now
+filters explicit group candidates and handles attached values in shell adapters.
+Integration fixtures drive production coordinator, persistence and cancellation.
+No local Nix/KVM or Git checkout access; no actual native observations yet.
+Test-only harness uses separate peer namespace and receiver, real package and
+daemon; records snapshots and source observations, not an atomic barrier.
+Initial isolated/sequential/probe and B1 scenarios are runnable, B2–B4 and
+shared/active/failure/collision/capacity/remote identity cases not yet implemented.
+Architecture decision remains C (insufficient evidence), not a confirmed
+impossibility or production design selection. No PR/merge.

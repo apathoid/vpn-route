@@ -10,19 +10,27 @@
     in {
       packages = forSystems (pkgs: let
         package = import ./nix/package.nix { inherit pkgs; };
-      in { default = package; vpn-route = package; });
+      in {
+        default = package; vpn-route = package;
+        # Opt-in native VM; not part of ordinary flake check.
+        native-c05 = import ./nix/tests/c05.nix { inherit pkgs; };
+      });
+      nixosConfigurations.vpn-route-test = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [ ./nix/tests/manual-vm.nix ];
+      };
       apps = forSystems (pkgs: let
         app = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/vpn-route"; };
       in { default = app; vpn-route = app; });
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ (python3.withPackages (ps: [ ps.rich ])) bash coreutils shellcheck git curl openssl jq ];
+          packages = with pkgs; [ (python3.withPackages (ps: [ ps.rich ])) bash zsh coreutils shellcheck git curl openssl jq ];
         };
       });
       checks = forSystems (pkgs: {
         package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         regression = pkgs.runCommand "vpn-route-regression" {
-          nativeBuildInputs = with pkgs; [ (python3.withPackages (ps: [ ps.rich ])) bash coreutils curl openssl jq ];
+          nativeBuildInputs = with pkgs; [ (python3.withPackages (ps: [ ps.rich ])) bash zsh coreutils curl openssl jq ];
         } ''
           cp -r ${./src} src
           cp -r ${./tests} tests

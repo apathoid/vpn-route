@@ -55,6 +55,66 @@ class DashboardTests(unittest.TestCase):
         diagnostic["digest"]=cli.profile_digest(cli.capture_profile(kind,source,entries))
         return 0 if name!="g/b" else 22
 
+    def test_explicit_selection_coordinator_reset_order_and_results(self):
+        with patch.object(cli, "run", side_effect=self.fake_run):
+            self.assertEqual(self.invoke("check", "g/c")[0], 0)
+        seen = []
+        def launch(argv, *, entries, diagnostic):
+            name = argv[1]
+            seen.append(name)
+            if len(seen) == 1:
+                self.assertEqual(set(self.store.read("vpn")), {"g/c"})
+            if name == "g/b":
+                raise ValueError("fixture expected profile error")
+            return self.fake_run(argv, entries=entries, diagnostic=diagnostic)
+        with patch.object(cli, "profiles", wraps=cli.profiles) as discovery, \
+             patch.object(cli, "run", side_effect=launch):
+            status, _, output = self.invoke("check", "--output", "plain", "--target", "g/b",
+                                             "--target", "g/a", "--target", "g/b")
+        discovery.assert_called_once_with()
+        self.assertEqual(seen, ["g/b", "g/a"])
+        self.assertEqual(status, 1)
+        rows = self.store.read("vpn")
+        self.assertEqual({key: row["outcome"] for key, row in rows.items()},
+                         {"g/a": "PASS", "g/b": "FAIL", "g/c": "PASS"})
+        self.assertIn("g/a", output)
+        self.assertIn("g/b", output)
+        self.assertNotIn("vpn-route list", output)
+
+    def test_explicit_selection_cancel_and_no_save(self):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            seen = []
+            def launch(argv, *, entries, diagnostic):
+                seen.append(argv[1])
+                if len(seen) == 2:
+                    signal.raise_signal(sig)
+                    self.fail("signal did not interrupt")
+                return self.fake_run(argv, entries=entries, diagnostic=diagnostic)
+            with patch.object(cli, "run", side_effect=launch):
+                status, _, output = self.invoke("check", "--target", "g/a", "--target", "g/b",
+                                                 "--target", "g/c")
+            self.assertEqual(status, 128 + sig)
+            self.assertEqual(seen, ["g/a", "g/b"])
+            self.assertEqual(set(self.store.read("vpn")), {"g/a"})
+            self.assertIn("interrupted", output.lower())
+        with patch.object(CheckStore, "__init__", side_effect=AssertionError("state accessed")), \
+             patch.object(cli, "run", side_effect=self.fake_run):
+            self.assertEqual(self.invoke("check", "-N", "--target", "g/a", "--target", "g/c")[0], 0)
+
+    def test_explicit_selection_overlap_and_supersession(self):
+        seen = []
+        def launch(argv, *, entries, diagnostic):
+            seen.append(argv[1])
+            if argv[1] == "g/b":
+                self.store.reset(["g/b"], "vpn")
+            return self.fake_run(argv, entries=entries, diagnostic=diagnostic)
+        with patch.object(cli, "run", side_effect=launch):
+            status, _, output = self.invoke("check", "--target", "g", "--target", "g/b", "--target", "g")
+        self.assertEqual(seen, ["g/a", "g/b", "g/c"])
+        self.assertEqual(status, 1)
+        self.assertEqual(set(self.store.read("vpn")), {"g/a", "g/c"})
+        self.assertIn("superseded", output)
+
     def test_exact_snapshot_and_offline_filters(self):
         path=self.profiles/"wireguard"/"g"/"a.conf"
         original=cli.profile_digest(cli.capture_bytes(path))

@@ -1,0 +1,35 @@
+# Disposable C05 lifecycle guest
+
+Test-only infrastructure adapted from C06's common/manual VM and workflow at
+`8c1b2b2fbafe185614dcf5383ef8347b7b7221cb`; no domain routing changes or C06 probe imported. The real installed module,
+helper and vopono daemon are used. Two synthetic WG client identities connect
+to a peer in an independent guest network namespace; the peer HTTP receiver
+records observed source and destination. The guest has a dedicated forward
+chain with default DROP. No host networking or credentials are used.
+
+```bash
+set -o pipefail
+nix build --no-update-lock-file --print-build-logs .#native-c05 2>&1 | tee c05-native.log
+```
+
+Use `--rebuild` for a fresh run if already cached. The Nix builder needs KVM.
+Missing KVM is a blocker, not PASS. Manual fresh VM (discard after each run):
+
+```bash
+nix build --no-update-lock-file .#nixosConfigurations.vpn-route-test.config.system.build.vm
+./result/bin/run-vpn-route-test-vm
+# Inside the guest only:
+vpn-route-c05-probe
+poweroff
+```
+
+The probe checks the VM marker, root and virtualization before changes, and
+refuses a reused guest with namespace/profile residue. It logs versions,
+monotonic snapshots, independent receiver observations and native CLI exits.
+Initial implementation investigates isolated and immediate sequential checks,
+optional startup probe, direct guard attempt, and native create/attach/keepalive/stop.
+Failure stops later dependent experiments; retain the entire log. Name removal
+and successful probes are observations, not a full completion barrier. Active
+application/shared, B2 guard integration, concurrent/fault and remote identity
+cases remain UNVERIFIED. No parallel product implementation. The manual guest
+has no host directories or port forwards; never deploy it as a host system.

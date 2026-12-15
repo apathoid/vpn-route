@@ -113,3 +113,61 @@ class CompletionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+    def test_explicit_target_shell_adapters(self):
+        folder = self.root / "wireguard" / "provider" / "nested"
+        folder.mkdir(parents=True)
+        (folder / "fi.conf").write_text("dummy")
+        (folder.parent / "de.conf").write_text("dummy")
+        (self.root / "wireguard" / "provider.conf").write_text("dummy")
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        wrapper = bindir / "vpn-route"
+        wrapper.write_text('#!' + shutil.which('bash') + '\nexec "' + os.sys.executable + '" "' + str(ROOT / 'cli.py') + '" "$@"\n')
+        wrapper.chmod(0o755)
+        env = dict(os.environ, PATH=str(bindir) + ':' + os.environ.get('PATH', ''))
+        adapter = ROOT.parent / "completions"
+        cases = [
+            ("check --target ''", {"provider", "provider/de", "provider/nested", "provider/nested/fi", "wrk"}),
+            ("check --target provider/", {"provider/de", "provider/nested", "provider/nested/fi"}),
+            ("check --target=provider/", {"--target=provider/de", "--target=provider/nested", "--target=provider/nested/fi"}),
+            ("check --target = provider/", {"provider/de", "provider/nested", "provider/nested/fi"}),
+            ("check --group --target ''", {"provider", "provider/nested"}),
+            ("check --target wrk --target provider/", {"provider/de", "provider/nested", "provider/nested/fi"}),
+            ("check --timeout 5 --target provider/", {"provider/de", "provider/nested", "provider/nested/fi"}),
+        ]
+        for words, expected in cases:
+            with self.subTest(words=words):
+                script = ('source "' + str(adapter / "vpn-route.bash") + '"\n'
+                          'COMP_WORDS=(vpn-route ' + words + ')\n'
+                          'COMP_CWORD=$((${#COMP_WORDS[@]}-1))\n'
+                          '_vpn_route_complete\nprintf "%s\\n" "${COMPREPLY[@]}"\n')
+                got = set(subprocess.check_output(["bash", "-c", script], env=env, text=True).splitlines())
+                if words == "check --target ''":
+                    self.assertTrue(expected <= got)
+                else:
+                    self.assertEqual(got, expected)
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh is not installed")
+    def test_explicit_target_zsh_adapter(self):
+        # Exercise the actual adapter in Zsh, capturing _describe input at the
+        # completion UI boundary. This is not an interactive ZLE/PTY test.
+        folder = self.root / "wireguard" / "provider"
+        folder.mkdir()
+        (folder / "fi.conf").write_text("dummy")
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        wrapper = bindir / "vpn-route"
+        wrapper.write_text('#!' + shutil.which('bash') + '\nexec "' + os.sys.executable + '" "' + str(ROOT / 'cli.py') + '" "$@"\n')
+        wrapper.chmod(0o755)
+        env = dict(os.environ, PATH=str(bindir) + ':' + os.environ.get('PATH', ''))
+        adapter = ROOT.parent / "completions" / "_vpn-route"
+        script = ('compdef() { :; }\n'
+                  'compset() { [[ "$words[CURRENT]" == --target=* ]]; }\n'
+                  '_describe() { printf "%s\\n" "${suggestions[@]}"; }\n'
+                  'words=(vpn-route check --group --target=pro)\nCURRENT=4\n'
+                  'source "' + str(adapter) + '"\n')
+        result = subprocess.check_output(["zsh", "-f", "-c", script], env=env, text=True)
+        self.assertIn("provider:Profile or group", result)
+        self.assertNotIn("provider/fi:", result)
