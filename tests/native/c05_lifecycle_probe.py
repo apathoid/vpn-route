@@ -580,6 +580,97 @@ def explicit(log):
          reason="additional guard backends and abnormal/concurrent explicit lifetime require separate evidence")
 
 
+def guardian_owner_loss(log):
+    # Exercise autonomous guardian/helper teardown with the admitted app
+    # still waiting on a test-only barrier, not an injected production hook.
+    owner = pwd.getpwnam(USER)
+    release = Path(owner.pw_dir) / "c05-loss-release"
+    result = Path(owner.pw_dir) / "c05-loss-result"
+    if release.exists() or result.exists():
+        raise RuntimeError("stale fault barrier")
+    script = ('curl --noproxy "*" -4fsS --max-time 5 "$1" || exit 1; '
+              'for i in $(seq 1 60); do [ -e "$2" ] && break; sleep 1; done; '
+              '[ -e "$2" ] || exit 2; '
+              'curl --noproxy "*" -4fsS --max-time 3 "$3"; vpn=$?; '
+              'wan=$(ip -o -4 route show default | awk \'{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}\'); '
+              'if [ -n "$wan" ]; then curl --interface "if!$wan" --noproxy "*" -4fsS --max-time 3 "$4"; direct=$?; '
+              'else direct=no-wan; fi; printf "%s %s\n" "$vpn" "$direct" > "$5"')
+    p = launch(*user("vpn-route", "run", "--isolated", "a", "--",
+                     "bash", "-c", script, "c05", URL+"loss-before",
+                     str(release), URL+"loss-after", DIRECT+"loss-direct", str(result)))
+    wait_receiver(log, "loss-before", "10.77.0.2", p)
+    records = []
+    for path in (RUNTIME / "vpn-route/isolated").glob("*.json"):
+        entry = json.loads(path.read_text())
+        if entry.get("profile") == "a" and type(entry.get("pid")) is int \
+                and descendant_of(entry["pid"], p.pid):
+            records.append(entry)
+    if len(records) != 1:
+        raise RuntimeError("isolated owner not uniquely identified")
+    entry = records[0]
+    pid, ticks, name = entry["pid"], entry["start_ticks"], entry["namespace"]
+    if not re.fullmatch(r"vo_vr[0-9a-f]{6}-u"+str(owner.pw_uid), name):
+        raise RuntimeError("unexpected isolated identity")
+    if Path(f"/proc/{pid}").stat().st_uid != owner.pw_uid or process_start(pid) != ticks:
+        raise RuntimeError("isolated owner identity changed")
+    identity = Path("/run/netns", name).stat()
+    snapshot("guardian-owner-loss:before")
+    fd = os.pidfd_open(pid)
+    try:
+        if process_start(pid) != ticks or not descendant_of(pid, p.pid):
+            raise RuntimeError("isolated owner changed before signal")
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        emit("fault", role="vpn-route-owner", pid=pid, start_ticks=ticks, signal="SIGKILL")
+    finally:
+        os.close(fd)
+    # Observe terminal guard DROP or disappearance, rather than trusting a
+    # caller-owned ready file or delaying the actual fail-closed transition.
+    deadline = time.monotonic() + 10
+    revocation = None
+    while time.monotonic() < deadline:
+        try:
+            current = Path("/run/netns", name).stat()
+        except FileNotFoundError:
+            revocation = "name-removed"
+            break
+        if (current.st_dev,current.st_ino) != (identity.st_dev,identity.st_ino):
+            raise RuntimeError("namespace identity changed during fault")
+        guard = call("ip", "netns", "exec", name, "nft", "-j", "list",
+                     "chain", "inet", "vpn_route_guard", "output", check=False)
+        if guard.returncode == 0 and "vpn-route:teardown" in guard.stdout:
+            revocation = "terminal-drop-observed"
+            break
+        time.sleep(.05)
+    emit("guard-revocation", value=revocation)
+    if revocation is None:
+        raise RuntimeError("owner-loss guard revocation unconfirmed")
+    snapshot("guardian-owner-loss:revoked")
+    release.touch()
+    deadline = time.monotonic() + 15
+    while not result.exists() and time.monotonic() < deadline:
+        time.sleep(.05)
+    # The app may have died during teardown; absence of its completion marker
+    # is not successful packet-level fault evidence.
+    if result.exists():
+        codes = result.read_text().split()
+        emit("fault-app-results", codes=codes)
+        if len(codes) != 2 or codes[0] not in ("6", "7", "28") or codes[1] not in ("6", "7", "28", "no-wan"):
+            raise RuntimeError("post-fault probe did not establish expected blocked traffic")
+    else:
+        emit("scenario", id="guardian-owner-loss-traffic", status="UNVERIFIED",
+             reason="application did not complete post-revocation probe")
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    if any(e["path"] in ("/loss-after", "/loss-direct") for e in events):
+        raise RuntimeError("traffic reached receiver after observed guard revocation")
+    observe(p, "guardian-owner-loss:owner-exit", timeout=10)
+    removed = settled("guardian-owner-loss", {PEER})
+    emit("scenario", id="guardian-owner-loss", status="OBSERVED",
+         revocation=revocation, post_fault_probe_completed=result.exists(),
+         namespace_removed=removed)
+    if not removed:
+        raise RuntimeError("owner-loss native cleanup unconfirmed; retain evidence")
+
+
 def main():
     if os.geteuid() or not Path("/etc/vpn-route-native-test-vm").is_file() or \
             text("systemd-detect-virt", "--vm") not in ("qemu","kvm"):
@@ -635,6 +726,7 @@ def main():
             emit("scenario", id="guard-direct", status="PASS", scope="healthy positive and blocked underlay HTTP")
             active_and_shared(log)
             explicit(log)
+            guardian_owner_loss(log)
             emit("scenario", id="N05-06-complete-resource-barrier", status="UNVERIFIED",
                  reason="observed snapshots do not prove complete atomic resource release")
         except Exception as exc:

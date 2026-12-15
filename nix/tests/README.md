@@ -50,3 +50,9 @@ merely contacting the peer's underlay IP through the intended WG tunnel is
 not evidence of direct egress. The B1 loss experiment uses a pidfd for the
 unique native client descended from its test wrapper and a harmless sleep
 application; no network request is sent in the guard-revoked namespace.
+
+The final conditional guardian owner-loss experiment uses the existing
+isolated registration and verifies UID, ancestry, PID start ticks and
+namespace inode before a pidfd SIGKILL. A test app attempts traffic only
+after observed guard revocation; missing completion is UNVERIFIED, not PASS.
+No residue is force-deleted. Failure stops subsequent experiments.
