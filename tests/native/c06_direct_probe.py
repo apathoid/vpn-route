@@ -154,17 +154,19 @@ def main():
         require(udp(target, check=False).returncode != 0, "unexpected UDP success")
         require(quiet_count(target) == before, "unexpected receiver packets")
 
-    def host_rules(source, index, delegated, vpn_transport=False):
+    def host_rules(source, index, delegated, vpn_transport=False, static=True):
         # Test-only host policy. The delegated variant is confined to a veth
         # ending in the synthetic receiver. Never apply it to a real uplink.
         dest = "" if delegated else "ip daddr " + STATIC
+        payload = (f'add rule inet {table} forward iif {index} oifname "{uplink}" ip saddr {source} {dest} counter accept'
+                   if delegated or static else "")
         transport = (f"add rule inet {table} forward iif {index} oifname {uplink} ip saddr {source} ip daddr {PEER_ADDR} udp dport 51820 counter accept\n"
                      f"add rule inet {table} forward iif {index} ip daddr {PEER_ADDR} counter drop") if vpn_transport else ""
         run("nft", "-f", "-", data=f"""
 flush chain inet {table} forward
 add rule inet {table} forward iif {index} ct status dnat drop
 {transport}
-add rule inet {table} forward iif {index} oifname "{uplink}" ip saddr {source} {dest} counter accept
+{payload}
 add rule inet {table} forward iifname "{uplink}" oif {index} ip daddr {source} ct state established,related counter accept
 """)
 
@@ -206,7 +208,7 @@ add rule inet direct_probe final ip daddr @learned drop
 add rule inet direct_probe final oifname "wgprobe" ip saddr 10.99.0.2 accept
 """)
 
-    def pbr_candidate(wan, gateway, source, index):
+    def pbr_candidate(wan, gateway, source, index, resolver):
         # Independent route and final guard constraints, not two copies of
         # DNS state. The actual default path is a kernel WG tunnel.
         wg_default(wan, gateway)
@@ -234,7 +236,11 @@ table inet direct_probe {{
         allow(STATIC)
         allow(DYNAMIC, "10.99.0.2")
         active = start_flow("10.99.0.2")
-        ns(client, "nft", "add", "element", "inet", "direct_probe", "learned", "{", DYNAMIC, "}")
+        answer = app("dig", "+short", "+time=2", "+tries=1", "@127.0.0.1",
+                     "integrated.direct.test", "A")
+        require(answer.stdout.strip() == DYNAMIC, "integrated native DNS answer mismatch")
+        ns(client, "nft", "get", "element", "inet", "direct_probe", "learned", "{", DYNAMIC, "}")
+        print("PASS integrated native DNS learning with real VPN default", flush=True)
         changed_flow(active, "vpn", HOST_ADDR)
         allow(DYNAMIC)
         active = start_flow(HOST_ADDR)
@@ -302,6 +308,28 @@ delete chain inet {table} test_dnat
         deny(UNLISTED)
         print("PASS wrong main default with intact final guard: no Direct fallback", flush=True)
         cip("route", "replace", "default", "dev", "wgprobe", "src", "10.99.0.2")
+        # The learned set belongs to the namespace, not to the resolver process.
+        resolver.terminate()
+        resolver.wait(timeout=5)
+        require(app("dig", "+short", "+time=1", "+tries=1", "@127.0.0.1",
+                    "lost.direct.test", "A", check=False).returncode != 0,
+                "DNS still responding after owned resolver stop")
+        allow(DYNAMIC)
+        allow(UNLISTED, "10.99.0.2")
+        print("PASS DNS process loss retains known Direct policy and VPN default", flush=True)
+        cip("link", "set", "wgprobe", "down")
+        deny(UNLISTED)
+        allow(DYNAMIC)
+        cip("link", "set", "wgprobe", "up")
+        cip("route", "replace", "default", "dev", "wgprobe", "src", "10.99.0.2")
+        allow(UNLISTED, "10.99.0.2")
+        print("PASS WG interface loss: no Direct fallback; independent Direct works", flush=True)
+        # Withdraw broad transit but keep the actual VPN transport exception.
+        host_rules(source, index, False, vpn_transport=True, static=False)
+        deny(DYNAMIC)
+        deny(STATIC)
+        allow(UNLISTED, "10.99.0.2")
+        print("PASS scoped host transit revoked: only pinned VPN transport remains", flush=True)
         host_rules(source, index, False, vpn_transport=True)
         # Remove the test-only WG interfaces before handing back to vopono.
         cip("link", "del", "wgprobe")
@@ -444,7 +472,7 @@ table inet {table} {{
             host_rules(source, host_index, False)
             deny(UNLISTED)
             print("PASS static host authorization restored", flush=True)
-            pbr_candidate(wan, gateway, source, host_index)
+            pbr_candidate(wan, gateway, source, host_index, resolver)
         except Exception:
             for command in (("ip", "netns", "list"), ("ip", "-j", "link"),
                             ("nft", "list", "ruleset"),

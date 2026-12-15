@@ -95,8 +95,13 @@ table inet probe {
                 ("current-no-daemon", ["--no-daemon"]),
                 ("foreground-drop", ["--keep-in-foreground", "--user=" + nobody.pw_name,
                                      "--group=" + group.gr_name]),
+                ("bounded-foreground", ["--keep-in-foreground", "--user=" + nobody.pw_name,
+                                        "--group=" + group.gr_name]),
             ):
-                resolver = start(label, *common, *options, "--listen-address=127.0.0.1",
+                bounded = label == "bounded-foreground"
+                prefix = ["setpriv", "--bounding-set=-all,+net_admin,+net_bind_service,+setuid,+setgid",
+                          "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs"] if bounded else []
+                resolver = start(label, *prefix, *common, *options, "--listen-address=127.0.0.1",
                                  "--server=127.0.0.2#1053",
                                  "--nftset=/probe.test/4#inet#probe#learned")
                 deadline = time.monotonic() + 10
@@ -110,7 +115,16 @@ table inet probe {
                     time.sleep(.1)
                 else:
                     raise RuntimeError(label + ": resolver unavailable")
-                print(label, "daemon", status(resolver.pid), flush=True)
+                credentials = status(resolver.pid)
+                print(label, "daemon", credentials, flush=True)
+                if bounded:
+                    require(f"Uid: {nobody.pw_uid} {nobody.pw_uid} {nobody.pw_uid} {nobody.pw_uid}" in credentials
+                            and f"Gid: {group.gr_gid} {group.gr_gid} {group.gr_gid} {group.gr_gid}" in credentials
+                            and "CapPrm: 0000000000001000" in credentials
+                            and "CapEff: 0000000000001000" in credentials
+                            and "CapBnd: 00000000000014c0" in credentials
+                            and "NoNewPrivs: 1" in credentials,
+                            "bounded foreground daemon credentials differ from contract")
                 for transport in ("udp", "tcp"):
                     ns("nft", "flush", "set", "inet", "probe", "learned")
                     extra = ["+tcp"] if transport == "tcp" else ["+notcp"]
@@ -122,6 +136,8 @@ table inet probe {
                                  "{", TARGET, "}", check=False).returncode == 0
                     print(f"OBSERVED {label} {transport}: answer=PASS nftset="
                           + ("PASS" if learned else "NOT_POPULATED"), flush=True)
+                    if bounded:
+                        require(learned, "bounded resolver did not populate nftset for " + transport)
                 # Hold a real TCP connection open while inspecting native child.
                 holder = start(label + "-tcp-holder", sys.executable, "-u", "-c",
                                "import socket,time; s=socket.create_connection(('127.0.0.1',53)); "
@@ -133,13 +149,21 @@ table inet probe {
                     if children:
                         break
                     time.sleep(.05)
+                checked_child = False
                 for child in children:
                     try:
-                        print(label, "TCP child", status(child), flush=True)
+                        child_status = status(child)
+                        print(label, "TCP child", child_status, flush=True)
+                        if bounded:
+                            require(child_status == credentials, "bounded child credentials differ")
+                            checked_child = True
                     except FileNotFoundError:
                         print(label, "TCP child exited before snapshot", flush=True)
                 if not children:
                     print(label, "TCP child not observed", flush=True)
+                if bounded:
+                    require(checked_child, "bounded TCP child not observed")
+                    print("PASS bounded foreground DNS UDP/TCP and daemon/child capabilities", flush=True)
                 stop(holder)
                 stop(resolver)
             print("DNS privilege observations complete (inspect per-mode results)")
