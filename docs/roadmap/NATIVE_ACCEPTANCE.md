@@ -53,3 +53,5 @@ VM only. Follow [guest instructions](../../nix/tests/README.md). Run
 checkout. Record exact SHA and full synthetic log. The native explicit name is
 now `vo_vr0c0501-uUID` (daemon appends UID); do not use vrtesta for helper
 integration. Initial B1 intentionally admits no network application; B2 WG helper admission/revocation and conditional native-client/guardian-owner loss experiments are prepared. None/composite and further conditional failure/concurrency cases remain unverified. The probe selects c05-host via the ordinary user vopono config, as the guest management NIC is not the synthetic underlay.
+
+Observed non-entering guardian/explicit results and comparative blocker: [implementation record](C05_IMPLEMENTATION_RECORD.md). Do not enter the subject namespace during a normal transition: diagnostic processes can influence native retention. Detailed subject inspection is reserved for failure diagnosis. Native gate remains blocked; normal success, one HTTP fault test and B2 WG do not establish safe concurrency or cleanup. Native active-stop identification was blocked before the signal/stop; rerun the corrected fixture if needed in a fresh guest.

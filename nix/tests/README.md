@@ -67,3 +67,5 @@ full in-namespace inspection is diagnostic after a failed experiment only.
 Peer-side counters in the separate synthetic peer namespace remain available.
 A previous intrusive observer may have contributed to the retained namespace;
 repeat without observer entry before classifying this as a product defect.
+
+Non-entering repeat: ordinary guardian scenarios and B2-WG scopes passed; owner SIGKILL blocked both tested HTTP paths but retained namespace/resources. Active explicit stop was blocked by fixture identification before fault/stop, not a native stop result. The matcher uses actual argv/comm, kernel UID, namespace identity and stable ticks rather than assuming a particular coreutils executable basename. See the [implementation record](../../docs/roadmap/C05_IMPLEMENTATION_RECORD.md) for exact tested revisions and remaining limitations. Native Safety Gate remains blocked.

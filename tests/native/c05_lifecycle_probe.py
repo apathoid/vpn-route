@@ -528,10 +528,22 @@ def explicit_active_stop(name, identity, uid):
             pid = int(value)
             try:
                 proc = Path("/proc", value)
-                if proc.stat().st_uid == uid and Path(os.readlink(proc/"exe")).name == "sleep":
-                    ticks = process_start(pid)
-                    if ticks is not None:
-                        matches.append((pid, ticks))
+                # Nix coreutils may use a multicall executable whose /proc
+                # exe basename is not "sleep"; actual argv/comm and kernel
+                # UID/namespace identity are the relevant observations.
+                ticks = process_start(pid)
+                status = (proc / "status").read_text().splitlines()
+                uids = next((line.split()[1:] for line in status
+                             if line.startswith("Uid:")), [])
+                argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                ns = (proc / "ns/net").stat()
+                if (ticks is not None and len(uids) == 4
+                        and all(int(value) == uid for value in uids)
+                        and (ns.st_dev, ns.st_ino) == (identity.st_dev, identity.st_ino)
+                        and (proc / "comm").read_text().strip() == "sleep"
+                        and len(argv) == 2 and os.path.basename(argv[0]) == b"sleep"
+                        and argv[1] == b"120" and process_start(pid) == ticks):
+                    matches.append((pid, ticks))
             except OSError:
                 continue
         if len(matches) == 1:

@@ -3,7 +3,7 @@
 ## C05 — Parallel VPN Checks & Minimal Backend Lifecycle Coordination (C05.0 PARTIAL; native blocker)
 
 - Working branch: `feature/parallel-checks`.
-- C05.0 [implementation record](C05_IMPLEMENTATION_RECORD.md): vopono source-supported subnet and shared table lifecycle races block parallel VPN admission. Scoped GC correction and explicit-target selection implemented; R1 tests and native research in progress. Follow the detailed plan's stop condition; resolve native ownership before enabling affected execution.
+- C05.0 [implementation record](C05_IMPLEMENTATION_RECORD.md): vopono source-supported subnet and shared table lifecycle races block parallel VPN admission. Scoped GC correction and explicit-target selection implemented; R1 shell/selection tests and comparative native research checkpoint documented; Native Safety Gate blocked by observed incomplete teardown and unresolved ownership. Follow the detailed plan's stop condition; resolve native ownership before enabling affected execution.
 - Implementation baseline: `e25fe42a4a73559064f70c3f5cc82338b4b2ecbc` (C04 merged in [PR #3](https://github.com/apathoid/vpn-route/pull/3)).
 - Scope C05.0–C05.8 with continuation C05-A/B/C, acceptance C05-E01–C05-E75; [authorized detailed plan](C05_PARALLEL_VPN_CHECKS.md), [single acceptance matrix](../../tests/ACCEPTANCE_MATRIX.md), [STATUS](STATUS.md).
 - Continue from implementation checkpoint `8b3f15623151f1a86763a1b60bdb5043e3237712`. First compare guardian-based and explicit native lifecycle in controlled experiments; record decision before production integration. Do not implement a persistent resource registry, recovery engine, resource-aware scheduler, continual backend observer or upstream/local patch. Stop if no minimal safe solution. Native Safety Gate precedes parallel VPN admission; the authorized disposable CI VM is available, not a waiver of actual native safety evidence. Independent CLI target selection and verified local fixes may proceed.
@@ -24,7 +24,7 @@ Native backend/route/DNS/TTY/cleanup and subscription/REALITY acceptance, indepe
 ## C05-R1 — Review remediation and native testbench
 
 Baseline a96d977d6dd5f140c109cc5d807395fa9d94b162; C05R1-E01–E30 in matrix.
-Independent explicit-target integration/completion and opt-in native VM implemented. Continue the non-entering guardian and independent explicit guest experiments; actual status/evidence in STATUS and implementation record.
+Independent explicit-target integration/completion and opt-in native VM implemented. Non-entering guardian and independent explicit guest experiments executed. Ordinary guardian and B2-WG scoped observations passed; owner-loss left resources and active-stop identification blocked. Decision C: stop production C05 until independent review of a minimal safe approach. Exact evidence and remaining conditional experiments in STATUS and implementation record.
 Compare guardian and explicit native lifetime; no production coordination or
 parallel executor until evidence and independent review. Native guest
 authorization does not extend to host networking. See [guest instructions](../../nix/tests/README.md).
