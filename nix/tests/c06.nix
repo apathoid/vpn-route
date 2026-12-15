@@ -17,6 +17,11 @@ pkgs.testers.runNixOSTest {
         print(output)
         if status != 0:
             failed.append(mode)
+    machine.wait_for_unit("vopono-daemon.service")
+    status, output = machine.execute("vpn-route-direct-probe")
+    print(output)
+    if status != 0:
+        failed.append("vopono-direct")
     assert not failed, f"Native feasibility failures: {failed}"
   '';
 }

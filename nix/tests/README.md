@@ -50,6 +50,7 @@ vpn-route-native-probe --backend proxy-wg
 vpn-route-native-probe --backend proxy
 vpn-route-native-probe --backend awg-proxy
 vpn-route-native-probe --backend proxy-awg
+vpn-route-direct-probe
 poweroff
 ```
 
@@ -76,8 +77,12 @@ report observed source IP and independent receive counters), then selected
 route removal with no packets at either receiver. It also checks cleanup.
 The final guard is a narrowly scoped experiment, not the production guard.
 dnsmasq runs as root in this probe; no production capability/drop claim.
-No vopono path is exercised by this probe; the installed service is only a
-starting point for future actual vopono tests. WG/AWG passed both manual and automated runs; newly added proxy/mixed modes,
+The tunnel probe does not exercise vopono. A separate Direct probe uses the
+actual vopono daemon and unprivileged client, a synthetic uplink/receiver,
+native vopono NAT and test-only host/namespace firewall rules. It deliberately
+removes its namespace guard to demonstrate the risk of delegated host transit;
+never run this on a real host or real uplink. Fresh disposable VM required.
+This is not an integrated VPN + Direct scenario or production authorization. WG/AWG passed both manual and automated runs; newly added proxy/mixed modes,
 three proxies, Host Direct,
 active conntrack changes, IPv6, lifecycle, host forwarding/NAT, actual
 production admission and the full native matrix remain unverified.

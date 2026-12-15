@@ -11,6 +11,15 @@ let
       exec python3 ${../../tests/native/c06_wireguard_probe.py} "$@"
     '';
   };
+  directProbe = pkgs.writeShellApplication {
+    name = "vpn-route-direct-probe";
+    runtimeInputs = with pkgs; [
+      python3 iproute2 nftables dnsmasq bind.dnsutils curl systemd util-linux vopono
+    ];
+    text = ''
+      exec python3 ${../../tests/native}/c06_direct_probe.py
+    '';
+  };
 in {
   environment.etc."vpn-route-native-test-vm".text = "Disposable vpn-route native test guest\n";
   boot.kernelModules = [ "wireguard" "tun" "nf_tables" "nf_conntrack" ];
@@ -22,7 +31,7 @@ in {
   };
   systemd.tmpfiles.rules = [ "d /var/lib/vpn-route-test/profiles 0700 vpnroute-test users -" ];
   environment.systemPackages = with pkgs; [
-    probe iproute2 nftables iptables wireguard-tools amneziawg-tools
+    probe directProbe iproute2 nftables iptables wireguard-tools amneziawg-tools
     amneziawg-go dnsmasq bind.dnsutils conntrack-tools tcpdump curl python3 jq
     vopono vpnRoute.singBox
   ];
