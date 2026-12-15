@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import select
 import shlex
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import tempfile
 import time
 import uuid
 
-from c06_wireguard_probe import PEER, UDP_CLIENT, require, run
+from c06_wireguard_probe import FLOW_CLIENT, PEER, UDP_CLIENT, require, run
 
 STATIC = "203.0.113.10"
 DYNAMIC = "203.0.113.11"
@@ -72,12 +73,49 @@ def main():
             time.sleep(0.1)
         raise RuntimeError(f"{log.name} not ready")
 
+    def app_argv(*args):
+        return ["ip", "netns", "exec", client, "setpriv", "--reuid",
+                str(user.pw_uid), "--regid", str(user.pw_gid), "--clear-groups",
+                "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
+                "--no-new-privs", *args]
+
     def app(*args, **kw):
-        # Exercise as an ordinary app without capability to change routing.
-        return ns(client, "setpriv", "--reuid", str(user.pw_uid), "--regid",
-                  str(user.pw_gid), "--clear-groups", "--bounding-set=-all",
-                  "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
-                  *args, **kw)
+        return run(*app_argv(*args), **kw)
+
+    def sample_flow(proc):
+        require(proc.poll() is None, "active Direct flow client exited")
+        proc.stdin.write("sample\n")
+        proc.stdin.flush()
+        require(bool(select.select([proc.stdout], [], [], 8)[0]), "active Direct flow sample timeout")
+        return json.loads(proc.stdout.readline())
+
+    def start_flow(expected):
+        log = directory / ("active-" + uuid.uuid4().hex[:6] + ".log")
+        with log.open("w") as stream:
+            proc = subprocess.Popen(app_argv(sys.executable, "-u", "-c", FLOW_CLIENT, DYNAMIC),
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=stream, text=True)
+        processes.append(proc)
+        logs.append(log)
+        require(sample_flow(proc) == {"tcp": "DIRECT:" + expected,
+                                      "udp": "DIRECT:" + expected},
+                "initial persistent flow did not reach expected path")
+        return proc
+
+    def changed_flow(proc, old_path, expected):
+        before = quiet_count(DYNAMIC, old_path)
+        result = sample_flow(proc)
+        after = quiet_count(DYNAMIC, old_path)
+        require(after == before, "old source observed after Direct reclassification")
+        require(all(value is None or value == "DIRECT:" + expected
+                    for value in result.values()), "active flow wrong source")
+        print("PASS active Direct flow reclassification", old_path, result, before, after, flush=True)
+        proc.stdin.write("stop\n")
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+        require(proc.returncode == 0, "persistent Direct flow client failed")
+        proc.stdin.close()
+        proc.stdout.close()
 
     def tcp(target, check=True):
         return app("curl", "--noproxy", "*", "-fsS", "--connect-timeout", "2",
@@ -86,17 +124,17 @@ def main():
     def udp(target, check=True):
         return app(sys.executable, "-c", UDP_CLIENT, target, check=check)
 
-    def count(target):
-        out = ns(peer, "nft", "-j", "list", "counter", "inet", "receive",
-                 "p" + target.rsplit(".", 1)[1])
+    def count(target, path=None):
+        name = "p" + target.rsplit(".", 1)[1] + ("_" + path if path else "")
+        out = ns(peer, "nft", "-j", "list", "counter", "inet", "receive", name)
         return next(x["counter"]["packets"] for x in json.loads(out.stdout)["nftables"]
                     if "counter" in x)
 
-    def quiet_count(target):
-        old = count(target)
+    def quiet_count(target, path=None):
+        old = count(target, path)
         for _ in range(10):
             time.sleep(0.5)
-            new = count(target)
+            new = count(target, path)
             if old == new:
                 return new
             old = new
@@ -195,11 +233,22 @@ table inet direct_probe {{
         allow(UNLISTED, "10.99.0.2")
         allow(STATIC)
         allow(DYNAMIC, "10.99.0.2")
+        active = start_flow("10.99.0.2")
+        ns(client, "nft", "add", "element", "inet", "direct_probe", "learned", "{", DYNAMIC, "}")
+        changed_flow(active, "vpn", HOST_ADDR)
+        allow(DYNAMIC)
+        active = start_flow(HOST_ADDR)
+        ns(client, "nft", "delete", "element", "inet", "direct_probe", "learned", "{", DYNAMIC, "}")
+        changed_flow(active, "direct", "10.99.0.2")
+        allow(DYNAMIC, "10.99.0.2")
         ns(client, "nft", "add", "element", "inet", "direct_probe", "learned", "{", DYNAMIC, "}")
         allow(DYNAMIC)
         print("PASS integrated WG default, static Direct, learned PBR Direct", flush=True)
 
-        ns(client, "nft", "delete", "chain", "inet", "direct_probe", "final")
+        ns(client, "nft", "-f", "-", data="""
+flush chain inet direct_probe final
+delete chain inet direct_probe final
+""")
         allow(UNLISTED, "10.99.0.2")
         allow(DYNAMIC)
         before = quiet_count(UNLISTED)
@@ -209,7 +258,35 @@ table inet direct_probe {{
         require(denied.returncode != 0 and quiet_count(UNLISTED) == before,
                 "bound WAN socket bypassed independent routing constraint")
         print("PASS final guard loss: unlisted traffic still WG; bound WAN TCP blocked", flush=True)
+        # Real reachable host listener; deny INPUT independently of namespace guard.
+        host_service, host_log = start("host-input", [sys.executable, "-u", "-c",
+                                                      PEER, gateway, "HOST"])
+        ready(host_service, host_log)
+        require(run("curl", "--noproxy", "*", "-fsS", "--max-time", "3",
+                    f"http://{gateway}:18080").stdout.startswith("HOST:"),
+                "host listener positive control failed")
+        require(run(sys.executable, "-c", UDP_CLIENT, gateway).stdout.startswith("HOST:"),
+                "host UDP listener positive control failed")
+        require(tcp(gateway, check=False).returncode != 0 and
+                udp(gateway, check=False).returncode != 0,
+                "host-local listener reachable after namespace guard loss")
+        print("PASS independent host INPUT denial with guard absent and live listener", flush=True)
         final_guard(wan, source)
+        # Host-side translation to an unlisted peer destination must not
+        # silently convert an authorized static Direct flow.
+        run("nft", "-f", "-", data=f"""
+add chain inet {table} test_dnat {{ type nat hook prerouting priority -100; policy accept; }}
+add rule inet {table} test_dnat iif {index} ip daddr {STATIC} tcp dport 18080 dnat ip to {UNLISTED}
+add rule inet {table} test_dnat iif {index} ip daddr {STATIC} udp dport 18081 dnat ip to {UNLISTED}
+""")
+        before = quiet_count(UNLISTED)
+        deny(STATIC)
+        require(quiet_count(UNLISTED) == before, "host DNAT leaked to unlisted receiver")
+        run("nft", "-f", "-", data=f"""
+flush chain inet {table} test_dnat
+delete chain inet {table} test_dnat
+""")
+        print("PASS host DNAT blocked at independent FORWARD boundary", flush=True)
         ns(client, "nft", "flush", "chain", "inet", "direct_probe", "classify")
         deny(DYNAMIC)
         print("PASS classifier loss with learned set/guard intact: no wrong VPN", flush=True)
@@ -272,12 +349,15 @@ table inet direct_probe {{
                 routes.append(target)
                 proc, log = start("receiver-" + target.rsplit(".", 1)[1],
                                   ["ip", "netns", "exec", peer, sys.executable,
-                                   "-u", "-c", PEER, target, "DIRECT"])
+                                   "-u", "-c", PEER, target, "DIRECT", "keepalive"])
                 ready(proc, log)
             rules = ["table inet receive {"]
             for target in (STATIC, DYNAMIC, UNLISTED):
                 rules.append("counter p" + target.rsplit(".", 1)[1] + " {}")
+            rules.extend(["counter p11_vpn {}", "counter p11_direct {}"])
             rules.append("chain input { type filter hook input priority filter; policy accept;")
+            rules.extend([f"ip daddr {DYNAMIC} ip saddr 10.99.0.2 meta l4proto {{ tcp, udp }} counter name p11_vpn",
+                          f"ip daddr {DYNAMIC} ip saddr {HOST_ADDR} meta l4proto {{ tcp, udp }} counter name p11_direct"])
             for target in (STATIC, DYNAMIC, UNLISTED):
                 rules.append(f"ip daddr {target} meta l4proto {{ tcp, udp }} counter name p"
                              + target.rsplit(".", 1)[1])
@@ -316,7 +396,7 @@ table inet {table} {{
                              if x["ifindex"] == host_index)
             print("native WAN", wan, source, gateway, "host", host_link["ifname"], flush=True)
             print(run("nft", "list", "table", "inet", "vopono_nat").stdout, flush=True)
-            run("nft", "add", "rule", "inet", table, "input", "iif", str(host_index), "drop")
+            run("nft", "add", "rule", "inet", table, "input", "iif", str(host_index), "counter", "drop")
             local_rules(wan, source)
             host_rules(source, host_index, False)
             allow(STATIC)

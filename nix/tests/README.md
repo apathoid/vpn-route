@@ -89,7 +89,8 @@ removes its namespace guard to demonstrate the risk of delegated host transit;
 never run this on a real host or real uplink. Fresh disposable VM required.
 The second Direct phase adds a real WG default, separate marked Direct table
 and same-set final guard, and exercises individual guard/classifier/route
-failures and bound WAN TCP. This is an experimental candidate, not production
+failures, bound WAN TCP, host-local live listener denial, host DNAT denial,
+and persistent TCP/UDP in both direction changes with receiver source counters. This is an experimental candidate, not production
 authorization or proof of all host/namespace failure combinations. WG/AWG passed manual and automated runs; all seven pair modes passed native CI
 on c7e7ffeb537ae3927c74fe695e03c22815d47c85. The three-proxy mode passed native CI on 8c0648e78d82509c66f607e5f296174ae76da549
 (overall run failed only at Direct setup). The active-flow mode keeps TCP/UDP
