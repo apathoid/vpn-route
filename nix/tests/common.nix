@@ -7,6 +7,7 @@ let
     runtimeInputs = with pkgs; [
       python3 iproute2 wireguard-tools amneziawg-tools amneziawg-go nftables dnsmasq bind.dnsutils curl systemd util-linux procps
     ];
+    runtimeEnv.C05_PRIVILEGED = vpnRoute.privilegedCommand;
     text = ''
       exec python3 ${../../tests/native/c05_lifecycle_probe.py} "$@"
     '';

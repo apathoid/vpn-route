@@ -39,4 +39,6 @@ with patch.object(cli,"tunnel_session",side_effect=tunnel), \
      patch.object(cli,"isolated_registration",return_value=contextlib.nullcontext()), \
      patch.object(cli,"session_alive",return_value=True), \
      patch.object(cli.subprocess,"Popen",side_effect=spawn):
-    sys.exit(cli.main(["check","--output","dashboard","g"]))
+    selection = (["--target", "g/a", "--target", "g/b", "--target", "g/c"]
+                 if os.environ.get("C05_EXPLICIT_TARGETS") == "1" else ["g"])
+    sys.exit(cli.main(["check", "--output", "dashboard", *selection]))

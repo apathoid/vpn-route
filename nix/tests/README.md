@@ -30,6 +30,6 @@ Initial implementation investigates isolated and immediate sequential checks,
 optional startup probe, direct guard attempt, active run with independent check,
 shared reattach/idle/stop, and native create/attach/keepalive/stop.
 Failure stops later dependent experiments; retain the entire log. Name removal
-and successful probes are observations, not a full completion barrier. B2 guard integration, controlled native transition overlap/fault and remote identity
+and successful probes are observations, not a full completion barrier. B2 WG guard admission/revocation prepared, None/composite integration and controlled native transition overlap/fault and remote identity
 cases remain UNVERIFIED. No parallel product implementation. The manual guest
 has no host directories or port forwards; never deploy it as a host system.

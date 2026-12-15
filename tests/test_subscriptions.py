@@ -1056,6 +1056,44 @@ H4 = 456789""").replace("wg.example","awg.example")
         self.assertNotIn("provider/one", cli.profiles())
         self.assertNotIn("provider/two", cli.profiles())
 
+    def test_explicit_mixed_selection_retains_managed_composite_and_manual_snapshots(self):
+        self.add()
+        (self.profiles / "wireguard").mkdir()
+        manual = self.profiles / "wireguard" / "wrk.conf"
+        manual.write_text("[Peer]\nEndpoint = initial.invalid:51820\n")
+        route = self.profiles / "routes" / "split.json"
+        route.write_text(json.dumps({"version": 1, "connections":
+                                    {"work": "wrk", "personal": "provider/two"}}))
+        initial = cli.profiles()
+        managed = cli.profile_digest(initial["provider/two"][1])
+        seen = {}
+        @contextlib.contextmanager
+        def tunnel(name, kind, captured, owner, **kwargs):
+            seen[name] = cli.profile_digest(captured)
+            if name == "provider/one":
+                self.fetch.return_value = FEED.replace(b"synthetic-password", b"rotated-password")
+                self.assertEqual(self.invoke("update", "provider")[0], 0)
+                manual.write_text("[Peer]\nEndpoint = changed.invalid:51820\n")
+            elif name == "split":
+                self.assertEqual(cli.profile_digest(captured.dependencies["provider/two"][1]), managed)
+                self.assertEqual(cli.profile_digest(captured.dependencies["wrk"][1]),
+                                 cli.profile_digest(cli.capture_bytes(manual)))
+                self.assertEqual(self.invoke("remove", "provider")[0], 0)
+            yield {"namespace": "fixture"}
+        with mock.patch.object(cli, "profiles", wraps=cli.profiles) as discover, \
+             mock.patch.object(cli, "tunnel_session", side_effect=tunnel), \
+             mock.patch.object(cli, "isolated_registration", return_value=contextlib.nullcontext()), \
+             mock.patch.object(cli, "app_command", side_effect=lambda app, *args, **kwargs: app), \
+             mock.patch.object(cli, "run_user_application", return_value=0):
+            self.assertEqual(cli.main(["check", "--target", "provider/one", "--target", "split",
+                                       "--target", "provider/two", "--target", "wrk"]), 0)
+        discover.assert_called_once_with()
+        self.assertEqual(list(seen), ["provider/one", "split", "provider/two", "wrk"])
+        self.assertEqual(seen["provider/two"], managed)
+        self.assertEqual(seen["wrk"], cli.profile_digest(cli.capture_bytes(manual)))
+        from check_state import CheckStore
+        self.assertEqual({k:v["digest"] for k,v in CheckStore(self.profiles).read("vpn").items()}, seen)
+
     def test_manager_rejects_changed_snapshot_before_tunnel(self):
         self.add()
         name = "provider/one"

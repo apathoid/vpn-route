@@ -2,8 +2,8 @@
 # share/bash-completion/completions/vpn-route.
 _vpn_route_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local -a previous=() candidates=()
-    local kind value description prefix=""
+    local -a previous=() candidates=() normalized=()
+    local kind value description token prefix=""
     local program_context=0 argument_context=0
     local -A seen=()
 
@@ -17,13 +17,18 @@ _vpn_route_complete() {
             previous+=(--target)
             cur="${cur#--target=}"
             prefix="--target="
-        elif (( ${#previous[@]} >= 3 )) &&
-             [[ "${previous[-2]}" == --target && "${previous[-1]}" == "=" ]]; then
-            unset 'previous[-1]'
         elif [[ "$cur" == "=" && "${previous[-1]:-}" == --target ]]; then
             cur=""
             prefix="="
         fi
+        for token in "${previous[@]}"; do
+            if [[ "$token" == "=" ]] && (( ${#normalized[@]} > 0 )) &&
+               [[ "${normalized[-1]}" == --target ]]; then
+                continue
+            fi
+            normalized+=("$token")
+        done
+        previous=("${normalized[@]}")
     fi
     while IFS=$'\t' read -r kind value description; do
         case "$kind" in

@@ -52,5 +52,4 @@ VM only. Follow [guest instructions](../../nix/tests/README.md). Run
 `nix build --no-update-lock-file --print-build-logs .#native-c05` from the C05
 checkout. Record exact SHA and full synthetic log. The native explicit name is
 now `vo_vr0c0501-uUID` (daemon appends UID); do not use vrtesta for helper
-integration. Initial B1 intentionally admits no network application; B2 guard
-integration and conditional failure/concurrency experiments remain unverified.
+integration. Initial B1 intentionally admits no network application; B2 WG helper admission/revocation is prepared; None/composite and conditional failure/concurrency experiments remain unverified.

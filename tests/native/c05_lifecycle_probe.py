@@ -10,6 +10,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -23,10 +24,15 @@ URL = "http://10.77.0.1:18080/"
 DIRECT = "http://192.0.2.2:18080/"
 T0 = time.monotonic()
 children = []
+secrets = []
+RUNTIME = Path('/run/c05-native-user')
 
 
 def emit(event, **fields):
-    print(json.dumps({"t": round(time.monotonic() - T0, 6), "event": event, **fields}), flush=True)
+    line = json.dumps({"t": round(time.monotonic() - T0, 6), "event": event, **fields})
+    for secret in secrets:
+        line = line.replace(secret, "[REDACTED]")
+    print(line, flush=True)
 
 
 def call(*args, input=None, check=True):
@@ -43,7 +49,7 @@ def text(*args):
 
 
 def user(*args):
-    return ("runuser", "-u", USER, "--", *args)
+    return ("runuser", "-u", USER, "--", "env", "XDG_RUNTIME_DIR="+str(RUNTIME), *args)
 
 
 def names():
@@ -78,9 +84,11 @@ def snapshot(label):
          native_status=call(*user("vopono", "list"), check=False).stdout)
 
 
-def launch(*args):
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+def launch(*args, stdin=None):
+    log = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+    p = subprocess.Popen(args, stdin=stdin, stdout=log, stderr=subprocess.STDOUT,
                          text=True, start_new_session=True)
+    p.probe_log = log
     children.append(p)
     return p
 
@@ -98,7 +106,9 @@ def observe(p, label, timeout=125):
         if time.monotonic() >= deadline:
             raise RuntimeError(label + ": timed out")
         time.sleep(.05)
-    out, _ = p.communicate(timeout=5)
+    p.wait(timeout=5)
+    p.probe_log.seek(0)
+    out = p.probe_log.read()
     emit("client-exit", label=label, code=p.returncode, output=out[-8000:])
     snapshot(label + ":exit")
     return p.returncode
@@ -119,7 +129,7 @@ def settled(label, expected, timeout=15):
 def run_case(label, *args, expected=0):
     snapshot(label + ":before")
     rc = observe(launch(*args), label)
-    emit("scenario", id=label, status="PASS" if rc == expected else "FAIL", rc=rc)
+    emit("command-result", id=label, status="PASS" if rc == expected else "FAIL", rc=rc)
     if rc != expected:
         raise RuntimeError(label + ": unexpected command status")
 
@@ -144,17 +154,21 @@ def setup(work):
     peer("ip", "link", "add", "wg-c05", "type", "wireguard")
     peer("ip", "addr", "add", "10.77.0.1/24", "dev", "wg-c05")
     server_key = text("wg", "genkey")
+    secrets.append(server_key)
     server_pub = call("wg", "pubkey", input=server_key+"\n").stdout.strip()
     keyfile = work / "peer.key"
     keyfile.write_text(server_key+"\n")
     peer("wg", "set", "wg-c05", "private-key", str(keyfile), "listen-port", "51820")
     keyfile.unlink()
     owner = pwd.getpwnam(USER)
+    RUNTIME.mkdir(mode=0o700)
+    os.chown(RUNTIME, owner.pw_uid, owner.pw_gid)
     folder = PROFILE / "wireguard"
     folder.mkdir(mode=0o700)
     os.chown(folder, owner.pw_uid, owner.pw_gid)
     for name, addr in (("a", "10.77.0.2"), ("b", "10.77.0.3")):
         secret = text("wg", "genkey")
+        secrets.append(secret)
         public = call("wg", "pubkey", input=secret+"\n").stdout.strip()
         peer("wg", "set", "wg-c05", "peer", public, "allowed-ips", addr+"/32")
         path = folder / (name+".conf")
@@ -209,6 +223,7 @@ def check(label, profile, log, probe=False):
                 "--url", URL+label, profile)
     run_case(label, *args)
     require_receiver(log, label, "10.77.0."+("2" if profile == "a" else "3"))
+    emit("scenario", id=label, status="PASS", scope="command and receiver source only")
 
 
 def wait_receiver(log, nonce, source, process):
@@ -256,6 +271,7 @@ def active_and_shared(log):
         barrier.unlink()
     if not settled("N05-03", {PEER}):
         raise RuntimeError("active run teardown unconfirmed")
+    emit("scenario", id="N05-03", status="PASS", scope="application coexistence and observed name removal")
     run_case("N05-04-shared-first", *user("vpn-route", "run", "--shared", "a", "--",
                                          *app_curl("shared-first")))
     require_receiver(log, "shared-first", "10.77.0.2")
@@ -272,12 +288,57 @@ def active_and_shared(log):
         raise RuntimeError("shared namespace identity changed")
     if not settled("N05-04-idle", {PEER}, timeout=50):
         raise RuntimeError("shared idle cleanup unconfirmed")
+    emit("scenario", id="N05-04", status="PASS", scope="reattach identity and idle name removal")
     run_case("N05-05-shared-start", *user("vpn-route", "run", "--shared", "a", "--",
                                          *app_curl("shared-stop")))
     require_receiver(log, "shared-stop", "10.77.0.2")
     run_case("N05-05-stop", *user("vpn-route", "stop", "a"))
     if not settled("N05-05", {PEER}):
         raise RuntimeError("shared stop cleanup unconfirmed")
+    emit("scenario", id="N05-05", status="PASS", scope="explicit stop and observed name removal")
+
+
+def helper_integration(name, log):
+    # Exercise the exact immutable helper delegated by the existing module.
+    # Root prepares only synthetic caller-owned config/env files; sudo still
+    # authenticates the real non-root caller, and --enter drops privileges.
+    owner = pwd.getpwnam(USER)
+    helper = os.environ["C05_PRIVILEGED"]
+    work = RUNTIME / "explicit"
+    work.mkdir(mode=0o700)
+    os.chown(work, owner.pw_uid, owner.pw_gid)
+    conf = work / "wireguard.conf"
+    conf.write_bytes((PROFILE / "wireguard/a.conf").read_bytes())
+    env = work / "environment.json"
+    env.write_text(json.dumps({"PATH": "/run/current-system/sw/bin",
+                               "HOME": owner.pw_dir, "VOPONO_NS": name}))
+    for path in (conf, env):
+        path.chmod(0o600)
+        os.chown(path, owner.pw_uid, owner.pw_gid)
+    enter = user("/run/wrappers/bin/sudo", "-n", helper, "--enter", name, str(env), "--")
+    run_case("B2-entry-before-guard", *enter, "true", expected=2)
+    command = shlex.join(["/run/wrappers/bin/sudo", "-n", helper, "wireguard",
+                          str(conf), "192.0.2.2", "51820", "udp"])
+    p = launch(*user("vopono", "exec", "--existing-netns", name, command),
+               stdin=subprocess.PIPE)
+    deadline = time.monotonic() + 30
+    while not (work / "helper-ready").exists():
+        if p.poll() is not None:
+            observe(p, "B2-helper-start")
+            raise RuntimeError("B2 helper exited before readiness")
+        if time.monotonic() >= deadline:
+            raise RuntimeError("B2 helper readiness timeout")
+        time.sleep(.05)
+    snapshot("B2-helper-ready")
+    run_case("B2-guarded-entry", *enter, *app_curl("explicit-guarded"))
+    require_receiver(log, "explicit-guarded", "10.77.0.2")
+    p.stdin.write("stop\n")
+    p.stdin.flush()
+    if observe(p, "B2-helper-stop") != 0:
+        raise RuntimeError("B2 helper stop failed")
+    run_case("B2-entry-after-revocation", *enter, "true", expected=2)
+    emit("scenario", id="B2-WG", status="PASS",
+         scope="existing helper guard admission/revocation and receiver evidence only")
 
 
 def explicit(log):
@@ -294,14 +355,16 @@ def explicit(log):
     identity = Path("/run/netns", name).stat()
     run_case("B1-attach", *user("vopono", "exec", "--existing-netns", name, "true"))
     run_case("B1-keepalive", *user("vopono", "exec", "--existing-netns", name, "--keep-alive", "true"))
+    helper_integration(name, log)
     current = Path("/run/netns", name).stat()
     if (current.st_dev,current.st_ino) != (identity.st_dev,identity.st_ino):
         raise RuntimeError("B1 ownership changed; refusing stop")
     run_case("B1-stop", *user("vopono", "stop", "--namespace", name))
     if not settled("B1-stop", {PEER}):
         raise RuntimeError("B1 name removal unconfirmed")
-    emit("scenario", id="B2/B3/B4", status="UNVERIFIED",
-         reason="guard/helper admission and abnormal explicit lifetime require separate review after B1")
+    emit("scenario", id="B1", status="PASS", scope="create, attach, keepalive and name removal")
+    emit("scenario", id="B2-None/composite,B3/B4", status="UNVERIFIED",
+         reason="additional guard backends and abnormal/concurrent explicit lifetime require separate evidence")
 
 
 def main():
@@ -335,14 +398,20 @@ def main():
             check("N05-07-probe", "a", log, probe=True)
             if not settled("probe", {PEER}):
                 raise RuntimeError("probe teardown unconfirmed")
-            # Direct underlay HTTP must not reach receiver through a VPN app.
+            # Positive probe and negative direct probe in the same admitted
+            # application. A startup failure is never mistaken for a guard pass.
+            direct_script = ('curl --noproxy "*" -4fsS --max-time 5 "$1" || exit 1; '
+                             'curl --noproxy "*" -4fsS --max-time 3 "$2"; rc=$?; '
+                             'case "$rc" in 7|28) exit 0;; *) exit 1;; esac')
             run_case("guard-direct", *user("vpn-route","run","--isolated","a","--",
-                     "curl","--noproxy","*","-4","--max-time","3","-sS",DIRECT+"direct"), expected=28)
+                     "bash","-c",direct_script,"c05",URL+"guard-positive",DIRECT+"direct"))
+            require_receiver(log, "guard-positive", "10.77.0.2")
             events = [json.loads(l) for l in log.read_text().splitlines()]
             if any(e["path"]=="/direct" for e in events):
                 raise RuntimeError("unexpected direct egress")
             if not settled("guard", {PEER}):
                 raise RuntimeError("guard teardown unconfirmed")
+            emit("scenario", id="guard-direct", status="PASS", scope="healthy positive and blocked underlay HTTP")
             active_and_shared(log)
             explicit(log)
             emit("scenario", id="N05-06-complete-resource-barrier", status="UNVERIFIED",
@@ -366,6 +435,9 @@ def main():
                     except subprocess.TimeoutExpired:
                         os.killpg(p.pid, signal.SIGKILL)
                         p.wait(timeout=5)
+                if p.stdin is not None:
+                    p.stdin.close()
+                p.probe_log.close()
             emit("disposition", note="discard guest; no global cleanup, no host networking touched")
 
 

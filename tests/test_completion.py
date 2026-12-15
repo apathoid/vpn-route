@@ -131,6 +131,7 @@ class CompletionTests(unittest.TestCase):
             ("check --target = provider/", {"provider/de", "provider/nested", "provider/nested/fi"}),
             ("check --group --target ''", {"provider", "provider/nested"}),
             ("check --target wrk --target provider/", {"provider/de", "provider/nested", "provider/nested/fi"}),
+            ("check --target = wrk --target provider/", {"provider/de", "provider/nested", "provider/nested/fi"}),
             ("check --timeout 5 --target provider/", {"provider/de", "provider/nested", "provider/nested/fi"}),
         ]
         for words, expected in cases:

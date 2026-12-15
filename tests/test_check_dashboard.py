@@ -259,6 +259,10 @@ class DashboardTests(unittest.TestCase):
     def test_actual_pty_foreground_sigterm(self):
         self._pty_cancel(signal.SIGTERM)
 
+    def test_explicit_targets_actual_pty_dashboard_cancel(self):
+        with patch.dict(os.environ, {"C05_EXPLICIT_TARGETS": "1"}):
+            self._pty_cancel(signal.SIGINT)
+
 
     def test_plain_list_and_stale_context(self):
         with patch.object(cli,"run",side_effect=self.fake_run):
