@@ -233,7 +233,7 @@ Previous C06, N06 and C06R1/R2 criteria remain historical evidence. Prior lightw
 | ID | Contract | Status |
 |---|---|---|
 | C06L-E01 | Baseline, versions and CI verified | UNVERIFIED |
-| C06L-E02 | Native feasibility checkpoint completed | UNVERIFIED |
+| C06L-E02 | Native feasibility checkpoint completed | PASS — architecture only; exact 165be7f3, Native VM 49629953430; [checkpoint](../docs/roadmap/C06_ARCHITECTURE_CHECKPOINT.md) |
 | C06L-E03 | Generalized N VPN connection model | UNVERIFIED |
 | C06L-E04 | Host is not a fake VPN backend | UNVERIFIED |
 | C06L-E05 | Existing composite profiles remain compatible | UNVERIFIED |
@@ -257,7 +257,7 @@ Previous C06, N06 and C06R1/R2 criteria remain historical evidence. Prior lightw
 | C06L-E23 | Legacy static-only policy has no unnecessary PBR | UNVERIFIED |
 | C06L-E24 | Static Direct works | UNVERIFIED |
 | C06L-E25 | Verified native WAN/NAT infrastructure reused | UNVERIFIED |
-| C06L-E26 | Scoped host forwarding boundary agreed | UNVERIFIED |
+| C06L-E26 | Scoped host forwarding boundary agreed | PASS — explicit user agreement 2026-12-15; [decision](../docs/DECISIONS.md); implementation not accepted |
 | C06L-E27 | No implicit host-local access | UNVERIFIED |
 | C06L-E28 | No global host policy modification | UNVERIFIED |
 | C06L-E29 | No automatic Direct fallback | UNVERIFIED |
