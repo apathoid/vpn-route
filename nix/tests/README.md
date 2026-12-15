@@ -3,7 +3,7 @@
 This is development-only infrastructure for C06 L0 and later native acceptance.
 It uses the repository's locked nixpkgs, the actual NixOS module and the same
 sing-box package selection as the product. No change to production runtime,
-sudo grants, firewall or services. The first probe uses real kernel WireGuard
+sudo grants, firewall or services. The probes use real kernel WireGuard and userspace AmneziaWG
 and native dnsmasq/nftables/iproute2, not mocked calls.
 
 ## Automated first run (preferred)
@@ -43,6 +43,7 @@ Never use this configuration as a real host system. Inside the VM:
 
 ```bash
 vpn-route-native-probe
+vpn-route-native-probe --backend awg
 poweroff
 ```
 
@@ -55,6 +56,10 @@ after interruption or failed cleanup. Do not copy real profiles into the guest.
 
 ## Evidence and boundaries
 
+Both backend modes use the same test topology. AWG starts four foreground
+amneziawg-go processes with globally unique UAPI names and non-default
+synthetic obfuscation parameters, waits for link/UAPI readiness and checks
+process and socket cleanup. The automated test runs both modes sequentially.
 The WG probe checks default TCP/UDP via peer A, a real DNS answer populating a
 namespace-local nftset, dynamic PBR and scoped SNAT via peer B (both peers
 report observed source IP and independent receive counters), then selected
@@ -62,7 +67,7 @@ route removal with no packets at either receiver. It also checks cleanup.
 The final guard is a narrowly scoped experiment, not the production guard.
 dnsmasq runs as root in this probe; no production capability/drop claim.
 No vopono path is exercised by this probe; the installed service is only a
-starting point for future actual vopono tests. AWG, sing-box, Host Direct,
+starting point for future actual vopono tests. AWG is newly added and not yet verified; sing-box, Host Direct,
 active conntrack changes, IPv6, lifecycle, host forwarding/NAT, actual
 production admission and the full native matrix remain unverified.
 

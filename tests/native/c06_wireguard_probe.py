@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Disposable VM only: real WG peers, DNS nftset, PBR and scoped SNAT.
+"""Disposable VM only: real WG/AWG peers, DNS nftset, PBR and scoped SNAT.
 This is a kernel feasibility probe, not the vpn-route runtime or a leak audit.
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -60,6 +61,10 @@ def main():
     require(Path("/etc/vpn-route-native-test-vm").is_file(), "missing test VM marker")
     require(run("systemd-detect-virt", "--vm", check=False).stdout.strip() in
             {"qemu", "kvm"}, "QEMU/KVM guest required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("wg", "awg"), default="wg")
+    backend = parser.parse_args().backend
+    kind = backend.upper()
     os.umask(0o077)
     suffix = uuid.uuid4().hex[:8]
     client, first, second = [f"vrprobe-{suffix}-{role}" for role in ("c", "a", "b")]
@@ -67,6 +72,9 @@ def main():
     processes = []
     logs = []
     cleanup_errors = []
+    # AWG userspace UAPI sockets are filesystem-global, not netns-local.
+    client_ifaces = [f"ac{suffix}{i}" if backend == "awg" else f"wg{i}" for i in range(2)]
+    awg_sockets = []
 
     def ns(name, *args, **kwargs):
         return run("ip", "netns", "exec", name, *args, **kwargs)
@@ -91,6 +99,26 @@ def main():
                 return
             time.sleep(0.1)
         raise RuntimeError(f"{log.name}: readiness timeout")
+
+    def create_tunnel(name, iface):
+        if backend == "wg":
+            ip(name, "link", "add", iface, "type", "wireguard")
+            return
+        socket = Path("/var/run/amneziawg") / (iface + ".sock")
+        require(not socket.exists() and not socket.is_symlink(),
+                "unexpected existing AWG UAPI path")
+        awg_sockets.append(socket)
+        proc, _ = start(name, "backend-" + iface, "amneziawg-go",
+                        "--foreground", iface)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            require(proc.poll() is None, "AWG process exited before readiness")
+            if run("ip", "-n", name, "link", "show", "dev", iface,
+                   check=False).returncode == 0 and ns(
+                    name, "awg", "show", iface, "endpoints", check=False).returncode == 0:
+                return
+            time.sleep(0.1)
+        raise RuntimeError("AWG interface/UAPI readiness timeout")
 
     def count(name):
         out = ns(name, "nft", "-j", "list", "counter", "inet", "probe", "payload")
@@ -119,11 +147,14 @@ def main():
     def udp():
         return ns(client, sys.executable, "-c", UDP_CLIENT, TARGET).stdout.strip()
 
-    print("C06 L0 WG probe: synthetic, isolated, no production profiles", flush=True)
-    for command in [("uname", "-r"), ("wg", "--version"), ("ip", "-V"),
-                    ("nft", "--version"), ("dnsmasq", "--version")]:
+    print(f"C06 L0 {kind} probe: synthetic, isolated, no production profiles", flush=True)
+    commands = [("uname", "-r"), (backend, "--version"), ("ip", "-V"),
+                ("nft", "--version"), ("dnsmasq", "--version")]
+    if backend == "awg":
+        commands.append(("amneziawg-go", "--version"))
+    for command in commands:
         result = run(*command)
-        print(result.stdout.splitlines()[0], flush=True)
+        print((result.stdout or result.stderr).splitlines()[0], flush=True)
 
     with tempfile.TemporaryDirectory(prefix="vpn-route-native-") as tmp:
         directory = Path(tmp)
@@ -136,7 +167,8 @@ def main():
                     (first, "192.0.2", "10.77.0", "A"),
                     (second, "198.51.100", "10.78.0", "B")]):
                 wan = f"wan{idx}"
-                wg = f"wg{idx}"
+                wg = client_ifaces[idx]
+                peer_iface = f"ap{suffix}{idx}" if backend == "awg" else "wg0"
                 ip(client, "link", "add", wan, "type", "veth", "peer", "name",
                    "uplink", "netns", peer)
                 ip(client, "addr", "add", f"{outer}.2/30", "dev", wan)
@@ -146,22 +178,28 @@ def main():
                 keys = []
                 public = []
                 for side in ("client", "peer"):
-                    key = run("wg", "genkey").stdout
+                    key = run(backend, "genkey").stdout
                     path = directory / f"{side}{idx}.key"
                     path.write_text(key)
                     keys.append(str(path))
-                    public.append(run("wg", "pubkey", data=key).stdout.strip())
-                ip(client, "link", "add", wg, "type", "wireguard")
-                ip(peer, "link", "add", "wg0", "type", "wireguard")
-                ns(peer, "wg", "set", "wg0", "private-key", keys[1],
-                   "listen-port", "51820", "peer", public[0],
+                    public.append(run(backend, "pubkey", data=key).stdout.strip())
+                create_tunnel(client, wg)
+                create_tunnel(peer, peer_iface)
+                # Non-default AWG headers and junk packets, identical on both
+                # peers; synthetic fixture, not user/provider configuration.
+                extra = ("jc", "2", "jmin", "32", "jmax", "64",
+                         "s1", "16", "s2", "32", "h1", "101",
+                         "h2", "102", "h3", "103", "h4", "104") if backend == "awg" else ()
+                ns(peer, backend, "set", peer_iface, "private-key", keys[1],
+                   "listen-port", "51820", *extra, "peer", public[0],
                    "allowed-ips", f"{inner}.2/32")
-                ns(client, "wg", "set", wg, "private-key", keys[0], "peer", public[1],
-                   "endpoint", f"{outer}.1:51820", "allowed-ips", "0.0.0.0/0")
+                ns(client, backend, "set", wg, "private-key", keys[0], *extra,
+                   "peer", public[1], "endpoint", f"{outer}.1:51820",
+                   "allowed-ips", "0.0.0.0/0")
                 ip(client, "addr", "add", f"{inner}.2/30", "dev", wg)
-                ip(peer, "addr", "add", f"{inner}.1/30", "dev", "wg0")
+                ip(peer, "addr", "add", f"{inner}.1/30", "dev", peer_iface)
                 ip(client, "link", "set", wg, "up")
-                ip(peer, "link", "set", "wg0", "up")
+                ip(peer, "link", "set", peer_iface, "up")
                 ip(peer, "addr", "add", TARGET + "/32", "dev", "lo")
                 ns(peer, "nft", "-f", "-", data=f"""
 table inet probe {{
@@ -176,8 +214,8 @@ table inet probe {{
                                   "-u", "-c", PEER, TARGET, label)
                 wait_ready(proc, log)
 
-            ip(client, "route", "add", "default", "dev", "wg0", "src", "10.77.0.2")
-            ip(client, "route", "add", "default", "dev", "wg1", "src", "10.78.0.2",
+            ip(client, "route", "add", "default", "dev", client_ifaces[0], "src", "10.77.0.2")
+            ip(client, "route", "add", "default", "dev", client_ifaces[1], "src", "10.78.0.2",
                "table", "100")
             ip(client, "rule", "add", "pref", "100", "fwmark", "0x66", "lookup", "100")
             ip(client, "rule", "add", "pref", "101", "fwmark", "0x66", "prohibit")
@@ -198,14 +236,14 @@ table inet probe {
         ip daddr @learned ip saddr != 10.78.0.2 drop
     }
 }
-""")
+""".replace('"wg1"', json.dumps(client_ifaces[1])))
             before = quiet_counts()
             require(http() == "A:10.77.0.2", "default TCP receiver/source mismatch")
             require(udp() == "A:10.77.0.2", "default UDP receiver/source mismatch")
             default = quiet_counts()
             require(default[0] > before[0] and default[1] == before[1],
                     "default receiver counters mismatch")
-            print("PASS default WG: TCP/UDP receiver A, source 10.77.0.2", default)
+            print(f"PASS default {kind}: TCP/UDP receiver A, source 10.77.0.2", default)
 
             # Two real dnsmasq processes, upstream reachable through WG0.
             # Root is intentional for this feasibility probe only; production
@@ -239,7 +277,7 @@ table inet probe {
             dynamic = quiet_counts()
             require(dynamic[0] == before[0] and dynamic[1] > before[1],
                     "dynamic receiver counters mismatch")
-            print("PASS dynamic WG: TCP/UDP receiver B, source 10.78.0.2", dynamic)
+            print(f"PASS dynamic {kind}: TCP/UDP receiver B, source 10.78.0.2", dynamic)
 
             ip(client, "route", "del", "default", "table", "100")
             before = quiet_counts()
@@ -264,15 +302,18 @@ table inet probe {
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait(timeout=3)
+            for socket in awg_sockets:
+                if socket.exists() or socket.is_symlink():
+                    cleanup_errors.append(str(socket))
             for name in reversed(created):
                 result = run("ip", "netns", "del", name, check=False)
                 if result.returncode:
                     cleanup_errors.append(name)
             remaining = run("ip", "netns", "list").stdout
             if any(name in remaining for name in created) or cleanup_errors:
-                raise RuntimeError("owned namespace cleanup failed")
+                raise RuntimeError(f"owned namespace/UAPI cleanup failed: {cleanup_errors}")
     print("PASS owned process/namespace cleanup")
-    print("C06 WG feasibility probe PASS (not full native acceptance)")
+    print(f"C06 {kind} feasibility probe PASS (not full native acceptance)")
 
 
 if __name__ == "__main__":

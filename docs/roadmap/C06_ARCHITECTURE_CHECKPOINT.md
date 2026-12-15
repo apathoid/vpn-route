@@ -202,3 +202,15 @@ Supplied synthetic experiment summary (not rerun here): dnsmasq nftset/PBR PASS;
 Checkpoint A: all ten native feasibility areas remain UNVERIFIED (execution BLOCKED by environment). In particular Dynamic Direct host-side enforcement and multiple sing-box path remain unresolved. Candidate scoped host transit delegating destination authorization to namespace guard is NOT approved or implemented. Do not infer that this blocks all native mechanisms. Need explicit environment authorization, exact tool versions, synthetic endpoints, controlled receiver evidence and failure/cleanup per [native procedures](NATIVE_ACCEPTANCE.md). No fallback to a snapshot or restricted-only Direct as a substitute for mandatory public-domain Direct.
 
 Independent L1 partial work at 380dee22ff06897a2f1cbca53c2fe90563ccc18c: pure generalized route/suffix model with bounded input and @host token outside legacy identifier grammar; static/destination coverage shared by compiler and independent legacy root validator, DNS contract generalized for all VPN roles; immutable packaging and 14 rootless tests added. No new executable manifest, host permission, PBR, SNAT or backend resource scheme enabled. This does not satisfy full L1/root validation of new manifests; current production schema remains legacy. New CI/regression and native evidence are not inferred from starting HEAD. See [status](STATUS.md).
+
+## Disposable NixOS VM: first native WG feasibility result
+
+User reported interactive `vpn-route-native-probe` output on 2026-12-15 in the repository-owned QEMU/KVM guest (test implementation available at e2252b31e3a98fd799f4e70939bf6e156a5f60f7; exact checkout SHA not supplied). Kernel 6.18.60; wireguard-tools v1.0.20260223; iproute2 7.2.0/libbpf 1.8.0; nftables 1.1.7; dnsmasq 2.93.
+
+- Default WG: TCP/UDP peer A, source 10.77.0.2, receive counters (6, 0).
+- Native DNS answer and learned nftset element: PASS.
+- Dynamic WG: TCP/UDP peer B, source 10.78.0.2, receive counters (6, 6).
+- Selected table default route removal: TCP/UDP fail; neither receiver counter increases.
+- Owned process/namespace cleanup: PASS.
+
+Supplied native evidence supports WG/PBR/SNAT feasibility in this synthetic topology. It does not certify product guards, persistent flows, third directions, real profiles, actual vopono WAN/Direct, production DNS privileges, AWG or sing-box. Full matrix remains unverified. Separate native CI 49147204344 failed before execution at KVM device access; ordinary workflows on that revision succeeded.
