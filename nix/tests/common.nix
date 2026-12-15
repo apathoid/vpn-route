@@ -14,7 +14,7 @@ let
   directProbe = pkgs.writeShellApplication {
     name = "vpn-route-direct-probe";
     runtimeInputs = with pkgs; [
-      python3 iproute2 nftables dnsmasq bind.dnsutils curl systemd util-linux coreutils vopono
+      python3 iproute2 nftables dnsmasq bind.dnsutils curl systemd util-linux coreutils wireguard-tools vopono
     ];
     text = ''
       exec python3 ${../../tests/native}/c06_direct_probe.py

@@ -32,6 +32,7 @@ def main():
                 check=False).returncode != 0, "existing vopono NAT")
     require(run("nft", "list", "table", "inet", "vopono_bridge",
                 check=False).returncode != 0, "existing vopono bridge")
+    os.umask(0o077)
     user = pwd.getpwnam("vpnroute-test")
     suffix = uuid.uuid4().hex[:6]
     base_client = "vo_vr" + suffix
@@ -101,12 +102,12 @@ def main():
             old = new
         raise RuntimeError("receiver did not become quiet")
 
-    def allow(target):
+    def allow(target, expected=HOST_ADDR):
         before = quiet_count(target)
-        require(tcp(target).stdout.strip() == "DIRECT:" + HOST_ADDR,
-                "TCP remote source mismatch (native vopono NAT required)")
-        require(udp(target).stdout.strip() == "DIRECT:" + HOST_ADDR,
-                "UDP remote source mismatch (native vopono NAT required)")
+        require(tcp(target).stdout.strip() == "DIRECT:" + expected,
+                "TCP remote source mismatch")
+        require(udp(target).stdout.strip() == "DIRECT:" + expected,
+                "UDP remote source mismatch")
         require(quiet_count(target) > before, "no receiver packets")
 
     def deny(target):
@@ -115,16 +116,119 @@ def main():
         require(udp(target, check=False).returncode != 0, "unexpected UDP success")
         require(quiet_count(target) == before, "unexpected receiver packets")
 
-    def host_rules(source, index, delegated):
+    def host_rules(source, index, delegated, vpn_transport=False):
         # Test-only host policy. The delegated variant is confined to a veth
         # ending in the synthetic receiver. Never apply it to a real uplink.
         dest = "" if delegated else "ip daddr " + STATIC
+        transport = (f"add rule inet {table} forward iif {index} oifname {uplink} ip saddr {source} ip daddr {PEER_ADDR} udp dport 51820 counter accept\n"
+                     f"add rule inet {table} forward iif {index} ip daddr {PEER_ADDR} counter drop") if vpn_transport else ""
         run("nft", "-f", "-", data=f"""
 flush chain inet {table} forward
 add rule inet {table} forward iif {index} ct status dnat drop
+{transport}
 add rule inet {table} forward iif {index} oifname "{uplink}" ip saddr {source} {dest} counter accept
 add rule inet {table} forward iifname "{uplink}" oif {index} ip daddr {source} ct state established,related counter accept
 """)
+
+    def wg_default(wan, gateway):
+        keys = []
+        public = []
+        for role in ("client", "peer"):
+            key = run("wg", "genkey").stdout
+            path = directory / ("synthetic-" + role + ".key")
+            path.write_text(key)
+            path.chmod(0o600)
+            keys.append(str(path))
+            public.append(run("wg", "pubkey", data=key).stdout.strip())
+        cip("link", "add", "wgprobe", "type", "wireguard")
+        run("ip", "-n", peer, "link", "add", "wgprobe", "type", "wireguard")
+        ns(client, "wg", "set", "wgprobe", "private-key", keys[0],
+           "peer", public[1], "allowed-ips", "0.0.0.0/0",
+           "endpoint", PEER_ADDR + ":51820")
+        ns(peer, "wg", "set", "wgprobe", "private-key", keys[1], "listen-port", "51820",
+           "peer", public[0], "allowed-ips", "10.99.0.2/32")
+        cip("addr", "add", "10.99.0.2/30", "dev", "wgprobe")
+        run("ip", "-n", peer, "addr", "add", "10.99.0.1/30", "dev", "wgprobe")
+        cip("link", "set", "wgprobe", "up")
+        run("ip", "-n", peer, "link", "set", "wgprobe", "up")
+        cip("route", "replace", PEER_ADDR + "/32", "via", gateway, "dev", wan)
+        cip("route", "replace", STATIC + "/32", "via", gateway, "dev", wan)
+        cip("route", "replace", "default", "dev", "wgprobe", "src", "10.99.0.2")
+
+    def final_guard(wan, source):
+        # A separate chain references the same native set; no second address state.
+        ns(client, "nft", "-f", "-", data=f"""
+add chain inet direct_probe final {{ type filter hook postrouting priority 110; policy drop; }}
+add rule inet direct_probe final oifname "lo" accept
+add rule inet direct_probe final ip daddr {PEER_ADDR} udp dport 51820 oifname "{wan}" ip saddr {source} accept
+add rule inet direct_probe final ip daddr {STATIC} oifname "{wan}" ip saddr {source} accept
+add rule inet direct_probe final ip daddr {STATIC} drop
+add rule inet direct_probe final ip daddr @learned oifname "{wan}" ip saddr {source} accept
+add rule inet direct_probe final ip daddr @learned drop
+add rule inet direct_probe final oifname "wgprobe" ip saddr 10.99.0.2 accept
+""")
+
+    def pbr_candidate(wan, gateway, source, index):
+        # Independent route and final guard constraints, not two copies of
+        # DNS state. The actual default path is a kernel WG tunnel.
+        wg_default(wan, gateway)
+        cip("route", "add", "default", "via", gateway, "dev", wan,
+            "src", source, "table", "100")
+        cip("rule", "add", "pref", "100", "fwmark", "0x66", "lookup", "100")
+        cip("rule", "add", "pref", "101", "fwmark", "0x66", "prohibit")
+        ns(client, "nft", "-f", "-", data=f"""
+delete table inet direct_probe
+table inet direct_probe {{
+    set learned {{ type ipv4_addr; size 64; }}
+    chain classify {{
+        type route hook output priority mangle; policy accept;
+        ip daddr @learned meta mark set 0x66
+    }}
+    chain translate {{
+        type nat hook postrouting priority srcnat; policy accept;
+        ip daddr @learned oifname "{wan}" snat ip to {source}
+    }}
+}}
+""")
+        final_guard(wan, source)
+        host_rules(source, index, True, vpn_transport=True)
+        allow(UNLISTED, "10.99.0.2")
+        allow(STATIC)
+        allow(DYNAMIC, "10.99.0.2")
+        ns(client, "nft", "add", "element", "inet", "direct_probe", "learned", "{", DYNAMIC, "}")
+        allow(DYNAMIC)
+        print("PASS integrated WG default, static Direct, learned PBR Direct", flush=True)
+
+        ns(client, "nft", "delete", "chain", "inet", "direct_probe", "final")
+        allow(UNLISTED, "10.99.0.2")
+        allow(DYNAMIC)
+        before = quiet_count(UNLISTED)
+        denied = app("curl", "--noproxy", "*", "--interface", "if!" + wan,
+                     "-fsS", "--connect-timeout", "2", "--max-time", "4",
+                     f"http://{UNLISTED}:18080", check=False)
+        require(denied.returncode != 0 and quiet_count(UNLISTED) == before,
+                "bound WAN socket bypassed independent routing constraint")
+        print("PASS final guard loss: unlisted traffic still WG; bound WAN TCP blocked", flush=True)
+        final_guard(wan, source)
+        ns(client, "nft", "flush", "chain", "inet", "direct_probe", "classify")
+        deny(DYNAMIC)
+        print("PASS classifier loss with learned set/guard intact: no wrong VPN", flush=True)
+        ns(client, "nft", "add", "rule", "inet", "direct_probe", "classify",
+           "ip", "daddr", "@learned", "meta", "mark", "set", "0x66")
+        cip("route", "del", "default", "table", "100")
+        deny(DYNAMIC)
+        allow(UNLISTED, "10.99.0.2")
+        print("PASS learned Direct route loss: no fallback; unrelated VPN works", flush=True)
+        cip("route", "add", "default", "via", gateway, "dev", wan,
+            "src", source, "table", "100")
+        cip("route", "replace", "default", "via", gateway, "dev", wan)
+        deny(UNLISTED)
+        print("PASS wrong main default with intact final guard: no Direct fallback", flush=True)
+        cip("route", "replace", "default", "dev", "wgprobe", "src", "10.99.0.2")
+        host_rules(source, index, False, vpn_transport=True)
+        # Remove the test-only WG interfaces before handing back to vopono.
+        cip("link", "del", "wgprobe")
+        run("ip", "-n", peer, "link", "del", "wgprobe")
 
     def local_rules(wan, source):
         ns(client, "nft", "-f", "-", data=f"""
@@ -260,6 +364,7 @@ table inet {table} {{
             host_rules(source, host_index, False)
             deny(UNLISTED)
             print("PASS static host authorization restored", flush=True)
+            pbr_candidate(wan, gateway, source, host_index)
         except Exception:
             for command in (("ip", "netns", "list"), ("ip", "-j", "link"),
                             ("nft", "list", "ruleset"),
