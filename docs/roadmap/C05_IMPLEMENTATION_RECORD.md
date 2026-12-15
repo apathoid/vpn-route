@@ -79,7 +79,7 @@ Integration fixtures drive production coordinator, persistence and cancellation.
 No local Nix/KVM or Git checkout access; no actual native observations yet.
 Test-only harness uses separate peer namespace and receiver, real package and
 daemon; records snapshots and source observations, not an atomic barrier.
-Initial isolated/sequential/probe and B1 scenarios are runnable, B2–B4 and
-shared/active/failure/collision/capacity/remote identity cases not yet implemented.
+Initial isolated/sequential/probe, active-run/shared and B1 scenarios are prepared; B2–B4 and
+failure/collision/capacity/remote identity cases not yet implemented.
 Architecture decision remains C (insufficient evidence), not a confirmed
 impossibility or production design selection. No PR/merge.

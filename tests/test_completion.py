@@ -111,10 +111,6 @@ class CompletionTests(unittest.TestCase):
         self.assertNotIn('--passed', execute('vpn-route list -P --pa'))
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
     def test_explicit_target_shell_adapters(self):
         folder = self.root / "wireguard" / "provider" / "nested"
         folder.mkdir(parents=True)
@@ -171,3 +167,7 @@ if __name__ == '__main__':
         result = subprocess.check_output(["zsh", "-f", "-c", script], env=env, text=True)
         self.assertIn("provider:Profile or group", result)
         self.assertNotIn("provider/fi:", result)
+
+
+if __name__ == '__main__':
+    unittest.main()

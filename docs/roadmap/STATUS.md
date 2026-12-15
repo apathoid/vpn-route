@@ -31,7 +31,7 @@ test-only guest/workflow patterns reused from `8c1b2b2fbafe185614dcf5383ef8347b7
 C05-R1 baseline IDs recorded (372), integration and completion fixtures added,
 opt-in native-c05 and manual guest implemented. Candidate CI and VM execution
 must be established for exact new HEAD. Initial probe covers selected N05 and
-B1 cases; N05-03/04/05, B2–B4, conditional concurrency and failure experiments
+B1 cases plus active-run and shared lifecycle; B2–B4, conditional concurrency and failure experiments
 remain open. Native Safety Gate BLOCKED; no production lifecycle or parallel
 executor changes. Next action: run native-c05 on KVM, inspect observations and
 failures, then extend only justified scenarios. See nix/tests/README.md.

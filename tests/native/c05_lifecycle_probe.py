@@ -138,6 +138,9 @@ def setup(work):
     peer("ip", "link", "set", "lo", "up")
     peer("ip", "addr", "add", "192.0.2.2/24", "dev", "c05-under")
     peer("ip", "link", "set", "c05-under", "up")
+    # Guest-only default interface for native vopono host masquerade.
+    # The peer has no external forwarding or external network access.
+    call("ip", "route", "replace", "default", "via", "192.0.2.2", "dev", "c05-host")
     peer("ip", "link", "add", "wg-c05", "type", "wireguard")
     peer("ip", "addr", "add", "10.77.0.1/24", "dev", "wg-c05")
     server_key = text("wg", "genkey")
@@ -208,6 +211,75 @@ def check(label, profile, log, probe=False):
     require_receiver(log, label, "10.77.0."+("2" if profile == "a" else "3"))
 
 
+def wait_receiver(log, nonce, source, process):
+    deadline = time.monotonic() + 100
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            observe(process, nonce)
+            raise RuntimeError("application exited before barrier")
+        if log.exists() and any(json.loads(line)["path"] == "/"+nonce
+                                for line in log.read_text().splitlines()):
+            require_receiver(log, nonce, source)
+            return
+        time.sleep(.1)
+    raise RuntimeError("receiver barrier timed out")
+
+
+def app_curl(nonce):
+    return ("curl", "--noproxy", "*", "-4", "--fail", "--silent",
+            "--max-time", "5", URL+nonce)
+
+
+def active_and_shared(log):
+    # A real app in A waits for a test-only filesystem barrier, independently
+    # of B. Receiver events establish overlap, not a guessed sleep duration.
+    owner = pwd.getpwnam(USER)
+    barrier = Path(owner.pw_dir) / "c05-release"
+    if barrier.exists():
+        raise RuntimeError("stale barrier")
+    command = ('curl --noproxy "*" -4fsS --max-time 5 "$1" || exit 1; '
+               'for i in $(seq 1 150); do [ -e "$2" ] && break; sleep 1; done; '
+               '[ -e "$2" ] || exit 2; curl --noproxy "*" -4fsS --max-time 5 "$3"')
+    p = launch(*user("vpn-route", "run", "--isolated", "a", "--", "bash", "-c",
+                     command, "c05", URL+"active-before", str(barrier), URL+"active-after"))
+    wait_receiver(log, "active-before", "10.77.0.2", p)
+    snapshot("N05-03:active-before")
+    check("N05-03-b", "b", log)
+    if p.poll() is not None:
+        raise RuntimeError("active app lost while checking B")
+    barrier.touch()
+    try:
+        if observe(p, "N05-03-active") != 0:
+            raise RuntimeError("active app failed")
+        require_receiver(log, "active-after", "10.77.0.2")
+    finally:
+        barrier.unlink()
+    if not settled("N05-03", {PEER}):
+        raise RuntimeError("active run teardown unconfirmed")
+    run_case("N05-04-shared-first", *user("vpn-route", "run", "--shared", "a", "--",
+                                         *app_curl("shared-first")))
+    require_receiver(log, "shared-first", "10.77.0.2")
+    selected = names() - {PEER}
+    if len(selected) != 1:
+        raise RuntimeError("shared namespace not uniquely identified")
+    name = next(iter(selected))
+    st = Path("/run/netns", name).stat()
+    run_case("N05-04-shared-repeat", *user("vpn-route", "run", "--shared", "a", "--",
+                                          *app_curl("shared-repeat")))
+    require_receiver(log, "shared-repeat", "10.77.0.2")
+    after = Path("/run/netns", name).stat()
+    if (st.st_dev,st.st_ino) != (after.st_dev,after.st_ino):
+        raise RuntimeError("shared namespace identity changed")
+    if not settled("N05-04-idle", {PEER}, timeout=50):
+        raise RuntimeError("shared idle cleanup unconfirmed")
+    run_case("N05-05-shared-start", *user("vpn-route", "run", "--shared", "a", "--",
+                                         *app_curl("shared-stop")))
+    require_receiver(log, "shared-stop", "10.77.0.2")
+    run_case("N05-05-stop", *user("vpn-route", "stop", "a"))
+    if not settled("N05-05", {PEER}):
+        raise RuntimeError("shared stop cleanup unconfirmed")
+
+
 def explicit(log):
     uid = pwd.getpwnam(USER).pw_uid
     base = "vo_vr0c0501"
@@ -271,9 +343,10 @@ def main():
                 raise RuntimeError("unexpected direct egress")
             if not settled("guard", {PEER}):
                 raise RuntimeError("guard teardown unconfirmed")
+            active_and_shared(log)
             explicit(log)
-            emit("scenario", id="N05-03/04/05,N05-06-complete-resource-barrier", status="UNVERIFIED",
-                 reason="active application, shared and full completion/failure cases remain open")
+            emit("scenario", id="N05-06-complete-resource-barrier", status="UNVERIFIED",
+                 reason="observed snapshots do not prove complete atomic resource release")
         except Exception as exc:
             emit("blocked", reason=str(exc), status="FAIL")
             try:
