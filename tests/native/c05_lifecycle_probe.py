@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 USER = "vpnroute-test"
@@ -25,6 +26,7 @@ DIRECT = "http://192.0.2.2:18080/"
 T0 = time.monotonic()
 children = []
 secrets = []
+OUTPUT_LOCK = threading.Lock()
 RUNTIME = Path('/run/c05-native-user')
 
 
@@ -32,7 +34,8 @@ def emit(event, **fields):
     line = json.dumps({"t": round(time.monotonic() - T0, 6), "event": event, **fields})
     for secret in secrets:
         line = line.replace(secret, "[REDACTED]")
-    print(line, flush=True)
+    with OUTPUT_LOCK:
+        print(line, flush=True)
 
 
 def call(*args, input=None, check=True):
@@ -84,12 +87,80 @@ def snapshot(label):
          native_status=call(*user("vopono", "list"), check=False).stdout)
 
 
+def process_start(pid):
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        fields = stat[stat.rindex(") ") + 2:].split()
+        return None if fields[0] in ("Z", "X", "x") else int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def lifecycle_sample():
+    # Test-only observation: no additional native daemon connections or
+    # synchronization. A missed short-lived state is not evidence of absence.
+    processes = {}
+    uid = pwd.getpwnam(USER).pw_uid
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+            first = [os.path.basename(os.fsdecode(arg)) for arg in argv[:2]]
+            exe = Path(os.readlink(proc / "exe")).name
+            st = proc.stat()
+            role = None
+            if st.st_uid == uid and exe == "vopono" and b"exec" in argv[1:3]:
+                role = "native-client"
+            elif st.st_uid == uid and any(x.endswith("-vpn-route-cli.py") for x in first):
+                role = "vpn-route-owner"
+            elif st.st_uid == uid and "vpn-route-session" in first:
+                role = "guardian"
+            elif st.st_uid == 0 and "vpn-route-privileged" in first:
+                role = "helper"
+            if role is None:
+                continue
+            pid = int(proc.name)
+            ticks = process_start(pid)
+            if ticks is not None:
+                processes[proc.name] = {"role": role, "start_ticks": ticks,
+                                        "netns": os.readlink(proc / "ns/net")}
+        except (OSError, ValueError):
+            continue
+    markers = {}
+    for work in sorted((RUNTIME / "vpn-route").glob("vpn-route-tunnel-*")):
+        markers[work.name] = {name: (work / name).is_file()
+                              for name in ("helper-ready", "session-ready")}
+    identities = {}
+    for path in Path("/run/netns").glob("vo_vr*"):
+        try:
+            st = path.stat()
+            identities[path.name] = [st.st_dev, st.st_ino]
+        except OSError:
+            continue
+    return {"processes": processes, "readiness": markers, "namespaces": identities}
+
+
+def timeline(stop):
+    last = None
+    try:
+        while not stop.is_set():
+            sample = lifecycle_sample()
+            if sample != last:
+                emit("lifecycle-sample", **sample)
+                last = sample
+            stop.wait(.05)
+    except Exception as exc:
+        emit("observation-incomplete", reason=type(exc).__name__)
+
+
 def launch(*args, stdin=None):
     log = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
     p = subprocess.Popen(args, stdin=stdin, stdout=log, stderr=subprocess.STDOUT,
                          text=True, start_new_session=True)
     p.probe_log = log
     children.append(p)
+    emit("process-start", wrapper_pid=p.pid)
     return p
 
 
@@ -257,6 +328,24 @@ def app_curl(nonce):
             "--max-time", "5", URL+nonce)
 
 
+def sequential_multi(log):
+    # Actual production coordinator, no harness-side inventory/settle
+    # between A and B. Receiver records both independent tunnel sources.
+    run_case("N05-02-multi", *user("env", "VPN_ROUTE_DEBUG_TIMING=1",
+             "vpn-route", "check", "-Nv", "--timeout", "5",
+             "--url", URL+"multi", "--target", "a", "--target", "b"))
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    matched = [e for e in events if e["path"] == "/multi"]
+    emit("egress-sequential", observed=matched)
+    if [e["source"] for e in matched] != ["10.77.0.2", "10.77.0.3"] or \
+            any(e["destination"] != "10.77.0.1" for e in matched):
+        raise RuntimeError("incorrect sequential multi-target receiver evidence")
+    if not settled("N05-02-multi", {PEER}):
+        raise RuntimeError("multi-target teardown unconfirmed")
+    emit("scenario", id="N05-02-multi", status="PASS",
+         scope="actual sequential coordinator; no atomic completion claim")
+
+
 def active_and_shared(log):
     # A real app in A waits for a test-only filesystem barrier, independently
     # of B. Receiver events establish overlap, not a guessed sleep duration.
@@ -399,14 +488,19 @@ def main():
     for args in (("exec","--help"),("stop","--help")):
         emit("native-help", args=args, output=call(*user("vopono",*args),check=False).stdout)
     with tempfile.TemporaryDirectory(prefix="c05-native-") as temp:
+        stop_timeline = threading.Event()
+        observer = None
         try:
             log = setup(Path(temp))
+            observer = threading.Thread(target=timeline, args=(stop_timeline,), daemon=True)
+            observer.start()
             snapshot("baseline")
             check("N05-01", "a", log)
             # Deliberately no extra settle before next sequential invocation.
             check("N05-02", "b", log)
             if not settled("sequential", {PEER}):
                 raise RuntimeError("sequential teardown unconfirmed")
+            sequential_multi(log)
             check("N05-07-probe", "a", log, probe=True)
             if not settled("probe", {PEER}):
                 raise RuntimeError("probe teardown unconfirmed")
@@ -436,6 +530,11 @@ def main():
                 emit("inventory-failure", reason=str(inventory))
             raise
         finally:
+            stop_timeline.set()
+            if observer is not None:
+                observer.join(timeout=3)
+                if observer.is_alive():
+                    emit("observation-incomplete", reason="timeline join timeout")
             # Only processes created by this harness, not arbitrary namespace
             # PIDs. Guest is disposable; do not force-delete residual native
             # namespaces or attempt repair after uncertain ownership.

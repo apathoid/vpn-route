@@ -33,3 +33,9 @@ Failure stops later dependent experiments; retain the entire log. Name removal
 and successful probes are observations, not a full completion barrier. B2 WG guard admission/revocation prepared, None/composite integration and controlled native transition overlap/fault and remote identity
 cases remain UNVERIFIED. No parallel product implementation. The manual guest
 has no host directories or port forwards; never deploy it as a host system.
+
+The production multi-target check additionally exercises the real sequential
+coordinator without harness-side pauses between A and B. A bounded test-only
+50 ms process/namespace/readiness timeline distinguishes observed native
+client and guardian/helper state from command wrapper exit. It is sampling,
+not proof of a complete or atomic transition.
