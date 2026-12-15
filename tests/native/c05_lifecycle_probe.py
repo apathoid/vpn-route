@@ -59,7 +59,7 @@ def names():
     return {line.split()[0] for line in text("ip", "netns", "list").splitlines() if line}
 
 
-def snapshot(label):
+def snapshot(label, *, detail=False):
     ns = {}
     for name in sorted(names()):
         if not re.fullmatch(r"vo_vr[0-9a-f]{6}-u\d+", name):
@@ -70,6 +70,13 @@ def snapshot(label):
             ns[name] = {"race": "disappeared"}
             continue
         state = {"identity": [st.st_dev, st.st_ino]}
+        # Entering a vopono namespace during Drop can itself count as an
+        # unaccounted process and change the observed teardown. Never do
+        # that during a normal lifecycle transition. Detailed inspection is
+        # diagnostic only AFTER an experiment has already failed/blocked.
+        if not detail:
+            ns[name] = state
+            continue
         for k, cmd in {
             "links": ("ip", "-n", name, "-j", "link", "show"),
             "routes": ("ip", "-n", name, "-j", "route", "show", "table", "all"),
@@ -87,7 +94,7 @@ def snapshot(label):
          links=text("ip", "-j", "link", "show"), addresses=text("ip", "-j", "address", "show"),
          routes=text("ip", "-j", "route", "show", "table", "all"),
          nft=rules.stdout, processes=text("ps", "-eo", "pid,ppid,comm"),
-         native_status=call(*user("vopono", "list"), check=False).stdout,
+         native_status=call(*user("vopono", "list"), check=False).stdout if detail else None,
          peer_wg_handshakes=call("ip", "netns", "exec", PEER, "wg", "show", "wg-c05",
                                  "latest-handshakes", check=False).stdout,
          peer_wg_transfer=call("ip", "netns", "exec", PEER, "wg", "show", "wg-c05",
@@ -623,8 +630,9 @@ def guardian_owner_loss(log):
         emit("fault", role="vpn-route-owner", pid=pid, start_ticks=ticks, signal="SIGKILL")
     finally:
         os.close(fd)
-    # Observe terminal guard DROP or disappearance, rather than trusting a
-    # caller-owned ready file or delaying the actual fail-closed transition.
+    # Do not enter the namespace during autonomous teardown: an observer
+    # process could itself make vopono preserve it. The marker is a trigger,
+    # not a proof of guard closure; the app and receiver supply packet evidence.
     deadline = time.monotonic() + 10
     revocation = None
     while time.monotonic() < deadline:
@@ -635,10 +643,8 @@ def guardian_owner_loss(log):
             break
         if (current.st_dev,current.st_ino) != (identity.st_dev,identity.st_ino):
             raise RuntimeError("namespace identity changed during fault")
-        guard = call("ip", "netns", "exec", name, "nft", "-j", "list",
-                     "chain", "inet", "vpn_route_guard", "output", check=False)
-        if guard.returncode == 0 and "vpn-route:teardown" in guard.stdout:
-            revocation = "terminal-drop-observed"
+        if not Path(entry["guardian_helper_ready"]).exists():
+            revocation = "helper-readiness-revoked"
             break
         time.sleep(.05)
     emit("guard-revocation", value=revocation)
@@ -675,12 +681,17 @@ def main():
     if os.geteuid() or not Path("/etc/vpn-route-native-test-vm").is_file() or \
             text("systemd-detect-virt", "--vm") not in ("qemu","kvm"):
         raise SystemExit("refusing outside disposable test VM")
+    phase = "all"
     if sys.argv[1:]:
         if len(sys.argv) == 3 and sys.argv[1] == "--receiver":
             receiver(Path(sys.argv[2]))
             return
-        raise SystemExit("unknown arguments")
+        if len(sys.argv) == 3 and sys.argv[1] == "--phase" and sys.argv[2] in ("guardian", "explicit"):
+            phase = sys.argv[2]
+        else:
+            raise SystemExit("usage: vpn-route-c05-probe [--phase guardian|explicit]")
     os.umask(0o077)
+    emit("phase", name=phase)
     emit("environment", kernel=text("uname","-r"),
          tools={cmd: {"path": os.path.realpath(shutil.which(cmd) or cmd),
                       "version": call(cmd,*args,check=False).stdout.strip()}
@@ -698,41 +709,43 @@ def main():
             observer = threading.Thread(target=timeline, args=(stop_timeline,), daemon=True)
             observer.start()
             snapshot("baseline")
-            check("N05-01", "a", log)
-            # Deliberately no extra settle before next sequential invocation.
-            check("N05-02", "b", log)
-            if not settled("sequential", {PEER}):
-                raise RuntimeError("sequential teardown unconfirmed")
-            sequential_multi(log)
-            check("N05-07-probe", "a", log, probe=True)
-            if not settled("probe", {PEER}):
-                raise RuntimeError("probe teardown unconfirmed")
-            # Positive probe and negative direct probe in the same admitted
-            # application. A startup failure is never mistaken for a guard pass.
-            direct_script = ('curl --noproxy "*" -4fsS --max-time 5 "$1" || exit 1; '
-                             'wan=$(ip -o -4 route show default | awk \'{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}\'); '
-                             '[ -n "$wan" ] || exit 2; '
-                             'curl --interface "if!$wan" --noproxy "*" -4fsS --max-time 3 "$2"; rc=$?; '
-                             'printf "direct-attempt-exit=%s\\n" "$rc"; '
-                             'case "$rc" in 7|28) exit 0;; *) exit 1;; esac')
-            run_case("guard-direct", *user("vpn-route","run","--isolated","a","--",
-                     "bash","-c",direct_script,"c05",URL+"guard-positive",DIRECT+"direct"))
-            require_receiver(log, "guard-positive", "10.77.0.2")
-            events = [json.loads(l) for l in log.read_text().splitlines()]
-            if any(e["path"]=="/direct" for e in events):
-                raise RuntimeError("unexpected direct egress")
-            if not settled("guard", {PEER}):
-                raise RuntimeError("guard teardown unconfirmed")
-            emit("scenario", id="guard-direct", status="PASS", scope="healthy positive and blocked underlay HTTP")
-            active_and_shared(log)
-            explicit(log)
-            guardian_owner_loss(log)
-            emit("scenario", id="N05-06-complete-resource-barrier", status="UNVERIFIED",
-                 reason="observed snapshots do not prove complete atomic resource release")
+            if phase in ("all", "guardian"):
+                check("N05-01", "a", log)
+                # Deliberately no extra settle before next sequential invocation.
+                check("N05-02", "b", log)
+                if not settled("sequential", {PEER}):
+                    raise RuntimeError("sequential teardown unconfirmed")
+                sequential_multi(log)
+                check("N05-07-probe", "a", log, probe=True)
+                if not settled("probe", {PEER}):
+                    raise RuntimeError("probe teardown unconfirmed")
+                # Positive probe and negative direct probe in the same admitted
+                # application. A startup failure is never mistaken for a guard pass.
+                direct_script = ('curl --noproxy "*" -4fsS --max-time 5 "$1" || exit 1; '
+                                 'wan=$(ip -o -4 route show default | awk \'{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}\'); '
+                                 '[ -n "$wan" ] || exit 2; '
+                                 'curl --interface "if!$wan" --noproxy "*" -4fsS --max-time 3 "$2"; rc=$?; '
+                                 'printf "direct-attempt-exit=%s\\n" "$rc"; '
+                                 'case "$rc" in 7|28) exit 0;; *) exit 1;; esac')
+                run_case("guard-direct", *user("vpn-route","run","--isolated","a","--",
+                         "bash","-c",direct_script,"c05",URL+"guard-positive",DIRECT+"direct"))
+                require_receiver(log, "guard-positive", "10.77.0.2")
+                events = [json.loads(l) for l in log.read_text().splitlines()]
+                if any(e["path"]=="/direct" for e in events):
+                    raise RuntimeError("unexpected direct egress")
+                if not settled("guard", {PEER}):
+                    raise RuntimeError("guard teardown unconfirmed")
+                emit("scenario", id="guard-direct", status="PASS", scope="healthy positive and blocked underlay HTTP")
+                active_and_shared(log)
+                guardian_owner_loss(log)
+                emit("scenario", id="N05-06-complete-resource-barrier", status="UNVERIFIED",
+                     reason="observed snapshots do not prove complete atomic resource release")
+            if phase in ("all", "explicit"):
+                explicit(log)
         except Exception as exc:
             emit("blocked", reason=str(exc), status="FAIL")
             try:
-                snapshot("failure")
+                snapshot("failure", detail=True)
             except Exception as inventory:
                 emit("inventory-failure", reason=str(inventory))
             raise

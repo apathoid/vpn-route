@@ -56,3 +56,14 @@ isolated registration and verifies UID, ancestry, PID start ticks and
 namespace inode before a pidfd SIGKILL. A test app attempts traffic only
 after observed guard revocation; missing completion is UNVERIFIED, not PASS.
 No residue is force-deleted. Failure stops subsequent experiments.
+
+The automated target now boots two clean guests sequentially, one per guardian
+and explicit experiment. This is intentional: a retained namespace in the
+first guest must not be force-cleaned or allowed to contaminate the second.
+For manual runs choose `vpn-route-c05-probe --phase guardian` or
+`vpn-route-c05-probe --phase explicit` in a fresh guest. Normal lifecycle
+observations never run `ip netns exec` or `ip -n` in a vopono namespace;
+full in-namespace inspection is diagnostic after a failed experiment only.
+Peer-side counters in the separate synthetic peer namespace remain available.
+A previous intrusive observer may have contributed to the retained namespace;
+repeat without observer entry before classifying this as a product defect.
