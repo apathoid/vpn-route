@@ -96,10 +96,13 @@ on c7e7ffeb537ae3927c74fe695e03c22815d47c85. The three-proxy mode passed native 
 (overall run failed only at Direct setup). The active-flow mode keeps TCP/UDP
 sockets open across policy changes in both directions. The DNS privilege
 probe records daemon/child credentials and actual UDP/TCP nftset publication;
-ordinary application capabilities are checked separately. Both new probes
-require native execution. Host Direct,
-active conntrack changes, IPv6, lifecycle, host forwarding/NAT, actual
-production admission and the full native matrix remain unverified.
+ordinary application capabilities are checked separately. Both probes passed native CI on 2230201d1649cb92664276b6955b02c2f73782b9.
+Foreground-drop dnsmasq and its observed TCP child had UID/GID 65534 and
+CAP_NET_ADMIN only effective/permitted; full bounding/no-new-privs hardening
+is not yet proven. Static vopono Direct reachability passed; the negative
+single-guard removal test reproduced unsafe unlisted Direct. The integrated
+Direct candidate and active Direct changes, IPv6, production lifecycle,
+actual admission and full native matrix remain unverified.
 
 Report the exact commit, command, full test output, kernel/tool versions
 and success/failure; the synthetic logs contain no real credentials.

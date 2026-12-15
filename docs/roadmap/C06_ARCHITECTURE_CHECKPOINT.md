@@ -261,9 +261,22 @@ Exact SHA cfc38b6c932bf49f73ab63b6584d1c9b21759dda, [Native VM 49599324920](http
 | Dynamic Direct public-domain equivalent | PARTIAL reachability, BLOCKED security: one-guard WAN-default design is UNSAFE; separate route/final-guard candidate unverified |
 | Host INPUT / FORWARD | PARTIAL host FORWARD proven for synthetic fixture; independent INPUT, host DNAT and full ownership/other namespace/interface reuse faults unverified |
 | Route loss | PASS tested VPN pair/three-proxy table removal; integrated Direct, failed interfaces and full guard tests unverified |
-| Conntrack active flows | UNVERIFIED pending WG and WG/Direct bidirectional persistent socket experiments |
-| DNS privileges | UNVERIFIED pending actual no-daemon/foreground-drop UDP/TCP and process/child credential observations |
+| Conntrack active flows | PASS tested persistent WG→WG and reverse, connections may terminate; WG/Direct pending |
+| DNS privileges | PASS feasibility: foreground-drop UID/GID 65534, effective/permitted NET_ADMIN only, UDP/TCP publication and child observed; full bounding/no-new-privs hardening pending production |
 
 Additional candidate tests use the same receiving namespace with per-source counters (actual WG source vs vopono NAT source) for persistent TCP/UDP flows in both directions, a live host-local positive-control listener during final guard loss, and host DNAT to a different destination. Deletion of the final chain is an atomic flush/delete. No production effects. Candidate remains unverified; tests intentionally omit simultaneous arbitrary root corruption. Do not declare checkpoint A PASS until native results and host trust decision are explicit. No L2–L8 activation on these partial results.
 
 Decision boundary: keep common native DNS/PBR and route/source guard architecture; preserve separate control and data paths. A scoped host rule may authorize transit from the identified session veth and source toward the actual selected uplink, while destination authorization remains namespace-local. This differs from the existing host endpoint-only permission even if two independent namespace barriers work. Cannot independently verify membership at host without additional state/protocol or a different architecture. Reject unconditional blanket forwarding or relaxing guard. If candidate works, present residual trust limitation and request explicit user approval of that narrowly scoped host transit before production integration. If not, investigate a simpler native alternative or record BLOCKED; do not silently make Dynamic Direct optional. Full host-global VPN/NAT, independent input/forward faults, protected destinations, resource identity/cleanup, inherited first-use vopono permission issue and production application admission remain acceptance obligations.
+
+## L0 active WG flow and DNS privilege evidence
+
+Exact SHA 2230201d1649cb92664276b6955b02c2f73782b9, [Native VM 49599724912](https://github.com/apathoid/vpn-route/actions/runs/49599724912), job 152739381642 SUCCESS; static 49599724935 and regression 49599725205 SUCCESS, distribution 49599724937 cancelled (superseded revision). Actual persistent WG TCP/UDP before and after classifier transition in both directions, no reconnect: forward results tcp=None, udp=None, counters (14,0)→(14,0); reverse results tcp=None, udp=None, counters (14,14)→(16,14). Old-path counters unchanged in each transition; reverse packets at the newly selected peer allowed with correct source, no successful response on stale connection. Fresh flows verified. This supports terminating stale flows and validating current final egress/source after SNAT rather than a new flow map. Not a universal active-flow result; Direct and proxy persistent transitions remain separate.
+
+DNS privilege probe native observations in the same run:
+
+| Mode | Daemon UID/GID | Effective / permitted | UDP publication | TCP publication | TCP child |
+| --- | --- | --- | --- | --- | --- |
+| current --no-daemon | 0/0 | 000001ffffffffff | PASS | PASS | not observed |
+| --keep-in-foreground --user=nobody --group=nogroup (UID/GID 65534) | 65534/65534 | 0000000000001000 (CAP_NET_ADMIN) | PASS | PASS | same UID/GID and effective/permitted capability |
+
+Both modes had bounding 000001ffffffffff, inheritable/ambient zero, NoNewPrivs=0; do not conflate effective/permitted drop with complete least-privilege hardening. Ordinary test application launched with no effective/bounding capabilities could not mutate the nftset. Both fresh DNS transports returned the expected answer and populated the set after a separate flush, native child snapshot obtained for foreground-drop. Prefer the foreground-drop native resolver mode, supervised by existing lifecycle; no extra daemon/wrapper state. Production validation still required for narrowed startup bounding capabilities, no-new-privs, correct namespace placement, child teardown and inherited DNS/DoH policy. No production mode or sudo change in L0.
