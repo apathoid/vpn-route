@@ -72,7 +72,10 @@ def snapshot(label):
         state = {"identity": [st.st_dev, st.st_ino]}
         for k, cmd in {
             "links": ("ip", "-n", name, "-j", "link", "show"),
-            "routes": ("ip", "-n", name, "-j", "route", "show"),
+            "routes": ("ip", "-n", name, "-j", "route", "show", "table", "all"),
+            "rules": ("ip", "-n", name, "-j", "rule", "show"),
+            "wg_handshakes": ("ip", "netns", "exec", name, "wg", "show", "all", "latest-handshakes"),
+            "wg_transfer": ("ip", "netns", "exec", name, "wg", "show", "all", "transfer"),
             "guard": ("ip", "netns", "exec", name, "nft", "-j", "list", "table", "inet", "vpn_route_guard"),
             "pids": ("ip", "netns", "pids", name),
         }.items():
@@ -84,7 +87,13 @@ def snapshot(label):
          links=text("ip", "-j", "link", "show"), addresses=text("ip", "-j", "address", "show"),
          routes=text("ip", "-j", "route", "show", "table", "all"),
          nft=rules.stdout, processes=text("ps", "-eo", "pid,ppid,comm"),
-         native_status=call(*user("vopono", "list"), check=False).stdout)
+         native_status=call(*user("vopono", "list"), check=False).stdout,
+         peer_wg_handshakes=call("ip", "netns", "exec", PEER, "wg", "show", "wg-c05",
+                                 "latest-handshakes", check=False).stdout,
+         peer_wg_transfer=call("ip", "netns", "exec", PEER, "wg", "show", "wg-c05",
+                               "transfer", check=False).stdout,
+         peer_wg_endpoints=call("ip", "netns", "exec", PEER, "wg", "show", "wg-c05",
+                                "endpoints", check=False).stdout)
 
 
 def process_start(pid):
@@ -169,15 +178,24 @@ def observe(p, label, timeout=125):
     # A polling interval cannot establish absence of a transient race.
     deadline = time.monotonic() + timeout
     last = None
+    ready_snapshot = False
+    started = time.monotonic()
     while p.poll() is None:
-        current = sorted(names())
+        current = (sorted(names()), sorted(str(path) for path in
+                   (RUNTIME / "vpn-route").glob("vpn-route-tunnel-*/session-ready")))
         if current != last:
             snapshot(label + ":change")
             last = current
+        # Capture a live dataplane snapshot during a slow or failed probe
+        # rather than losing all WG counters/rules to teardown.
+        if not ready_snapshot and current[1] and time.monotonic() - started >= 2:
+            snapshot(label + ":active")
+            ready_snapshot = True
         if time.monotonic() >= deadline:
             raise RuntimeError(label + ": timed out")
         time.sleep(.05)
     p.wait(timeout=5)
+    emit("wrapper-exited", label=label, pid=p.pid, code=p.returncode)
     p.probe_log.seek(0)
     out = p.probe_log.read()
     emit("client-exit", label=label, code=p.returncode, output=out[-8000:])
@@ -246,6 +264,13 @@ def setup(work):
             raise RuntimeError("unexpected vopono config directory ownership")
         emit("user-config", path=str(directory), uid=st.st_uid, mode=oct(st.st_mode & 0o777))
     call(*user("test", "-w", str(config / "vopono/locks")))
+    # The QEMU guest has a management NIC in addition to the synthetic
+    # underlay. Native vopono picks the first active interface, not the best
+    # IPv4 route. Use its supported config option, not a product override.
+    call(*user("tee", str(config / "vopono/config.toml")),
+         input='interface = "c05-host"\n')
+    call(*user("chmod", "600", str(config / "vopono/config.toml")))
+    emit("native-config", interface="c05-host")
     folder = PROFILE / "wireguard"
     folder.mkdir(mode=0o700)
     os.chown(folder, owner.pw_uid, owner.pw_gid)

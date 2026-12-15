@@ -39,3 +39,8 @@ coordinator without harness-side pauses between A and B. A bounded test-only
 50 ms process/namespace/readiness timeline distinguishes observed native
 client and guardian/helper state from command wrapper exit. It is sampling,
 not proof of a complete or atomic transition.
+
+The test user's native vopono config selects `c05-host` explicitly because the
+QEMU management NIC is not the synthetic underlay. No host or product
+configuration is changed. Handshake/transfer counters and live guard/routing
+snapshots distinguish readiness from actual connectivity.

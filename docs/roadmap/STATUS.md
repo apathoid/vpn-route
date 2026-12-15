@@ -29,7 +29,7 @@ Planning continuation authorized on top of implementation checkpoint `8b3f156231
 Authorized disposable NixOS VM only; no privileged networking on the host. C06
 test-only guest/workflow patterns reused from `8c1b2b2fbafe185614dcf5383ef8347b7b7221cb`; no C06 product changes.
 C05-R1 baseline IDs recorded (372), integration and completion fixtures added,
-opt-in native-c05 and manual guest implemented. On eebbc10cebb34ca9a1fc8b2eb552e24beb124006, standard CI 3/3 SUCCESS and regression 379/379 with all 372 baseline IDs. Native VM 49594631446 booted and ran production vopono 1.0.1, but N05-01 failed on native lock directory EACCES. Initialize test user config tree and rerun. New candidate evidence pending. Initial probe covers selected N05 and
+opt-in native-c05 and manual guest implemented. On eebbc10cebb34ca9a1fc8b2eb552e24beb124006, standard CI 3/3 SUCCESS and regression 379/379 with all 372 baseline IDs. Native VM 49594631446 booted and ran production vopono 1.0.1, but N05-01 failed on native lock directory EACCES. Second guest run 49598007794 (550f08025e15a26904446a8e03193f645035ba08) eliminated EACCES, reached tunnel-ready but HTTP timed out (exit 28); namespace observed after wrapper exit then absent. 379/379 regression again. Guest has two active default interfaces; pin c05-host using native user config and capture live WG counters/guard. Candidate native evidence pending. Initial probe covers selected N05 and
 B1 cases plus active-run and shared lifecycle; B2 None/composite and B3–B4, conditional concurrency and failure experiments
 remain open. Native Safety Gate BLOCKED; no production lifecycle or parallel
 executor changes. Next action: run native-c05 on KVM, inspect observations and
