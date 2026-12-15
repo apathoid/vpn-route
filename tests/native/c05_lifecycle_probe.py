@@ -31,7 +31,7 @@ RUNTIME = Path('/run/c05-native-user')
 
 
 def emit(event, **fields):
-    line = json.dumps({"t": round(time.monotonic() - T0, 6), "event": event, **fields})
+    line = json.dumps({"t": round(time.monotonic() - T0, 6), "mono_ns": time.monotonic_ns(), "event": event, **fields})
     for secret in secrets:
         line = line.replace(secret, "[REDACTED]")
     with OUTPUT_LOCK:
@@ -303,7 +303,7 @@ def receiver(path):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             with path.open("a") as f:
-                f.write(json.dumps({"source": self.client_address[0],
+                f.write(json.dumps({"mono_ns": time.monotonic_ns(), "source": self.client_address[0],
                                     "destination": self.connection.getsockname()[0],
                                     "path": self.path})+"\n")
             self.send_response(200)
@@ -467,6 +467,95 @@ def helper_integration(name, log):
          scope="existing helper guard admission/revocation and receiver evidence only")
 
 
+def descendant_of(pid, ancestor):
+    # Test-only, bounded ancestry lookup for the wrapper's own child.
+    for _ in range(32):
+        if pid == ancestor:
+            return True
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            pid = int(stat[stat.rindex(") ") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+        if pid <= 1:
+            return False
+    return False
+
+
+def kill_owned_client(wrapper):
+    # A pidfd binds the signal to the verified process identity, never a
+    # reused PID. Only the exact native client under this harness wrapper.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        matches = [(int(pid), info["start_ticks"]) for pid, info in
+                   lifecycle_sample()["processes"].items()
+                   if info["role"] == "native-client" and descendant_of(int(pid), wrapper.pid)]
+        if len(matches) == 1:
+            pid, ticks = matches[0]
+            fd = os.pidfd_open(pid)
+            try:
+                if process_start(pid) != ticks or not descendant_of(pid, wrapper.pid):
+                    raise RuntimeError("native client identity changed")
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+                emit("fault", role="native-client", pid=pid, start_ticks=ticks, signal="SIGKILL")
+                return
+            finally:
+                os.close(fd)
+        time.sleep(.05)
+    raise RuntimeError("native client not uniquely identified")
+
+
+def explicit_active_stop(name, identity, uid):
+    # No network application is admitted in this guard-revoked persistent
+    # namespace. A harmless sleep tests the *native* client-loss and stop
+    # semantics independently of egress policy.
+    p = launch(*user("vopono", "exec", "--existing-netns", name, "sleep 120"))
+    deadline = time.monotonic() + 10
+    app = None
+    while time.monotonic() < deadline:
+        if p.poll() is not None:
+            observe(p, "B1-active-attach")
+            raise RuntimeError("native app exited before loss experiment")
+        matches = []
+        for value in text("ip", "netns", "pids", name).split():
+            pid = int(value)
+            try:
+                proc = Path("/proc", value)
+                if proc.stat().st_uid == uid and Path(os.readlink(proc/"exe")).name == "sleep":
+                    ticks = process_start(pid)
+                    if ticks is not None:
+                        matches.append((pid, ticks))
+            except OSError:
+                continue
+        if len(matches) == 1:
+            app = matches[0]
+            break
+        time.sleep(.05)
+    if app is None:
+        raise RuntimeError("native test app not uniquely identified")
+    emit("native-app", pid=app[0], start_ticks=app[1], namespace=name)
+    snapshot("B1-active-before-client-loss")
+    kill_owned_client(p)
+    code = observe(p, "B1-client-loss", timeout=10)
+    if code == 0:
+        raise RuntimeError("killed native client reported success")
+    current = Path("/run/netns", name).stat()
+    if (current.st_dev,current.st_ino) != (identity.st_dev,identity.st_ino):
+        raise RuntimeError("persistent namespace identity changed")
+    survived = process_start(app[0]) == app[1]
+    emit("scenario", id="B1-client-loss", status="OBSERVED",
+         namespace_retained=True, native_app_survived=survived)
+    # Stop the exact owned persistent namespace; never resolve unknown
+    # ownership by deleting it. Native stop may terminate the test app.
+    run_case("B1-stop", *user("vopono", "stop", "--namespace", name))
+    if process_start(app[0]) == app[1]:
+        raise RuntimeError("test app still alive after native stop")
+    if not settled("B1-stop", {PEER}):
+        raise RuntimeError("B1 name removal unconfirmed")
+    emit("scenario", id="B1-stop-active", status="OBSERVED",
+         app_alive_before_stop=survived, app_alive_after_stop=False)
+
+
 def explicit(log):
     uid = pwd.getpwnam(USER).pw_uid
     base = "vo_vr0c0501"
@@ -485,10 +574,8 @@ def explicit(log):
     current = Path("/run/netns", name).stat()
     if (current.st_dev,current.st_ino) != (identity.st_dev,identity.st_ino):
         raise RuntimeError("B1 ownership changed; refusing stop")
-    run_case("B1-stop", *user("vopono", "stop", "--namespace", name))
-    if not settled("B1-stop", {PEER}):
-        raise RuntimeError("B1 name removal unconfirmed")
-    emit("scenario", id="B1", status="PASS", scope="create, attach, keepalive and name removal")
+    explicit_active_stop(name, identity, uid)
+    emit("scenario", id="B1", status="PASS", scope="create, attach, keepalive, observed client loss and name removal")
     emit("scenario", id="B2-None/composite,B3/B4", status="UNVERIFIED",
          reason="additional guard backends and abnormal/concurrent explicit lifetime require separate evidence")
 
@@ -532,7 +619,10 @@ def main():
             # Positive probe and negative direct probe in the same admitted
             # application. A startup failure is never mistaken for a guard pass.
             direct_script = ('curl --noproxy "*" -4fsS --max-time 5 "$1" || exit 1; '
-                             'curl --noproxy "*" -4fsS --max-time 3 "$2"; rc=$?; '
+                             'wan=$(ip -o -4 route show default | awk \'{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}\'); '
+                             '[ -n "$wan" ] || exit 2; '
+                             'curl --interface "if!$wan" --noproxy "*" -4fsS --max-time 3 "$2"; rc=$?; '
+                             'printf "direct-attempt-exit=%s\\n" "$rc"; '
                              'case "$rc" in 7|28) exit 0;; *) exit 1;; esac')
             run_case("guard-direct", *user("vpn-route","run","--isolated","a","--",
                      "bash","-c",direct_script,"c05",URL+"guard-positive",DIRECT+"direct"))

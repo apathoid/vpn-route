@@ -44,3 +44,9 @@ The test user's native vopono config selects `c05-host` explicitly because the
 QEMU management NIC is not the synthetic underlay. No host or product
 configuration is changed. Handshake/transfer counters and live guard/routing
 snapshots distinguish readiness from actual connectivity.
+
+The guard-negative request is explicitly bound to the namespace WAN device;
+merely contacting the peer's underlay IP through the intended WG tunnel is
+not evidence of direct egress. The B1 loss experiment uses a pidfd for the
+unique native client descended from its test wrapper and a harmless sleep
+application; no network request is sent in the guard-revoked namespace.
