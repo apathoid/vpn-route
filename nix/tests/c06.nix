@@ -17,6 +17,12 @@ pkgs.testers.runNixOSTest {
         print(output)
         if status != 0:
             failed.append(mode)
+    for label, command in (("wg-active", "vpn-route-native-probe --active-flows"),
+                           ("dns-privileges", "vpn-route-dns-privilege-probe")):
+        status, output = machine.execute(command)
+        print(output)
+        if status != 0:
+            failed.append(label)
     machine.wait_for_unit("vopono-daemon.service")
     status, output = machine.execute("vpn-route-direct-probe")
     print(output)

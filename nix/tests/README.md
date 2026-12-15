@@ -51,6 +51,8 @@ vpn-route-native-probe --backend proxy
 vpn-route-native-probe --backend awg-proxy
 vpn-route-native-probe --backend proxy-awg
 vpn-route-native-probe --backend proxy3
+vpn-route-native-probe --active-flows
+vpn-route-dns-privilege-probe
 vpn-route-direct-probe
 poweroff
 ```
@@ -86,7 +88,12 @@ native vopono NAT and test-only host/namespace firewall rules. It deliberately
 removes its namespace guard to demonstrate the risk of delegated host transit;
 never run this on a real host or real uplink. Fresh disposable VM required.
 This is not an integrated VPN + Direct scenario or production authorization. WG/AWG passed manual and automated runs; all seven pair modes passed native CI
-on c7e7ffeb537ae3927c74fe695e03c22815d47c85. The new three-proxy mode, Host Direct,
+on c7e7ffeb537ae3927c74fe695e03c22815d47c85. The three-proxy mode passed native CI on 8c0648e78d82509c66f607e5f296174ae76da549
+(overall run failed only at Direct setup). The active-flow mode keeps TCP/UDP
+sockets open across policy changes in both directions. The DNS privilege
+probe records daemon/child credentials and actual UDP/TCP nftset publication;
+ordinary application capabilities are checked separately. Both new probes
+require native execution. Host Direct,
 active conntrack changes, IPv6, lifecycle, host forwarding/NAT, actual
 production admission and the full native matrix remain unverified.
 

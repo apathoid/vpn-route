@@ -5,6 +5,7 @@ This is a kernel feasibility probe, not the vpn-route runtime or a leak audit.
 import argparse
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -16,8 +17,9 @@ TARGET = "203.0.113.10"
 THIRD_TARGET = "203.0.113.11"
 PEER = """
 import http.server, socketserver, threading, sys
-target, label = sys.argv[1:]
+target, label = sys.argv[1:3]
 class HTTP(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1" if len(sys.argv) > 3 else "HTTP/1.0"
     def do_GET(self):
         body = (label + ":" + self.client_address[0]).encode()
         self.send_response(200)
@@ -40,6 +42,36 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     sock.settimeout(4)
     sock.sendto(b"probe", (sys.argv[1], 18081))
     print(sock.recvfrom(1024)[0].decode())
+"""
+FLOW_CLIENT = """
+import http.client, json, socket, sys
+target = sys.argv[1]
+tcp = http.client.HTTPConnection(target, 18080, timeout=2)
+tcp.connect()
+original = tcp.sock
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.settimeout(2)
+udp.connect((target, 18081))
+for line in sys.stdin:
+    if line.strip() == "stop":
+        break
+    result = {"tcp": None, "udp": None}
+    try:
+        assert tcp.sock is original
+        tcp.request("GET", "/")
+        response = tcp.getresponse()
+        result["tcp"] = response.read().decode()
+        assert tcp.sock is original
+    except (OSError, http.client.HTTPException):
+        pass
+    try:
+        udp.send(b"persistent")
+        result["udp"] = udp.recv(1024).decode()
+    except OSError:
+        pass
+    print(json.dumps(result), flush=True)
+tcp.close()
+udp.close()
 """
 
 
@@ -66,7 +98,10 @@ def main():
     parser.add_argument("--backend", choices=("wg", "awg", "proxy", "wg-proxy",
                                                "proxy-wg", "awg-proxy", "proxy-awg", "proxy3"),
                         default="wg")
-    mode = parser.parse_args().backend
+    parser.add_argument("--active-flows", action="store_true")
+    args = parser.parse_args()
+    mode = args.backend
+    require(not args.active_flows or mode == "wg", "active-flow probe currently WG only")
     backends = ["proxy"] * 3 if mode == "proxy3" else (mode.split("-") if "-" in mode else [mode, mode])
     kind = mode.upper()
     os.umask(0o077)
@@ -196,6 +231,42 @@ def main():
             previous = current
         raise RuntimeError("receiver traffic did not become quiescent")
 
+    def start_flows(expected):
+        log = directory / ("active-" + uuid.uuid4().hex[:6] + ".log")
+        with log.open("w") as stream:
+            proc = subprocess.Popen(["ip", "netns", "exec", client, sys.executable,
+                                    "-u", "-c", FLOW_CLIENT, TARGET],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=stream, text=True)
+        processes.append(proc)
+        logs.append(log)
+        result = sample_flows(proc)
+        require(result == {"tcp": expected, "udp": expected},
+                "initial active connections did not reach expected peer")
+        return proc
+
+    def sample_flows(proc):
+        require(proc.poll() is None, "active flow client exited")
+        proc.stdin.write("sample\n")
+        proc.stdin.flush()
+        require(bool(select.select([proc.stdout], [], [], 8)[0]), "active flow sample timeout")
+        return json.loads(proc.stdout.readline())
+
+    def changed_flows(proc, old_index, expected):
+        before = quiet_counts()
+        result = sample_flows(proc)
+        after = quiet_counts()
+        require(after[old_index] == before[old_index], "old peer received packets after reclassification")
+        require(all(value is None or value == expected for value in result.values()),
+                "active flow response from wrong peer/source")
+        print("PASS active flow reclassification", result, before, after, flush=True)
+        proc.stdin.write("stop\n")
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+        require(proc.returncode == 0, "active flow client failed")
+        proc.stdin.close()
+        proc.stdout.close()
+
     def http(target=TARGET):
         return ns(client, "curl", "--noproxy", "*", "-fsS", "--connect-timeout",
                   "3", "--max-time", "5", f"http://{target}:18080").stdout.strip()
@@ -277,7 +348,8 @@ table inet probe {{
 """)
                 for target in targets:
                     proc, log = start(peer, "receiver-" + label + "-" + target, sys.executable,
-                                      "-u", "-c", PEER, target, label)
+                                      "-u", "-c", PEER, target, label,
+                                      *(["keepalive"] if args.active_flows else []))
                     wait_ready(proc, log)
 
             ip(client, "route", "add", "default", "dev", client_ifaces[0], "src", client_sources[0])
@@ -298,6 +370,11 @@ table inet probe {{
                 translate.append(f"ip daddr @{set_name} oifname {iface} snat ip to {source}")
                 final.extend([f"ip daddr @{set_name} oifname != {iface} drop",
                               f"ip daddr @{set_name} ip saddr != {source} drop"])
+            if args.active_flows:
+                # Also enforce the default direction on the test destination;
+                # the reverse transition must not reuse the old SNAT source.
+                final.extend([f"ip daddr {TARGET} ip daddr != @learned oifname != {json.dumps(client_ifaces[0])} drop",
+                              f"ip daddr {TARGET} ip daddr != @learned ip saddr != {client_sources[0]} drop"])
             rules = ["table inet probe {", *sets]
             for name, hook, statements in (
                     ("classify", "type route hook output priority mangle", classify),
@@ -313,6 +390,8 @@ table inet probe {{
             require(default[0] > before[0] and default[1:] == before[1:],
                     "default receiver counters mismatch")
             print(f"PASS default {kind}: TCP/UDP receiver A, source {receiver_sources[0]}", default)
+
+            active = start_flows("A:10.77.0.2") if args.active_flows else None
 
             # Two real dnsmasq processes, upstream reachable through the default direction.
             # Root is intentional for this feasibility probe only; production
@@ -342,6 +421,8 @@ table inet probe {{
             else:
                 raise RuntimeError("DNS response / native nftset discovery not observed")
             print("PASS native DNS response and learned nftset element")
+            if active is not None:
+                changed_flows(active, 0, "B:10.78.0.2")
             before = quiet_counts()
             require(http() == f"B:{receiver_sources[1]}", "dynamic TCP receiver/source mismatch")
             require(udp() == f"B:{receiver_sources[1]}", "dynamic UDP receiver/source mismatch")
@@ -351,6 +432,13 @@ table inet probe {{
                     "dynamic receiver counters mismatch")
             print(f"PASS dynamic {kind}: TCP/UDP receiver B, source {receiver_sources[1]}", dynamic)
 
+            if args.active_flows:
+                active = start_flows("B:10.78.0.2")
+                ns(client, "nft", "delete", "element", "inet", "probe", "learned", "{", TARGET, "}")
+                changed_flows(active, 1, "A:10.77.0.2")
+                require(http() == "A:10.77.0.2" and udp() == "A:10.77.0.2",
+                        "new flows failed after reverse reclassification")
+                ns(client, "nft", "add", "element", "inet", "probe", "learned", "{", TARGET, "}")
             if mode == "proxy3":
                 answer = ns(client, "dig", "+short", "+time=2", "+tries=2",
                             "@127.0.0.1", "third.test", "A")
