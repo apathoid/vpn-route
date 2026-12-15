@@ -131,6 +131,11 @@ def main():
         return next(x["counter"]["packets"] for x in json.loads(out.stdout)["nftables"]
                     if "counter" in x)
 
+    def host_rejected():
+        out = run("nft", "-j", "list", "counter", "inet", table, "host_reject")
+        return next(x["counter"]["packets"] for x in json.loads(out.stdout)["nftables"]
+                    if "counter" in x)
+
     def quiet_count(target, path=None):
         old = count(target, path)
         for _ in range(10):
@@ -174,6 +179,7 @@ add rule inet {table} forward {ingress} ct status dnat drop
 {transport}
 {payload}
 add rule inet {table} forward iifname "{uplink}" {egress} ip daddr {source} ct state established,related counter accept
+add rule inet {table} forward counter name host_reject drop
 """)
 
     def wg_default(wan, gateway):
@@ -223,6 +229,7 @@ add rule inet direct_probe final oifname "wgprobe" ip saddr 10.99.0.2 accept
         cip("addr", "add", wrong + "/32", "dev", wan)
         try:
             before = quiet_count(STATIC)
+            rejected = host_rejected()
             tcp_wrong = app("curl", "--noproxy", "*", "--interface", wrong, "-fsS",
                             "--connect-timeout", "2", "--max-time", "4",
                             f"http://{STATIC}:18080", check=False)
@@ -233,6 +240,7 @@ add rule inet direct_probe final oifname "wgprobe" ip saddr 10.99.0.2 accept
                             wrong, STATIC, check=False)
             require(tcp_wrong.returncode != 0 and udp_wrong.returncode != 0 and
                     quiet_count(STATIC) == before, "wrong source escaped host boundary")
+            require(host_rejected() > rejected, "wrong-source packets did not reach host rejection rule")
         finally:
             cip("addr", "del", wrong + "/32", "dev", wan)
             final_guard(wan, source)
@@ -252,10 +260,12 @@ add rule inet direct_probe final oifname "wgprobe" ip saddr 10.99.0.2 accept
             run("ip", "-n", other, "link", "set", "uplink", "up")
             run("ip", "-n", other, "route", "add", "default", "via", "198.51.100.1")
             before = quiet_count(DYNAMIC)
+            rejected = host_rejected()
             result = ns(other, "curl", "--noproxy", "*", "-fsS", "--connect-timeout",
                         "2", "--max-time", "4", f"http://{DYNAMIC}:18080", check=False)
             require(result.returncode != 0 and quiet_count(DYNAMIC) == before,
                     "foreign namespace obtained Direct transit")
+            require(host_rejected() > rejected, "foreign packets did not reach host rejection rule")
             print("PASS foreign namespace denied Direct", flush=True)
             links = json.loads(run("ip", "-j", "link").stdout)
             host_name = next(link["ifname"] for link in links if link["ifindex"] == index)
@@ -264,14 +274,89 @@ add rule inet direct_probe final oifname "wgprobe" ip saddr 10.99.0.2 accept
             # must not authorize the current session. This is not a claim
             # of proof against simultaneous privileged recreation of both.
             host_rules(source, index, True, vpn_transport=True, name=other_link)
+            rejected = host_rejected()
             deny(DYNAMIC)
+            require(host_rejected() > rejected, "name mismatch did not reach host rejection rule")
             host_rules(source, other_index, True, vpn_transport=True, name=host_name)
+            rejected = host_rejected()
             deny(DYNAMIC)
+            require(host_rejected() > rejected, "index mismatch did not reach host rejection rule")
             host_rules(source, index, True, vpn_transport=True)
             allow(DYNAMIC)
             print("PASS mismatched host veth name/index grants rejected", flush=True)
         finally:
             run("ip", "netns", "del", other)
+
+    def route_snapshot(label):
+        print("FIB observation:", label, flush=True)
+        for args in (("link", "show", "dev", "wgprobe"),
+                     ("-4", "route", "show", "table", "all"),
+                     ("-4", "rule", "show"),
+                     ("-4", "route", "get", DYNAMIC),
+                     ("-4", "route", "get", DYNAMIC, "mark", "0x66"),
+                     ("-4", "route", "get", UNLISTED)):
+            result = cip(*args, check=False)
+            print("ip", *args, "rc=", result.returncode, result.stdout, result.stderr, flush=True)
+        print(ns(client, "nft", "list", "chain", "inet", "direct_probe", "classify").stdout, flush=True)
+
+    def default_link_fault(wan, source):
+        # Record the baseline failure, then test a non-transmitting route
+        # seed. It is not a WAN/default fallback and must never carry traffic
+        # to a receiver even with the final guard missing.
+        cip("link", "set", "wgprobe", "down")
+        try:
+            route_snapshot("default WG down, no seed")
+            deny(UNLISTED)
+            before = quiet_count(DYNAMIC)
+            t, u = tcp(DYNAMIC, check=False), udp(DYNAMIC, check=False)
+            print("OBSERVED no-seed Direct tcp/udp rc", t.returncode, u.returncode, flush=True)
+            if t.returncode or u.returncode:
+                require(quiet_count(DYNAMIC) == before, "partial no-seed traffic requires investigation")
+            else:
+                require(t.stdout.strip() == u.stdout.strip() == "DIRECT:" + HOST_ADDR,
+                        "unexpected no-seed receiver source")
+        finally:
+            cip("link", "set", "wgprobe", "up")
+            cip("route", "replace", "default", "dev", "wgprobe", "src", "10.99.0.2")
+        # Prefer the live default VPN; if link-down routes are ignored,
+        # only a lower-preference namespace-local dummy sink is selected.
+        # The route-output hook can then classify before the sink drops.
+        setting = "/proc/sys/net/ipv4/conf/wgprobe/ignore_routes_with_linkdown"
+        old = ns(client, "cat", setting).stdout.strip()
+        cip("link", "add", "vrseed", "type", "dummy")
+        try:
+            cip("link", "set", "vrseed", "up")
+            ns(client, "sh", "-c", 'printf "%s" "$1" > "$2"', "sh", "1", setting)
+            cip("route", "add", "default", "dev", "vrseed", "src", source, "metric", "32760")
+            allow(UNLISTED, "10.99.0.2")
+            allow(DYNAMIC)
+            cip("link", "set", "wgprobe", "down")
+            route_snapshot("default WG down, dummy seed")
+            deny(UNLISTED)
+            allow(DYNAMIC)
+            allow(STATIC)
+            ns(client, "nft", "-f", "-", data="""
+flush chain inet direct_probe final
+delete chain inet direct_probe final
+""")
+            try:
+                deny(UNLISTED)
+                allow(DYNAMIC)
+                print("PASS dummy seed with final guard absent: unlisted still has no receiver", flush=True)
+            finally:
+                final_guard(wan, source)
+            cip("route", "del", "default", "dev", "wgprobe", check=False)
+            route_snapshot("default WG route absent, dummy seed")
+            deny(UNLISTED)
+            allow(DYNAMIC)
+            print("PASS non-transmitting route seed preserves Direct through default link/route loss", flush=True)
+        finally:
+            cip("link", "set", "wgprobe", "up")
+            cip("route", "replace", "default", "dev", "wgprobe", "src", "10.99.0.2")
+            cip("link", "del", "vrseed")
+            ns(client, "sh", "-c", 'printf "%s" "$1" > "$2"', "sh", old, setting)
+        allow(UNLISTED, "10.99.0.2")
+        allow(DYNAMIC)
 
     def pbr_candidate(wan, gateway, source, index, resolver):
         # Independent route and final guard constraints, not two copies of
@@ -287,7 +372,7 @@ table inet direct_probe {{
     set learned {{ type ipv4_addr; size 64; }}
     chain classify {{
         type route hook output priority mangle; policy accept;
-        ip daddr @learned meta mark set 0x66
+        ip daddr @learned counter meta mark set 0x66
     }}
     chain translate {{
         type nat hook postrouting priority srcnat; policy accept;
@@ -362,7 +447,7 @@ delete chain inet {table} test_dnat
         deny(DYNAMIC)
         print("PASS classifier loss with learned set/guard intact: no wrong VPN", flush=True)
         ns(client, "nft", "add", "rule", "inet", "direct_probe", "classify",
-           "ip", "daddr", "@learned", "meta", "mark", "set", "0x66")
+           "ip", "daddr", "@learned", "counter", "meta", "mark", "set", "0x66")
         cip("route", "del", "default", "table", "100")
         deny(DYNAMIC)
         allow(UNLISTED, "10.99.0.2")
@@ -382,13 +467,8 @@ delete chain inet {table} test_dnat
         allow(DYNAMIC)
         allow(UNLISTED, "10.99.0.2")
         print("PASS DNS process loss retains known Direct policy and VPN default", flush=True)
-        cip("link", "set", "wgprobe", "down")
-        deny(UNLISTED)
-        allow(DYNAMIC)
-        cip("link", "set", "wgprobe", "up")
-        cip("route", "replace", "default", "dev", "wgprobe", "src", "10.99.0.2")
-        allow(UNLISTED, "10.99.0.2")
-        print("PASS WG interface loss: no Direct fallback; independent Direct works", flush=True)
+        # Execute host boundary checks before the independent availability
+        # experiment so a failed route seed cannot mask these results.
         host_scope_faults(wan, source, index)
         # Withdraw broad transit but keep the actual VPN transport exception.
         host_rules(source, index, False, vpn_transport=True, static=False)
@@ -396,6 +476,8 @@ delete chain inet {table} test_dnat
         deny(STATIC)
         allow(UNLISTED, "10.99.0.2")
         print("PASS scoped host transit revoked: only pinned VPN transport remains", flush=True)
+        host_rules(source, index, True, vpn_transport=True)
+        default_link_fault(wan, source)
         host_rules(source, index, False, vpn_transport=True)
         # Remove the test-only WG interfaces before handing back to vopono.
         cip("link", "del", "wgprobe")
@@ -460,6 +542,7 @@ table inet direct_probe {{
             # A dedicated guest only: no other forwarding is required.
             run("nft", "-f", "-", data=f"""
 table inet {table} {{
+    counter host_reject {{}}
     chain forward {{ type filter hook forward priority 50; policy drop; }}
     chain input {{ type filter hook input priority 50; policy accept; }}
 }}

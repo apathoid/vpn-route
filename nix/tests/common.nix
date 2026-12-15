@@ -31,7 +31,7 @@ let
   };
 in {
   environment.etc."vpn-route-native-test-vm".text = "Disposable vpn-route native test guest\n";
-  boot.kernelModules = [ "wireguard" "tun" "nf_tables" "nf_conntrack" ];
+  boot.kernelModules = [ "wireguard" "tun" "nf_tables" "nf_conntrack" "dummy" ];
   users.users.vpnroute-test.isNormalUser = true;
   services.vpn-route = {
     enable = true;
