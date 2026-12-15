@@ -14,7 +14,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  c06-wg-awg:
+  c06-tunnels:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

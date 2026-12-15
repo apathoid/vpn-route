@@ -44,6 +44,12 @@ Never use this configuration as a real host system. Inside the VM:
 ```bash
 vpn-route-native-probe
 vpn-route-native-probe --backend awg
+# Experimental sing-box and mixed modes:
+vpn-route-native-probe --backend wg-proxy
+vpn-route-native-probe --backend proxy-wg
+vpn-route-native-probe --backend proxy
+vpn-route-native-probe --backend awg-proxy
+vpn-route-native-probe --backend proxy-awg
 poweroff
 ```
 
@@ -56,10 +62,14 @@ after interruption or failed cleanup. Do not copy real profiles into the guest.
 
 ## Evidence and boundaries
 
-Both backend modes use the same test topology. AWG starts four foreground
+All modes use the same two-direction test topology. AWG starts four foreground
 amneziawg-go processes with globally unique UAPI names and non-default
 synthetic obfuscation parameters, waits for link/UAPI readiness and checks
-process and socket cleanup. The automated test runs both modes sequentially.
+process and socket cleanup. Proxy modes use real sing-box Shadowsocks servers,
+product-shaped system-stack TUNs without native route automation, and explicit
+server-side source binding. Proxy receiver source is not the client TUN source.
+Mixed modes test both role orders; the automated test runs all modes sequentially
+and reports all failures. These are experiments, not production guard tests.
 The WG probe checks default TCP/UDP via peer A, a real DNS answer populating a
 namespace-local nftset, dynamic PBR and scoped SNAT via peer B (both peers
 report observed source IP and independent receive counters), then selected
@@ -67,7 +77,8 @@ route removal with no packets at either receiver. It also checks cleanup.
 The final guard is a narrowly scoped experiment, not the production guard.
 dnsmasq runs as root in this probe; no production capability/drop claim.
 No vopono path is exercised by this probe; the installed service is only a
-starting point for future actual vopono tests. AWG is newly added and not yet verified; sing-box, Host Direct,
+starting point for future actual vopono tests. WG/AWG passed both manual and automated runs; newly added proxy/mixed modes,
+three proxies, Host Direct,
 active conntrack changes, IPv6, lifecycle, host forwarding/NAT, actual
 production admission and the full native matrix remain unverified.
 

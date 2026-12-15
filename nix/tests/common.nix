@@ -6,7 +6,7 @@ let
     name = "vpn-route-native-probe";
     runtimeInputs = with pkgs; [
       python3 iproute2 wireguard-tools amneziawg-tools amneziawg-go nftables dnsmasq bind.dnsutils curl systemd
-    ];
+    ] ++ [ vpnRoute.singBox ];
     text = ''
       exec python3 ${../../tests/native/c06_wireguard_probe.py} "$@"
     '';

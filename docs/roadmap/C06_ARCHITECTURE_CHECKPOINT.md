@@ -214,3 +214,11 @@ User reported interactive `vpn-route-native-probe` output on 2026-12-15 in the r
 - Owned process/namespace cleanup: PASS.
 
 Supplied native evidence supports WG/PBR/SNAT feasibility in this synthetic topology. It does not certify product guards, persistent flows, third directions, real profiles, actual vopono WAN/Direct, production DNS privileges, AWG or sing-box. Full matrix remains unverified. Separate native CI 49147204344 failed before execution at KVM device access; ordinary workflows on that revision succeeded.
+
+## Disposable NixOS VM: AWG and repeated WG feasibility
+
+User reported both modes PASS on 2026-12-15 (probe implementation 8c1b2b2fbafe185614dcf5383ef8347b7b7221cb; interactive checkout SHA not supplied). Same kernel 6.18.60, iproute2 7.2.0, nftables 1.1.7, dnsmasq 2.93; AWG tools v3.1.20260812, amneziawg-go self-reported 0.0.20250522 (locked package version 3.1.20260828; discrepancy not resolved). Both modes reported default A source 10.77.0.2 counters (6,0), native DNS/nftset PASS, dynamic B source 10.78.0.2 counters (6,6), selected route removal TCP/UDP fail with unchanged receiver counts, owned cleanup PASS. AWG uses four real foreground userspace processes and non-default synthetic obfuscation. Repeated WG scenario unchanged.
+
+Independent automated run on exact SHA 8c1b2b2fbafe185614dcf5383ef8347b7b7221cb: [Native VM 49590910871](https://github.com/apathoid/vpn-route/actions/runs/49590910871) SUCCESS, job 152707760099; log includes both completed probe PASS sequences, 28.77s test script. Hosted runner device ACL and Nix build group access steps succeeded. Ordinary Static 49590910279, Regression 49590910433, Distribution 49590910388 SUCCESS. This establishes a working automated native test path for these scenarios; no need to demand duplicate manual results when CI executes the test.
+
+Next experimental modes use real sing-box system-stack TUN with auto_route/auto_redirect/strict_route false and native Shadowsocks servers, in both default/dynamic mixed WG/AWG roles and two proxies. Receiver source for proxy mode is explicitly bound server egress, not client TUN address; independent counters still detect wrong peer. New modes UNVERIFIED until executed. Three-proxy, host Direct, guard ordering, active flows and production DNS/privilege/lifecycle remain separate obligations. No production routing changes.
