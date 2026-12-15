@@ -34,7 +34,8 @@ def main():
                 check=False).returncode != 0, "existing vopono bridge")
     user = pwd.getpwnam("vpnroute-test")
     suffix = uuid.uuid4().hex[:6]
-    client = "vo_vr" + suffix
+    base_client = "vo_vr" + suffix
+    client = f"{base_client}-u{user.pw_uid}"
     peer = "vrpeer" + suffix
     uplink = "vrup" + suffix
     table = "vr_direct_" + suffix
@@ -147,6 +148,11 @@ table inet direct_probe {{
         # The unprivileged vopono guardian may read the stop sentinel.
         os.chown(directory, user.pw_uid, user.pw_gid)
         try:
+            # Create the complete private config/lock parent as the actual user.
+            # The daemon writes its lock through a dropped-UID helper; a root-owned
+            # intermediate directory on a fresh guest prevents it from starting.
+            run("runuser", "-u", user.pw_name, "--", "mkdir", "-p", "-m", "0700",
+                str(Path(user.pw_dir) / ".config/vopono/locks"))
             run("ip", "netns", "add", peer)
             peer_created = True
             run("ip", "link", "add", uplink, "type", "veth", "peer", "name",
@@ -188,7 +194,7 @@ table inet {table} {{
             vopono, log = start("vopono", [
                 "runuser", "-u", user.pw_name, "--", "vopono", "exec",
                 "--interface", uplink, "--firewall", "nftables", "--disable-ipv6",
-                "--custom-netns-name", client, "--provider", "None", "--no-killswitch",
+                "--custom-netns-name", base_client, "--provider", "None", "--no-killswitch",
                 shlex.join([sys.executable, "-c", guardian, tmp])])
             deadline = time.monotonic() + 25
             while not (directory / "ready").exists():
@@ -255,6 +261,11 @@ table inet {table} {{
             deny(UNLISTED)
             print("PASS static host authorization restored", flush=True)
         except Exception:
+            for command in (("ip", "netns", "list"), ("ip", "-j", "link"),
+                            ("nft", "list", "ruleset"),
+                            ("journalctl", "-u", "vopono-daemon.service", "-n", "80", "--no-pager")):
+                result = run(*command, check=False)
+                print(result.stdout + result.stderr, file=sys.stderr)
             for log in logs:
                 print(f"--- {log.name} ---", file=sys.stderr)
                 print(log.read_text(), file=sys.stderr)
@@ -283,6 +294,9 @@ table inet {table} {{
                     errors.append("vopono timeout")
                 if vopono.returncode:
                     errors.append("vopono exit")
+            deadline = time.monotonic() + 10
+            while client in run("ip", "netns", "list").stdout and time.monotonic() < deadline:
+                time.sleep(.2)
             if client in run("ip", "netns", "list").stdout:
                 errors.append("vopono namespace remains")
             for name in ("vopono_nat", "vopono_bridge"):
