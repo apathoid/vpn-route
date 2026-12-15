@@ -2,6 +2,7 @@
 """Disposable guest: real vopono WAN/NAT and independent host authorization.
 No real uplink, VPN profile, or production permission is used.
 """
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -154,20 +155,25 @@ def main():
         require(udp(target, check=False).returncode != 0, "unexpected UDP success")
         require(quiet_count(target) == before, "unexpected receiver packets")
 
-    def host_rules(source, index, delegated, vpn_transport=False, static=True):
+    def host_rules(source, index, delegated, vpn_transport=False, static=True, name=None):
         # Test-only host policy. The delegated variant is confined to a veth
         # ending in the synthetic receiver. Never apply it to a real uplink.
+        if name is None:
+            name = next(link["ifname"] for link in json.loads(run("ip", "-j", "link").stdout)
+                        if link["ifindex"] == index)
+        ingress = f'iif {index} iifname "{name}"'
+        egress = f'oif {index} oifname "{name}"'
         dest = "" if delegated else "ip daddr " + STATIC
-        payload = (f'add rule inet {table} forward iif {index} oifname "{uplink}" ip saddr {source} {dest} counter accept'
+        payload = (f'add rule inet {table} forward {ingress} oifname "{uplink}" ip saddr {source} {dest} counter accept'
                    if delegated or static else "")
-        transport = (f"add rule inet {table} forward iif {index} oifname {uplink} ip saddr {source} ip daddr {PEER_ADDR} udp dport 51820 counter accept\n"
-                     f"add rule inet {table} forward iif {index} ip daddr {PEER_ADDR} counter drop") if vpn_transport else ""
+        transport = (f"add rule inet {table} forward {ingress} oifname {uplink} ip saddr {source} ip daddr {PEER_ADDR} udp dport 51820 counter accept\n"
+                     f"add rule inet {table} forward {ingress} ip daddr {PEER_ADDR} counter drop") if vpn_transport else ""
         run("nft", "-f", "-", data=f"""
 flush chain inet {table} forward
-add rule inet {table} forward iif {index} ct status dnat drop
+add rule inet {table} forward {ingress} ct status dnat drop
 {transport}
 {payload}
-add rule inet {table} forward iifname "{uplink}" oif {index} ip daddr {source} ct state established,related counter accept
+add rule inet {table} forward iifname "{uplink}" {egress} ip daddr {source} ct state established,related counter accept
 """)
 
     def wg_default(wan, gateway):
@@ -207,6 +213,65 @@ add rule inet direct_probe final ip daddr @learned oifname "{wan}" ip saddr {sou
 add rule inet direct_probe final ip daddr @learned drop
 add rule inet direct_probe final oifname "wgprobe" ip saddr 10.99.0.2 accept
 """)
+
+    def host_scope_faults(wan, source, index):
+        # Test the independently enforced host boundary while namespace final
+        # guard is absent. All payload targets remain synthetic.
+        wrong = str(ipaddress.IPv4Address(source) + 1)
+        ns(client, "nft", "flush", "chain", "inet", "direct_probe", "final")
+        ns(client, "nft", "delete", "chain", "inet", "direct_probe", "final")
+        cip("addr", "add", wrong + "/32", "dev", wan)
+        try:
+            before = quiet_count(STATIC)
+            tcp_wrong = app("curl", "--noproxy", "*", "--interface", wrong, "-fsS",
+                            "--connect-timeout", "2", "--max-time", "4",
+                            f"http://{STATIC}:18080", check=False)
+            udp_wrong = app(sys.executable, "-c",
+                            "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
+                            "s.settimeout(2); s.bind((sys.argv[1],0)); "
+                            "s.sendto(b'wrong-source',(sys.argv[2],18081)); s.recvfrom(1024)",
+                            wrong, STATIC, check=False)
+            require(tcp_wrong.returncode != 0 and udp_wrong.returncode != 0 and
+                    quiet_count(STATIC) == before, "wrong source escaped host boundary")
+        finally:
+            cip("addr", "del", wrong + "/32", "dev", wan)
+            final_guard(wan, source)
+        allow(STATIC)
+        print("PASS host source scope with namespace final guard absent", flush=True)
+
+        # Another namespace has a working link/default route but no grant.
+        other, other_link = "vrother" + suffix, "vrx" + suffix
+        run("ip", "netns", "add", other)
+        try:
+            run("ip", "link", "add", other_link, "type", "veth", "peer", "name",
+                "uplink", "netns", other)
+            run("ip", "addr", "add", "198.51.100.1/30", "dev", other_link)
+            run("ip", "link", "set", other_link, "up")
+            run("ip", "-n", other, "link", "set", "lo", "up")
+            run("ip", "-n", other, "addr", "add", "198.51.100.2/30", "dev", "uplink")
+            run("ip", "-n", other, "link", "set", "uplink", "up")
+            run("ip", "-n", other, "route", "add", "default", "via", "198.51.100.1")
+            before = quiet_count(DYNAMIC)
+            result = ns(other, "curl", "--noproxy", "*", "-fsS", "--connect-timeout",
+                        "2", "--max-time", "4", f"http://{DYNAMIC}:18080", check=False)
+            require(result.returncode != 0 and quiet_count(DYNAMIC) == before,
+                    "foreign namespace obtained Direct transit")
+            print("PASS foreign namespace denied Direct", flush=True)
+            links = json.loads(run("ip", "-j", "link").stdout)
+            host_name = next(link["ifname"] for link in links if link["ifindex"] == index)
+            other_index = next(link["ifindex"] for link in links if link["ifname"] == other_link)
+            # Stale grant identity combinations: name-only or index-only
+            # must not authorize the current session. This is not a claim
+            # of proof against simultaneous privileged recreation of both.
+            host_rules(source, index, True, vpn_transport=True, name=other_link)
+            deny(DYNAMIC)
+            host_rules(source, other_index, True, vpn_transport=True, name=host_name)
+            deny(DYNAMIC)
+            host_rules(source, index, True, vpn_transport=True)
+            allow(DYNAMIC)
+            print("PASS mismatched host veth name/index grants rejected", flush=True)
+        finally:
+            run("ip", "netns", "del", other)
 
     def pbr_candidate(wan, gateway, source, index, resolver):
         # Independent route and final guard constraints, not two copies of
@@ -324,6 +389,7 @@ delete chain inet {table} test_dnat
         cip("route", "replace", "default", "dev", "wgprobe", "src", "10.99.0.2")
         allow(UNLISTED, "10.99.0.2")
         print("PASS WG interface loss: no Direct fallback; independent Direct works", flush=True)
+        host_scope_faults(wan, source, index)
         # Withdraw broad transit but keep the actual VPN transport exception.
         host_rules(source, index, False, vpn_transport=True, static=False)
         deny(DYNAMIC)
@@ -522,6 +588,11 @@ table inet {table} {{
                 run("ip", "netns", "del", peer, check=False)
             if host_guard:
                 run("nft", "delete", "table", "inet", table, check=False)
+                if run("nft", "list", "table", "inet", table, check=False).returncode == 0:
+                    errors.append("owned host firewall table remains")
+            remaining = run("ip", "netns", "list").stdout
+            if peer in remaining or "vrother" + suffix in remaining:
+                errors.append("owned test namespace remains")
             require(not errors, "cleanup incomplete: " + ", ".join(errors))
     print("Direct feasibility probe completed; delegated transit without guard is UNSAFE")
 
