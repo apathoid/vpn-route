@@ -639,9 +639,9 @@ def parallel_native_create_only():
             value = address.get("local", "")
             if address.get("prefixlen") == 24 and value.startswith("10.200."):
                 subnets.append((item["ifname"], value))
-    emit("concurrent-native-subnets", subnets=subnets,
-         unique=len(set(value for _, value in subnets)) == len(subnets),
-         scope="one sample, not proof of allocator safety")
+    unique = len(subnets) == len(expected) and len({value for _, value in subnets}) == len(subnets)
+    emit("concurrent-native-subnets", subnets=subnets, unique=unique,
+         scope="one sample; duplicate addresses are a native safety failure")
     snapshot("R2-concurrent:both-created")
     for idx, name in enumerate(expected):
         before = Path("/run/netns", name).stat()
@@ -658,9 +658,15 @@ def parallel_native_create_only():
                     identities[survivor].st_dev, identities[survivor].st_ino):
                 raise RuntimeError("native stop affected survivor identity")
     snapshot("R2-concurrent:all-stopped")
+    # Capture both native stop outcomes before classifying a collision. A
+    # successful experiment execution is NOT a native Safety Gate success.
+    if not unique:
+        emit("scenario", id="R2-concurrent-native", status="FAIL",
+             reason="duplicate or missing host IPv4 subnet allocation",
+             outcome="native resource allocation not safe for parallel checks")
+        raise RuntimeError("native concurrent allocation duplicated or omitted a subnet")
     emit("scenario", id="R2-concurrent-native", status="OBSERVED",
-         outcome="two overlapping native requests, namespace identities "
-                 "and stop responses; cannot prove absence of all races")
+         outcome="one conflict-free sample; cannot prove absence of races")
 
 
 def guardian_owner_loss(log):
