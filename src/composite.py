@@ -138,7 +138,7 @@ def _is_legacy_policy(connections, routing):
     if len(connections) != 2 or not isinstance(routing, dict):
         return False
     default, rules = routing.get('default'), routing.get('rules')
-    if default not in connections or not isinstance(rules, list) or len(rules) != 1:
+    if not isinstance(default, str) or default not in connections or not isinstance(rules, list) or len(rules) != 1:
         return False
     rule = rules[0]
     return (isinstance(rule, dict) and set(rule) == {'via', 'destinations'}
@@ -245,7 +245,17 @@ def compile_policy(policy_file, lookup, workdir, resolver, *, adapters=None):
             or any(not isinstance(k, str) or not ID.fullmatch(k)
                    or not isinstance(v, str) or not v for k, v in connections.items())):
         error('invalid composite connection references')
-    if not _is_legacy_policy(connections, obj['routing']):
+    routing_input = obj['routing']
+    if (not isinstance(routing_input, dict) or set(routing_input) != {'default', 'rules'}
+            or not isinstance(routing_input['default'], str)
+            or not isinstance(routing_input['rules'], list)):
+        error('invalid routing policy')
+    if len(connections) == 2 and not routing_input['rules']:
+        # A two-role legacy profile with an empty split was previously
+        # rejected. Keep that contract; one-role generalized default-only
+        # profiles are a separate case.
+        error('two-VPN legacy profile requires a split rule')
+    if not _is_legacy_policy(connections, routing_input):
         return _compile_general_policy(obj, lookup, workdir, resolver, adapters)
     routing = obj['routing']
     if not isinstance(routing, dict) or set(routing) != {'default', 'rules'}:

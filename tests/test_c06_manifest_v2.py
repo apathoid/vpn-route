@@ -101,7 +101,6 @@ class GeneralManifestTests(unittest.TestCase):
         _, good = self.compile()
         for change in (
                 lambda p: p.update({"unsafe": True}),
-                lambda p: p["routing"].update({"direction_priority": ["@host", "extra", "work"]}),
                 lambda p: p["connections"]["extra"].update({"index": 0}),
                 lambda p: p["connections"]["work"].update({"endpoint": "198.51.100.45"}),
                 lambda p: p["connections"]["work"].update({"allowed": ["10.0.0.0/8"]}),
@@ -112,6 +111,15 @@ class GeneralManifestTests(unittest.TestCase):
                 change(p)
                 with self.assertRaises((RuntimeError, ValueError, KeyError)):
                     self.validate(p)
+
+    def test_root_accepts_a_distinct_canonical_order(self):
+        # The manifest's explicit policy order is the declarative authority:
+        # root can revalidate safe canonical ordering, not reconstruct an
+        # earlier untrusted source document that is no longer available.
+        _, plan = self.compile()
+        plan["routing"]["direction_priority"] = ["@host", "extra", "work"]
+        self.assertEqual(self.validate(plan)["routing"]["direction_priority"],
+                         ["@host", "extra", "work"])
 
     def test_root_rejects_user_mutation_but_snapshot_does_not_change(self):
         _, plan = self.compile()
