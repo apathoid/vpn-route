@@ -65,7 +65,9 @@ def main():
         run("ip", "netns", "exec", name, "nft", "-f", "-",
             data=bound["nft"])
         run("ip", "netns", "exec", name, "nft", "-f", "-",
-            data="table inet filter { chain forward { type filter hook forward priority 0; policy drop; } }")
+            data="table inet filter {\n"
+                 " chain forward { type filter hook forward priority 0; policy drop; }\n"
+                 "}\n")
         for rule in bound["forward_rules"]:
             run("ip", "netns", "exec", name, "nft", *rule)
         print("PASS native Host INPUT/FORWARD and scoped forwarding rule parser")
