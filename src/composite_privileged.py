@@ -10,6 +10,9 @@ import ipaddress
 import fcntl
 import json
 import os
+import grp
+import pwd
+import tempfile
 from pathlib import Path
 import re
 import select
@@ -611,6 +614,10 @@ def cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_if
                 cmd(nft, 'insert', 'rule', 'inet', 'vpn_route_guard', 'output',
                     'counter', 'drop', 'comment', '"vpn-route:teardown"')
             except (OSError, subprocess.SubprocessError):
+                # WAN-down alone does not close already established VPN links.
+                # Close every owned tunnel as well before releasing host grants.
+                for iface in created:
+                    cmd(ip, 'link', 'set', 'dev', iface, 'down', check=False)
                 cmd(ip, 'link', 'set', 'dev', wan_iface, 'down')
         attempt(close_egress, 'namespace egress closure unconfirmed')
 
@@ -657,6 +664,212 @@ def cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_if
         die('runtime cleanup incomplete')
 
 
+
+def scoped_transport_forward_rules(connections, host_iface, host_index,
+                                   wan_source, tag):
+    """Narrow transport grants for a verified session, never wildcard transit."""
+    rules = []
+    for peer in connections.values():
+        for proto in ('tcp', 'udp'):
+            if peer['network'] not in (proto, 'both'):
+                continue
+            endpoint, port = peer['endpoint'], str(peer['port'])
+            rules.append(('insert', 'rule', 'inet', 'filter', 'forward',
+                          'iif', str(host_index), 'iifname', host_iface,
+                          'ip', 'saddr', wan_source,
+                          'ip', 'daddr', endpoint, proto, 'dport', port,
+                          'ct', 'status', 'dnat', 'counter', 'drop',
+                          'comment', f'"{tag}:{proto}:{port}:dnat"'))
+            rules.append(('insert', 'rule', 'inet', 'filter', 'forward',
+                          'iif', str(host_index), 'iifname', host_iface,
+                          'ip', 'saddr', wan_source,
+                          'ip', 'daddr', endpoint, proto, 'dport', port,
+                          'counter', 'accept',
+                          'comment', f'"{tag}:{proto}:{port}:out"'))
+            rules.append(('insert', 'rule', 'inet', 'filter', 'forward',
+                          'oif', str(host_index), 'oifname', host_iface,
+                          'ip', 'daddr', wan_source,
+                          'ip', 'saddr', endpoint, proto, 'sport', port,
+                          'ct', 'state', 'established,related', 'counter', 'accept',
+                          'comment', f'"{tag}:{proto}:{port}:back"'))
+    return rules
+
+
+def general_runtime_main(plan, directory, invoking_uid, namespace, host):
+    """v2 static-only N VPN, admitted only after complete root validation.
+
+    Domain routes and Host directions are not admitted by this stage. Future
+    slices must provide their own native acceptance before widening admission.
+    Legacy v1 executor is unchanged.
+    """
+    verified = validate_general_manifest(plan, directory, invoking_uid)
+    routing = verified['routing']
+    if (routing['domain_routes'] or policy_contract_module().HOST in routing['static_routes']):
+        die('C06 domain/Host runtime not yet admitted')
+    connections = plan['connections']
+    ip = os.environ['VPN_ROUTE_IP']
+    nft = os.environ['VPN_ROUTE_NFT']
+    wg = os.environ['VPN_ROUTE_WG']
+    awg = os.environ['VPN_ROUTE_AWG']
+    awg_go = os.environ['VPN_ROUTE_AMNEZIAWG_GO']
+    singbox = os.environ['VPN_ROUTE_SINGBOX']
+    dnsmasq = os.environ['VPN_ROUTE_DNSMASQ']
+    nsenter = os.environ['VPN_ROUTE_NSENTER']
+    native = native_policy_module()
+    def valid_ipv4(value):
+        try:
+            ip_obj = ipaddress.ip_address(value)
+            if ip_obj.version != 4 or str(ip_obj) != value:
+                raise ValueError('not canonical IPv4')
+        except ValueError:
+            die('invalid vopono WAN IPv4 address')
+        return value
+
+    wan = cmd(ip, '-o', '-4', 'route', 'show', 'default', capture=True)
+    match = re.search(r'\bvia\s+(\S+)\s+dev\s+([\w.-]+)', wan)
+    if not match:
+        die('missing vopono namespace WAN route')
+    gateway, wan_iface = match.groups()
+    valid_ipv4(gateway)
+    native.validate_interface(wan_iface)
+    addresses = json.loads(cmd(ip, '-j', '-4', 'addr', 'show', 'dev', wan_iface,
+                               capture=True))
+    if len(addresses) != 1:
+        die('unrecognized namespace WAN interface')
+    own_addresses = [item['local'] for item in addresses[0].get('addr_info', [])
+                     if item.get('family') == 'inet' and item.get('scope') == 'global']
+    if len(own_addresses) != 1:
+        die('unrecognized namespace WAN source')
+    wan_source = valid_ipv4(own_addresses[0])
+    own_link = cmd(ip, '-o', 'link', 'show', 'dev', wan_iface, capture=True)
+    match = re.search(r'@if(\d+):', own_link)
+    if not match:
+        die('missing namespace veth peer')
+    host_index = int(match.group(1))
+    host_links = host(ip, '-j', 'link', 'show', capture=True)
+    matches = [link for link in json.loads(host_links) if link['ifindex'] == host_index]
+    if len(matches) != 1:
+        die('missing host veth peer identity')
+    host_iface = native.validate_interface(matches[0]['ifname'])
+    if f'link-netns {namespace}' not in host(ip, '-d', '-o', 'link', 'show',
+                                             'dev', host_iface, capture=True):
+        die('host veth belongs to another namespace')
+    host(nft, '-j', 'list', 'chain', 'inet', 'filter', 'forward', capture=True)
+    # Native interface identity uses validated, explicit config indices.
+    ifaces = {
+        role: (f'vrpx{peer["index"]}' if peer['kind'] == 'proxy'
+               else f'vrag{namespace[5:11]}{peer["index"]}' if peer['kind'] == 'amneziawg'
+               else f'vrwg{peer["index"]}')
+        for role, peer in connections.items()
+    }
+    spec = native.build(connections, routing, ifaces, wan_iface, wan_source,
+                        gateway, verified['dns_paths'])
+    if spec['dynamic'] or spec['has_static_direct'] or spec['has_dynamic_direct']:
+        die('unsupported C06 static native stage')
+    dns_args = dnsmasq_arguments(dnsmasq, plan['dns'])
+    # Native feasibility confirmed no-new-privs and a narrow bounding set.
+    dns_args[1] = '--keep-in-foreground'
+    dns_args.extend(['--user=' + pwd.getpwuid(65534).pw_name,
+                     '--group=' + grp.getgrgid(65534).gr_name])
+    preflight_dnsmasq(dns_args)
+    dns_cmd = [os.environ['VPN_ROUTE_SETPRIV'],
+               '--bounding-set=-all,+net_admin,+net_bind_service,+setuid,+setgid',
+               '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
+               *dns_args]
+    tag = f'vpn-route:{namespace}'
+    created, proxy_processes, awg_processes, doh_processes = [], [], [], []
+    readers = []
+    dns_process = None
+    guard_installed = False
+    ready_file = directory / 'helper-ready'
+    marker_command = [os.environ['VPN_ROUTE_SETPRIV'], '--reuid', invoking_uid,
+                      '--regid', os.environ['SUDO_GID'], '--clear-groups',
+                      '--bounding-set=-all', '--inh-caps=-all', '--ambient-caps=-all',
+                      '--no-new-privs']
+    def terminate(signum, _frame):
+        raise InterruptedError(f'signal {signum}')
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGINT, terminate)
+    # The backend bytes were captured and independently validated before
+    # effects. The native setconf sees only root-owned immutable snapshots.
+    with tempfile.TemporaryDirectory(prefix='vpn-route-backends-', dir='/run') as private:
+        native_peers = {}
+        for role, peer in connections.items():
+            copy = dict(peer)
+            if peer['kind'] != 'proxy':
+                path = Path(private) / f'backend-{peer["index"]}.conf'
+                path.write_bytes(verified['captured'][role])
+                path.chmod(0o600)
+                copy['config'] = str(path)
+            native_peers[role] = copy
+        try:
+            subprocess.run([nft, '-f', '-'], input=spec['nft'], text=True, check=True)
+            guard_installed = True
+            for peer in connections.values():
+                cmd(ip, '-4', 'route', 'replace', peer['endpoint'] + '/32',
+                    'via', gateway, 'dev', wan_iface, 'src', wan_source)
+            # No wildcard host permission: only endpoint tuple and actual veth.
+            for rule in scoped_transport_forward_rules(
+                    connections, host_iface, host_index, wan_source, tag):
+                host(nft, *rule)
+            for role, peer in native_peers.items():
+                if peer['kind'] == 'proxy':
+                    start_proxy(peer, ifaces[role], wan_iface, ip, singbox,
+                                created, proxy_processes,
+                                captured=verified['proxies'][role], readers=readers)
+                else:
+                    start_tunnel(peer, ifaces[role], ip, wg, awg, awg_go,
+                                 created, awg_processes)
+            cmd(ip, '-4', 'route', 'replace', 'default',
+                'dev', ifaces[routing['default']])
+            # Static CIDRs are canonical and disjoint, checked at root.
+            for parts in spec['static_routes']:
+                cmd(ip, '-4', *parts)
+            for address, role in verified['dns_paths'].items():
+                cmd(ip, '-4', 'route', 'replace', address + '/32',
+                    'dev', ifaces[role])
+            ports = {}
+            for server in dns_upstreams(plan['dns']):
+                if isinstance(server, dict) and doh_key(server) not in ports:
+                    process, port = start_doh_forwarder(server)
+                    doh_processes.append(process)
+                    ports[doh_key(server)] = port
+            dns_args = dnsmasq_arguments(dnsmasq, plan['dns'], ports)
+            dns_args[1] = '--keep-in-foreground'
+            dns_args.extend(['--user=' + pwd.getpwuid(65534).pw_name,
+                             '--group=' + grp.getgrgid(65534).gr_name])
+            preflight_dnsmasq(dns_args)
+            dns_process = subprocess.Popen(dns_cmd[:5] + dns_args,
+                                           stdin=subprocess.DEVNULL)
+            time.sleep(0.2)
+            if dns_process.poll() is not None:
+                die('C06 DNS process failed before admission')
+            assert_backends_alive(proxy_processes, awg_processes)
+            if any(proc.poll() is not None for proc in doh_processes):
+                die('C06 DoH relay exited before admission')
+            # The root-controlled marker is created after full native setup.
+            subprocess.run(marker_command + [sys.executable, '-I', '-c',
+                           'import os,sys; from pathlib import Path; '
+                           'os.umask(0o077); Path(sys.argv[1]).touch(mode=0o600)',
+                           str(ready_file)], check=True)
+            while True:
+                assert_backends_alive(proxy_processes, awg_processes)
+                if (dns_process.poll() is not None
+                        or any(proc.poll() is not None for proc in doh_processes)):
+                    die('C06 resolver or relay exited unexpectedly')
+                ready, _, _ = select.select([sys.stdin.buffer], [], [], 0.5)
+                if ready:
+                    sys.stdin.buffer.read(1)
+                    break
+        finally:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip,
+                            wan_iface, host, tag, created,
+                            [dns_process] + list(reversed(doh_processes + proxy_processes + awg_processes)),
+                            readers)
+
+
 def main():
     if len(sys.argv) != 6 or sys.argv[1] != 'composite' or os.geteuid() != 0:
         die('usage: composite-privileged composite CONFIG none 1 both')
@@ -691,6 +904,8 @@ def main():
         die('unsafe runtime directory')
     contract = proxy_contract_module()
     plan = contract.strict_json(contract.capture_private_file(file, int(invoking_uid), 1024 * 1024))
+    if isinstance(plan, dict) and type(plan.get('version')) is int and plan['version'] == 2:
+        return general_runtime_main(plan, directory, invoking_uid, namespace, host)
     if set(plan) != {'version','default','split','routes','connections','dns'} or type(plan['version']) is not int or plan['version'] != 1:
         die('invalid manifest keys')
     connections = plan['connections']
