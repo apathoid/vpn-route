@@ -20,6 +20,10 @@ import uuid
 from c06_wireguard_probe import PEER, require, run
 
 TARGETS = ["203.0.113.12", "203.0.113.10", "203.0.113.11"]
+# Host Direct is a separate address absent from every VPN peer's AllowedIPs
+# receiver reachability. A VPN path to this target must never be treated as
+# evidence of native Host transit.
+HOST_TARGET = "203.0.113.42"
 LABELS = ["A:10.77.0.2", "B:10.78.0.2", "C:10.79.0.2"]
 APP = """
 import json, socket, subprocess, sys, urllib.request
@@ -139,6 +143,9 @@ def main():
                 run("ip", "-n", peer, "route", "add", "default", "via", prefixes[i] + ".1")
                 for target in TARGETS:
                     run("ip", "-n", peer, "addr", "add", target + "/32", "dev", "lo")
+                if i == 0:
+                    run("ip", "-n", peer, "addr", "add",
+                        HOST_TARGET + "/32", "dev", "lo")
                 # Each receiver has a separate tunnel and same target IPs.
                 run("ip", "-n", peer, "link", "add", "wg0", "type", "wireguard")
                 private = run("wg", "genkey").stdout.strip()
@@ -173,7 +180,7 @@ def main():
                 # PEER binds only one target. Start dedicated bound listeners
                 # for the other targets with an independent process per target.
                 ready(proc, log)
-                for t in TARGETS[1:]:
+                for t in TARGETS[1:] + ([HOST_TARGET] if i == 0 else []):
                     proc, log = start(peer, f"receiver-{i}-{t.rsplit('.',1)[1]}",
                                       sys.executable, "-u", "-c",
                                       PEER, t, roles[i].upper(), directory=directory)
@@ -188,7 +195,7 @@ def main():
             print("OBSERVED synthetic guest main default", defaults, flush=True)
             require(all("vrup" not in line for line in defaults.splitlines()),
                     "foreign synthetic host uplink default exists")
-            run("ip", "-4", "route", "replace", TARGETS[0] + "/32",
+            run("ip", "-4", "route", "replace", HOST_TARGET + "/32",
                 "via", prefixes[0] + ".2", "dev", uplinks[0])
             host_default_added = True
             if scenario.startswith("dynamic"):
@@ -198,7 +205,7 @@ def main():
                     "--listen-address=10.77.0.1", "--port=53", "--pid-file",
                     "--address=/work.test/" + TARGETS[1],
                     "--address=/extra.test/" + TARGETS[2],
-                    "--address=/host.test/" + TARGETS[0],
+                    "--address=/host.test/" + HOST_TARGET,
                 ]
                 resolver, resolver_log = start(
                     peers[0], "synthetic-dns", *dns_args, directory=directory)
@@ -227,12 +234,14 @@ def main():
                 policy["routing"]["rules"].append(
                     {"via": "@host",
                      **({"domains": ["host.test"]} if scenario == "dynamic-host"
-                        else {"destinations": [TARGETS[0]]})})
+                        else {"destinations": [HOST_TARGET]})})
+            test_targets = TARGETS + ([HOST_TARGET] if scenario.endswith("-host") else [])
             domains = [
-                "host.test" if scenario == "dynamic-host" else "",
+                "",
                 "work.test" if scenario.startswith("dynamic") else "",
                 "extra.test" if scenario.startswith("dynamic") else "",
-            ]
+            ] + (["host.test" if scenario == "dynamic-host" else ""]
+                 if scenario.endswith("-host") else [])
             policy_path = routes / "native-c06.json"
             policy_path.write_text(json.dumps(policy))
             policy_path.chmod(0o600)
@@ -253,7 +262,7 @@ def main():
                           "env", "XDG_RUNTIME_DIR=" + str(runtime),
                           "vpn-route", "run", "--isolated", "native-c06",
                           "--", "python3", "-c", APP,
-                          json.dumps(TARGETS), json.dumps(domains)]
+                          json.dumps(test_targets), json.dumps(domains)]
             proc = subprocess.Popen(invocation, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True)
@@ -284,10 +293,9 @@ def main():
             responses = json.loads(line)
             expected = []
             for idx in range(3):
-                source = (prefixes[0] + ".1" if idx == 0
-                          and scenario.endswith("-host")
-                          else f"10.{77 + idx}.0.2")
-                expected += [roles[idx].upper() + ":" + source] * 2
+                expected += [roles[idx].upper() + ":" + f"10.{77 + idx}.0.2"] * 2
+            if scenario.endswith("-host"):
+                expected.extend(["PERSONAL:" + prefixes[0] + ".1"] * 2)
             require(responses == expected, "native product wrong tunnel/source: " + str(responses))
             print("PASS actual vpn-route N=3", scenario,
                   "TCP/UDP independent receivers and expected sources", flush=True)
@@ -303,7 +311,7 @@ def main():
                 if f.is_file():
                     f.unlink(missing_ok=True)
             if host_default_added:
-                run("ip", "-4", "route", "del", TARGETS[0] + "/32",
+                run("ip", "-4", "route", "del", HOST_TARGET + "/32",
                     "via", prefixes[0] + ".2", "dev", uplinks[0],
                     check=False)
             for name in reversed(owned):
