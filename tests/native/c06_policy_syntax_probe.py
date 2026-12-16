@@ -56,6 +56,19 @@ def main():
                          "classify", "translate", "postrouting",
                          "static_1", "static_3"):
             require(expected in out, "missing compiled native policy " + expected)
+        # Parse the independently scoped Host INPUT/FORWARD hooks and the
+        # exact FORWARD grants; no host firewall is touched in this check.
+        bound = native.build_host_transit(
+            "vrh_vrabcdef_u1000", "vrveth0", 11, "10.200.1.2",
+            peers, [("192.168.56.0/24", "eth0")], "eth0",
+            session_tag="vpn-route:vo_vrabcdef-u1000:host")
+        run("ip", "netns", "exec", name, "nft", "-f", "-",
+            data=bound["nft"])
+        run("ip", "netns", "exec", name, "nft", "-f", "-",
+            data="table inet filter { chain forward { type filter hook forward priority 0; policy drop; } }")
+        for rule in bound["forward_rules"]:
+            run("ip", "netns", "exec", name, "nft", *rule)
+        print("PASS native Host INPUT/FORWARD and scoped forwarding rule parser")
         dns = run("ip", "netns", "exec", name, "dnsmasq",
                   "--conf-file=/dev/null", "--no-resolv", "--no-hosts",
                   *plan["dns_flags"], "--test")
