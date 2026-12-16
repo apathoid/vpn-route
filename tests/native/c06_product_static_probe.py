@@ -5,6 +5,7 @@ Disposable guest with freshly generated WireGuard keys, local veth endpoints,
 and independent receiver namespaces. No user/production profiles or uplink.
 The CLI is run as the configured unprivileged user, not as test root.
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -21,11 +22,17 @@ from c06_wireguard_probe import PEER, require, run
 TARGETS = ["203.0.113.12", "203.0.113.10", "203.0.113.11"]
 LABELS = ["A:10.77.0.2", "B:10.78.0.2", "C:10.79.0.2"]
 APP = """
-import json, socket, sys, urllib.request
-targets = json.loads(sys.argv[1])
+import json, socket, subprocess, sys, urllib.request
+targets, domains = json.loads(sys.argv[1]), json.loads(sys.argv[2])
 outputs = []
-for target in targets:
-    with urllib.request.urlopen('http://' + target + ':18080', timeout=7) as response:
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+for target, domain in zip(targets, domains):
+    if domain:
+        result = subprocess.check_output(
+            ['dig', '+short', '@127.0.0.1', domain],
+            text=True, timeout=7)
+        assert target in result.splitlines(), (domain, result)
+    with opener.open('http://' + target + ':18080', timeout=7) as response:
         outputs.append(response.read().decode())
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(7)
@@ -36,6 +43,11 @@ print('PRODUCT_RESULTS=' + json.dumps(outputs), flush=True)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=(
+        "static", "static-host", "dynamic-vpn", "dynamic-host"),
+        default="static")
+    scenario = parser.parse_args().scenario
     require(os.geteuid() == 0, "root only")
     require(Path("/etc/vpn-route-native-test-vm").is_file(), "not the test VM")
     require(run("systemd-detect-virt", "--vm", check=False).stdout.strip() in
@@ -51,8 +63,7 @@ def main():
     uplinks = ["vrup" + suffix + str(i) for i in range(3)]
     prefixes = ("192.0.2", "198.51.100", "203.0.113")
     processes, logs, owned = [], [], []
-    original = {}
-    errors = []
+    host_default_added = False
 
     def ns(name, *args, **kw):
         return run("ip", "netns", "exec", name, *args, **kw)
@@ -149,6 +160,26 @@ def main():
                                       sys.executable, "-u", "-c",
                                       PEER, t, roles[i].upper(), directory=directory)
                     ready(proc, log)
+            # Strictly inside the disposable VM. vopono's native Host WAN
+            # uses this synthetic default to the first receiver namespace.
+            defaults = run("ip", "-4", "route", "show", "default").stdout.strip()
+            require(not defaults, "native test guest has an unexpected host default")
+            run("ip", "-4", "route", "add", "default", "via",
+                prefixes[0] + ".2", "dev", uplinks[0])
+            host_default_added = True
+            if scenario.startswith("dynamic"):
+                dns_args = [
+                    "dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null",
+                    "--no-resolv", "--no-hosts", "--bind-interfaces",
+                    "--listen-address=10.77.0.1", "--port=53", "--pid-file",
+                    "--address=/work.test/" + TARGETS[1],
+                    "--address=/extra.test/" + TARGETS[2],
+                    "--address=/host.test/" + TARGETS[0],
+                ]
+                resolver, resolver_log = start(
+                    peers[0], "synthetic-dns", *dns_args, directory=directory)
+                time.sleep(0.35)
+                require(resolver.poll() is None, "synthetic DNS upstream exited")
             policy = {
                 "version": 1,
                 "connections": {
@@ -157,11 +188,27 @@ def main():
                     "extra": "native-c06-extra",
                 },
                 "routing": {"default": "personal", "rules": [
-                    {"via": "work", "destinations": [TARGETS[1]]},
-                    {"via": "extra", "destinations": [TARGETS[2]]},
+                    {"via": "work", **({"domains": ["work.test"]}
+                                      if scenario.startswith("dynamic")
+                                      else {"destinations": [TARGETS[1]]})},
+                    {"via": "extra", **({"domains": ["extra.test"]}
+                                       if scenario.startswith("dynamic")
+                                       else {"destinations": [TARGETS[2]]})},
                 ]},
-                "dns": {"default_servers": ["1.1.1.1"], "rules": []},
+                "dns": {"default_servers": [
+                    "10.77.0.1" if scenario.startswith("dynamic") else "1.1.1.1"
+                ], "rules": []},
             }
+            if scenario.endswith("-host"):
+                policy["routing"]["rules"].append(
+                    {"via": "@host",
+                     **({"domains": ["host.test"]} if scenario == "dynamic-host"
+                        else {"destinations": [TARGETS[0]]})})
+            domains = [
+                "host.test" if scenario == "dynamic-host" else "",
+                "work.test" if scenario.startswith("dynamic") else "",
+                "extra.test" if scenario.startswith("dynamic") else "",
+            ]
             policy_path = routes / "native-c06.json"
             policy_path.write_text(json.dumps(policy))
             policy_path.chmod(0o600)
@@ -177,11 +224,12 @@ def main():
             require(not runtime.exists(), "unexpected prior runtime directory")
             runtime.mkdir(mode=0o700)
             os.chown(runtime, user.pw_uid, user.pw_gid)
-            print("C06 production static 3-WG test, synthetic endpoints", flush=True)
+            print("C06 production", scenario, "3-WG test, synthetic endpoints", flush=True)
             invocation = ["runuser", "-u", user.pw_name, "--",
                           "env", "XDG_RUNTIME_DIR=" + str(runtime),
                           "vpn-route", "run", "--isolated", "native-c06",
-                          "--", "python3", "-c", APP, json.dumps(TARGETS)]
+                          "--", "python3", "-c", APP,
+                          json.dumps(TARGETS), json.dumps(domains)]
             proc = subprocess.Popen(invocation, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True)
@@ -212,9 +260,13 @@ def main():
             responses = json.loads(line)
             expected = []
             for idx in range(3):
-                expected += [roles[idx].upper() + ":" + LABELS[idx].split(":")[1]] * 2
+                source = (prefixes[0] + ".1" if idx == 0
+                          and scenario.endswith("-host")
+                          else f"10.{77 + idx}.0.2")
+                expected += [roles[idx].upper() + ":" + source] * 2
             require(responses == expected, "native product wrong tunnel/source: " + str(responses))
-            print("PASS actual vpn-route N=3 static profile, TLS-independent TCP/UDP sources", flush=True)
+            print("PASS actual vpn-route N=3", scenario,
+                  "TCP/UDP independent receivers and expected sources", flush=True)
         except Exception:
             for log in logs:
                 print("--- " + log.name + " ---\n" + log.read_text()[-4000:],
@@ -226,6 +278,9 @@ def main():
             for f in reversed(generated):
                 if f.is_file():
                     f.unlink(missing_ok=True)
+            if host_default_added:
+                run("ip", "-4", "route", "del", "default", "via",
+                    prefixes[0] + ".2", "dev", uplinks[0], check=False)
             for name in reversed(owned):
                 run("ip", "netns", "del", name, check=False)
             for uplink in uplinks:

@@ -14,6 +14,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("vopono-daemon.service")
     print(machine.succeed("vpn-route --help"))
     print(machine.succeed("vpn-route-c06-policy-syntax-probe"))
-    print(machine.succeed("vpn-route-c06-product-static-probe"))
+    for scenario in ("static", "static-host", "dynamic-vpn", "dynamic-host"):
+        print(machine.succeed("vpn-route-c06-product-static-probe --scenario " + scenario))
   '';
 }
