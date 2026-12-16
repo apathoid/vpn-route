@@ -11,6 +11,7 @@ pkgs.testers.runNixOSTest {
     machine.start()
     machine.wait_for_unit("multi-user.target")
     print(machine.succeed("vpn-route --help"))
+    print(machine.succeed("vpn-route-c06-policy-syntax-probe"))
     failed = []
     for mode in ("wg", "awg", "wg-proxy", "proxy-wg", "proxy", "awg-proxy", "proxy-awg", "proxy3"):
         status, output = machine.execute("vpn-route-native-probe --backend " + mode)

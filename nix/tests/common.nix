@@ -20,6 +20,13 @@ let
       exec python3 ${../../tests/native}/c06_direct_probe.py
     '';
   };
+  policyProbe = pkgs.writeShellApplication {
+    name = "vpn-route-c06-policy-syntax-probe";
+    runtimeInputs = with pkgs; [ python3 iproute2 nftables dnsmasq systemd ];
+    text = ''
+      exec python3 ${../../tests/native}/c06_policy_syntax_probe.py
+    '';
+  };
   dnsProbe = pkgs.writeShellApplication {
     name = "vpn-route-dns-privilege-probe";
     runtimeInputs = with pkgs; [
@@ -40,7 +47,7 @@ in {
   };
   systemd.tmpfiles.rules = [ "d /var/lib/vpn-route-test/profiles 0700 vpnroute-test users -" ];
   environment.systemPackages = with pkgs; [
-    probe directProbe dnsProbe iproute2 nftables iptables wireguard-tools amneziawg-tools
+    probe directProbe dnsProbe policyProbe iproute2 nftables iptables wireguard-tools amneziawg-tools
     amneziawg-go dnsmasq bind.dnsutils conntrack-tools tcpdump curl python3 jq
     vopono vpnRoute.singBox
   ];
