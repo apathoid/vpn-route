@@ -599,8 +599,13 @@ while True: time.sleep(.02)
                             priv.cleanup_runtime(*args)
                     else:
                         priv.cleanup_runtime(*args)
+                # If the first WAN-down attempt itself fails, teardown
+                # continues to host revocation; a second invocation cannot
+                # be guaranteed. When it succeeds the expected two link
+                # operations (owned TUN then WAN) remain observable.
                 self.assertEqual(calls,["revoke","drop"]+
-                                 (["wan-down", "wan-down"] if drop else [])+
+                                 (["wan-down", "wan-down"] if drop and not wan else
+                                  ["wan-down"] if drop else [])+
                                  ["forward-1","forward-3","child","interface","interface"])
                 self.assertEqual("namespace egress closure unconfirmed" in err.getvalue(),drop and wan)
                 self.assertNotIn("private-sentinel",err.getvalue())

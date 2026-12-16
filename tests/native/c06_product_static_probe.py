@@ -170,8 +170,16 @@ def main():
             home = Path(user.pw_dir)
             run("runuser", "-u", user.pw_name, "--", "mkdir",
                 "-p", "-m", "0700", str(home / ".config/vopono/locks"))
+            # CI launches this service user without an interactive PAM
+            # login, so logind is not required to create /run/user/UID.
+            # The normal CLI requires a caller-owned XDG_RUNTIME_DIR.
+            runtime = Path("/run") / ("vpn-route-c06-" + suffix)
+            require(not runtime.exists(), "unexpected prior runtime directory")
+            runtime.mkdir(mode=0o700)
+            os.chown(runtime, user.pw_uid, user.pw_gid)
             print("C06 production static 3-WG test, synthetic endpoints", flush=True)
             result = run("runuser", "-u", user.pw_name, "--",
+                         "env", "XDG_RUNTIME_DIR=" + str(runtime),
                          "vpn-route", "run", "--isolated", "native-c06",
                          "--", "python3", "-c", APP, json.dumps(TARGETS),
                          check=False, timeout=160)
@@ -207,6 +215,8 @@ def main():
                         f.rmdir()
                     except OSError:
                         pass
+            if 'runtime' in locals():
+                shutil.rmtree(runtime, ignore_errors=False)
             remaining = run("ip", "netns", "list").stdout
             require(not any(name in remaining for name in owned), "owned namespaces remain")
     print("PASS product probe resource cleanup")
