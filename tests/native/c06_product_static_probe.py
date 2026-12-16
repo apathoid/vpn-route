@@ -178,15 +178,36 @@ def main():
             runtime.mkdir(mode=0o700)
             os.chown(runtime, user.pw_uid, user.pw_gid)
             print("C06 production static 3-WG test, synthetic endpoints", flush=True)
-            result = run("runuser", "-u", user.pw_name, "--",
-                         "env", "XDG_RUNTIME_DIR=" + str(runtime),
-                         "vpn-route", "run", "--isolated", "native-c06",
-                         "--", "python3", "-c", APP, json.dumps(TARGETS),
-                         check=False, timeout=160)
-            print("CLI result", result.returncode, result.stdout[-3500:],
-                  result.stderr[-3500:], flush=True)
-            require(result.returncode == 0, "packaged CLI/product static 3-WG failed")
-            line = next((x.partition("PRODUCT_RESULTS=")[2] for x in result.stdout.splitlines()
+            invocation = ["runuser", "-u", user.pw_name, "--",
+                          "env", "XDG_RUNTIME_DIR=" + str(runtime),
+                          "vpn-route", "run", "--isolated", "native-c06",
+                          "--", "python3", "-c", APP, json.dumps(TARGETS)]
+            proc = subprocess.Popen(invocation, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True)
+            private_diagnostics = ""
+            deadline = time.monotonic() + 165
+            while proc.poll() is None and time.monotonic() < deadline:
+                # The CLI intentionally redacts privileged errors. This test
+                # fixture uses ONLY generated synthetic credentials; capture
+                # the owned private log before its TemporaryDirectory closes.
+                for path in (runtime / "vpn-route").glob(
+                        "vpn-route-tunnel-*/privileged.log"):
+                    try:
+                        private_diagnostics = path.read_text(errors="replace")[-4500:]
+                    except OSError:
+                        pass
+                time.sleep(0.05)
+            if proc.poll() is None:
+                proc.terminate()
+            stdout, stderr = proc.communicate(timeout=12)
+            print("CLI result", proc.returncode, stdout[-3500:],
+                  stderr[-3500:], flush=True)
+            if proc.returncode:
+                print("Synthetic-only private helper diagnostic:",
+                      private_diagnostics[-4500:], flush=True)
+            require(proc.returncode == 0, "packaged CLI/product static 3-WG failed")
+            line = next((x.partition("PRODUCT_RESULTS=")[2] for x in stdout.splitlines()
                          if "PRODUCT_RESULTS=" in x), "")
             responses = json.loads(line)
             expected = []
