@@ -591,7 +591,7 @@ def validate_general_manifest(plan, directory, invoking_uid):
 
 
 def cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_iface,
-                    host, tag, created, processes, readers):
+                    host, tag, created, processes, readers, *, owned_host_table=None):
     """Best-effort scoped teardown; report failures without skipping later actions."""
     failed = False
 
@@ -631,6 +631,14 @@ def cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_if
                                     'handle', str(rule['handle'])), 'scoped forwarding cleanup failed')
     if guard_installed:
         attempt(remove_forwarding, 'scoped forwarding cleanup failed')
+    if owned_host_table is not None:
+        # Host-side independent INPUT/FORWARD barrier is session-owned; it
+        # must not survive the veth or a subsequent namespace allocation.
+        if not re.fullmatch(r'vrh_vr[0-9a-f]{6}_u[0-9]+', owned_host_table):
+            failed = True
+        else:
+            attempt(lambda: host(nft, 'delete', 'table', 'inet', owned_host_table),
+                    'owned Host boundary cleanup failed')
 
     def stop(proc):
         if proc.poll() is None:
@@ -704,8 +712,9 @@ def general_runtime_main(plan, directory, invoking_uid, namespace, host):
     """
     verified = validate_general_manifest(plan, directory, invoking_uid)
     routing = verified['routing']
-    if (routing['domain_routes'] or policy_contract_module().HOST in routing['static_routes']):
-        die('C06 domain/Host runtime not yet admitted')
+    # C06 v2 uses the same canonical classifier/guard for static and
+    # DNS-learned routes, including explicitly selected Host. The Host
+    # authority is restricted to this namespace and revoked at teardown.
     connections = plan['connections']
     ip = os.environ['VPN_ROUTE_IP']
     nft = os.environ['VPN_ROUTE_NFT']
@@ -764,8 +773,58 @@ def general_runtime_main(plan, directory, invoking_uid, namespace, host):
     }
     spec = native.build(connections, routing, ifaces, wan_iface, wan_source,
                         gateway, verified['dns_paths'])
-    if spec['dynamic'] or spec['has_static_direct'] or spec['has_dynamic_direct']:
-        die('unsupported C06 static native stage')
+    # The vopono WAN connected network must not be captured by payload
+    # routing; endpoint and DNS transport must never resolve to the gateway.
+    wan_info = addresses[0]['addr_info'][0]
+    wan_connected = ipaddress.ip_interface(
+        wan_source + '/' + str(wan_info['prefixlen'])).network
+    if (any(ipaddress.ip_network(cidr).overlaps(wan_connected)
+            for routes in routing['static_routes'].values() for cidr in routes)
+            or any(ipaddress.ip_address(peer['endpoint']) == ipaddress.ip_address(gateway)
+                   for peer in connections.values())
+            or gateway in verified['dns_paths']):
+        die('C06 payload/endpoint/DNS overlaps vopono WAN control network')
+    # A Host direction uses only a pre-existing, verified host route and
+    # selected uplink. No global default route, firewall base-chain, or NAT
+    # setting is modified.
+    host_table = None
+    host_scope = None
+    if spec['has_static_direct'] or spec['has_dynamic_direct']:
+        def select_host_uplink(destination):
+            lookup = host(ip, '-4', 'route', 'get', destination, capture=True)
+            match = re.search(r'\bdev\s+([A-Za-z0-9_.-]{1,15})\b', lookup)
+            if not match:
+                die('Host route unavailable for explicit Direct policy')
+            uplink = native.validate_interface(match.group(1))
+            if uplink == host_iface:
+                die('Host direction resolves into its own session veth')
+            return uplink
+
+        # No synthetic public-address probe to choose the host default:
+        # the user's configured host default route is authoritative.
+        host_default = None
+        if spec['has_dynamic_direct']:
+            defaults = host(ip, '-4', 'route', 'show', 'default', capture=True).splitlines()
+            if len(defaults) != 1:
+                die('Dynamic Direct requires one unambiguous host default uplink')
+            match = re.search(r'\bdev\s+([A-Za-z0-9_.-]{1,15})\b', defaults[0])
+            if not match:
+                die('Dynamic Direct host default has no interface')
+            host_default = native.validate_interface(match.group(1))
+            if host_default == host_iface:
+                die('Host default routes back into session namespace')
+        static_paths = []
+        for cidr in routing['static_routes'].get(native.HOST, []):
+            network = ipaddress.ip_network(cidr)
+            sample = network.network_address
+            if network.num_addresses > 1:
+                sample += 1
+            static_paths.append((cidr, select_host_uplink(str(sample))))
+        host_table = ('vrh_vr' + namespace[5:11] + '_u' + invoking_uid)
+        host_scope = native.build_host_transit(
+            host_table, host_iface, host_index, wan_source, connections,
+            static_paths, host_default,
+            session_tag=f'vpn-route:{namespace}:host')
     dns_args = dnsmasq_arguments(dnsmasq, plan['dns'])
     # Native feasibility confirmed no-new-privs and a narrow bounding set.
     dns_args[1] = '--keep-in-foreground'
@@ -781,6 +840,7 @@ def general_runtime_main(plan, directory, invoking_uid, namespace, host):
     readers = []
     dns_process = None
     guard_installed = False
+    host_table_installed = False
     ready_file = directory / 'helper-ready'
     marker_command = [os.environ['VPN_ROUTE_SETPRIV'], '--reuid', invoking_uid,
                       '--regid', os.environ['SUDO_GID'], '--clear-groups',
@@ -825,6 +885,28 @@ def general_runtime_main(plan, directory, invoking_uid, namespace, host):
             # Static CIDRs are canonical and disjoint, checked at root.
             for parts in spec['static_routes']:
                 cmd(ip, '-4', *parts)
+            if spec['dynamic']:
+                # Independent startup-FIB seed: a dummy device cannot reach
+                # Host or a VPN. Its route loses to the healthy VPN default
+                # and remains available solely to enter the nft route hook
+                # when the actual default link goes down.
+                if cmd(ip, 'link', 'show', 'dev', native.DUMMY_NAME,
+                       check=False).returncode == 0:
+                    die('unowned C06 dummy interface already exists')
+                cmd(ip, 'link', 'add', 'name', native.DUMMY_NAME, 'type', 'dummy')
+                created.append(native.DUMMY_NAME)
+                cmd(ip, 'link', 'set', 'dev', native.DUMMY_NAME, 'up')
+                sysctl = Path('/proc/sys/net/ipv4/conf') / ifaces[routing['default']] / 'ignore_routes_with_linkdown'
+                if not sysctl.is_file():
+                    die('kernel lacks required linkdown isolation')
+                sysctl.write_text('1')
+                cmd(ip, '-4', 'route', 'replace', 'default', 'dev', native.DUMMY_NAME,
+                    'src', wan_source, 'metric', '32760')
+                # A session owns all tables/rule priorities in this namespace.
+                # Any collision is a native capability error, not permission
+                # to mutate unrelated rules or choose a fallback table.
+                for parts in spec['dynamic_routes']:
+                    cmd(ip, '-4', *parts)
             for address, role in verified['dns_paths'].items():
                 cmd(ip, '-4', 'route', 'replace', address + '/32',
                     'dev', ifaces[role])
@@ -835,6 +917,7 @@ def general_runtime_main(plan, directory, invoking_uid, namespace, host):
                     doh_processes.append(process)
                     ports[doh_key(server)] = port
             dns_args = dnsmasq_arguments(dnsmasq, plan['dns'], ports)
+            dns_args.extend(spec['dns_flags'])
             dns_args[1] = '--keep-in-foreground'
             dns_args.extend(['--user=' + pwd.getpwuid(65534).pw_name,
                              '--group=' + grp.getgrgid(65534).gr_name])
@@ -847,6 +930,14 @@ def general_runtime_main(plan, directory, invoking_uid, namespace, host):
             assert_backends_alive(proxy_processes, awg_processes)
             if any(proc.poll() is not None for proc in doh_processes):
                 die('C06 DoH relay exited before admission')
+            if host_scope:
+                # The namespace classifier, final guard, routes and resolver
+                # are already installed and alive before Host transit opens.
+                host_install = [nsenter, '--net=/proc/1/ns/net', '--', nft, '-f', '-']
+                subprocess.run(host_install, input=host_scope['nft'], text=True, check=True)
+                host_table_installed = True
+                for rule in host_scope['forward_rules']:
+                    host(nft, *rule)
             # The root-controlled marker is created after full native setup.
             subprocess.run(marker_command + [sys.executable, '-I', '-c',
                            'import os,sys; from pathlib import Path; '
@@ -867,7 +958,7 @@ def general_runtime_main(plan, directory, invoking_uid, namespace, host):
             cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip,
                             wan_iface, host, tag, created,
                             [dns_process] + list(reversed(doh_processes + proxy_processes + awg_processes)),
-                            readers)
+                            readers, owned_host_table=host_table if host_table_installed else None)
 
 
 def main():
