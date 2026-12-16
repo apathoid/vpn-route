@@ -181,9 +181,15 @@ def main():
             # Strictly inside the disposable VM. vopono's native Host WAN
             # uses this synthetic default to the first receiver namespace.
             defaults = run("ip", "-4", "route", "show", "default").stdout.strip()
-            require(not defaults, "native test guest has an unexpected host default")
-            run("ip", "-4", "route", "add", "default", "via",
-                prefixes[0] + ".2", "dev", uplinks[0])
+            # NixOS test guests have their own synthetic QEMU/default
+            # management route. Do not remove or replace it: a more-specific
+            # test prefix and explicit route to host-labelled receiver let
+            # the fixture remain isolated and preserve test management.
+            print("OBSERVED synthetic guest main default", defaults, flush=True)
+            require(all("vrup" not in line for line in defaults.splitlines()),
+                    "foreign synthetic host uplink default exists")
+            run("ip", "-4", "route", "replace", TARGETS[0] + "/32",
+                "via", prefixes[0] + ".2", "dev", uplinks[0])
             host_default_added = True
             if scenario.startswith("dynamic"):
                 dns_args = [
@@ -297,8 +303,9 @@ def main():
                 if f.is_file():
                     f.unlink(missing_ok=True)
             if host_default_added:
-                run("ip", "-4", "route", "del", "default", "via",
-                    prefixes[0] + ".2", "dev", uplinks[0], check=False)
+                run("ip", "-4", "route", "del", TARGETS[0] + "/32",
+                    "via", prefixes[0] + ".2", "dev", uplinks[0],
+                    check=False)
             for name in reversed(owned):
                 run("ip", "netns", "del", name, check=False)
             for uplink in uplinks:
