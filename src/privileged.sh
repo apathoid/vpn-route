@@ -157,6 +157,19 @@ gc_stale() {
     fi
   done < <(host_nft -j -a list chain inet filter forward 2>/dev/null |
     "$VPN_ROUTE_JQ" -r '.nftables[].rule?.comment? // empty | capture("^vpn-route:(?<ns>vo_vr[0-9a-f]{6}-u[0-9]+):").ns' 2>/dev/null | sort -u)
+  # A crashed Host-capable session may leave its dedicated host boundary
+  # even after the session veth disappears. Only remove a table whose
+  # validated name belongs to the invoking UID and whose netns is gone.
+  local table suffix owner_ns
+  while IFS= read -r table; do
+    [[ "$table" =~ ^vrh_vr([0-9a-f]{6})_u([0-9]+)$ ]] || continue
+    [[ "${BASH_REMATCH[2]}" == "$SUDO_UID" ]] || continue
+    owner_ns="vo_vr${BASH_REMATCH[1]}-u${SUDO_UID}"
+    if ! grep -Fxq -- "$owner_ns" <<< "$current"; then
+      host_nft delete table inet "$table" || true
+    fi
+  done < <(host_nft -j list tables 2>/dev/null |
+    "$VPN_ROUTE_JQ" -r '.nftables[].table? | select(.family == "inet") | .name' 2>/dev/null)
 }
 
 if [[ "${1:-}" == '--gc' && $# -eq 1 ]]; then

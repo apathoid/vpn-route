@@ -98,6 +98,15 @@ class NativePolicyTests(unittest.TestCase):
         self.assertEqual(len([x for x in commands if x[-1] == "prohibit"]), 3)
 
 
+    def test_scoped_host_grants_use_gc_compatible_owner(self):
+        plan = native.build_host_transit(
+            "vrh_vrabcdef_u1000", "veth0", 11, "10.200.1.2",
+            self.peers, [], "eth0",
+            session_tag="vpn-route:vo_vrabcdef-u1000:host")
+        self.assertTrue(all('vpn-route:vo_vrabcdef-u1000:host:' in rule[-1]
+                            for rule in plan["forward_rules"]))
+        self.assertEqual(plan["table"], "vrh_vrabcdef_u1000")
+
     def test_scoped_host_direct_only_matches_identified_session(self):
         plan = native.build_host_transit(
             "vrh_ab1234_u1000", "veth0", 11, "10.200.1.2", self.peers,

@@ -216,7 +216,7 @@ def build(connections, routing, ifaces, wan_iface, wan_source, gateway, dns_path
 
 
 def build_host_transit(table, host_iface, host_index, wan_source, connections,
-                       static_paths, dynamic_uplink=None):
+                       static_paths, dynamic_uplink=None, *, session_tag=None):
     """Host authority for one explicit Host session; no dynamic set replication.
 
     The host independently restricts veth ifindex+name, namespace source,
@@ -248,7 +248,14 @@ def build_host_transit(table, host_iface, host_index, wan_source, connections,
              " chain forward { type filter hook forward priority 50; policy accept;",
              f"  {ingress} ct status dnat counter drop"]
     grants = []
-    tag = table
+    tag = session_tag if session_tag is not None else table
+    if not isinstance(tag, str) or not (
+            tag == table or (
+                tag.startswith('vpn-route:vo_vr')
+                and len(tag) < 100
+                and all(char.isascii() and (char.isalnum() or char in ':_-')
+                        for char in tag))):
+        raise ValueError('invalid session host ownership tag')
 
     def append_transport(proto, endpoint, port):
         lines.append(f"  {ingress} ip saddr {wan_source} ip daddr {endpoint} "
@@ -287,4 +294,4 @@ def build_host_transit(table, host_iface, host_index, wan_source, connections,
                    "ct", "state", "established,related",
                    "counter", "accept", "comment", f'"{tag}:return"'))
     return {"table": table, "nft": "\n".join(lines) + "\n",
-            "forward_rules": grants}
+            "forward_rules": grants, "tag": tag}
