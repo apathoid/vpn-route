@@ -12,9 +12,10 @@ in pkgs.testers.runNixOSTest {
   # make the other proceed. Separate clean guests isolate those outcomes.
   nodes.guardian = guest;
   nodes.explicit = guest;
+  nodes.race = guest;
   testScript = ''
     failures = []
-    for node, phase in [(guardian, "guardian"), (explicit, "explicit")]:
+    for node, phase in [(guardian, "guardian"), (explicit, "explicit"), (race, "race")]:
         try:
             node.start()
             node.wait_for_unit("multi-user.target")
@@ -28,7 +29,9 @@ in pkgs.testers.runNixOSTest {
             print("C05 guest " + phase + " failed: " + str(exc), flush=True)
             failures.append(phase + ": guest failure")
         finally:
-            node.shutdown()
+            # This is a throwaway guest. Graceful shutdown after SIGKILL
+            # may hang on orphaned native services; QMP quit is bounded.
+            node.crash()
     assert not failures, "C05 failed phases: " + ", ".join(failures)
   '';
 }

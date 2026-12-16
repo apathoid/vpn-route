@@ -566,7 +566,7 @@ def explicit_active_stop(name, identity, uid):
          namespace_retained=True, native_app_survived=survived)
     # Stop the exact owned persistent namespace; never resolve unknown
     # ownership by deleting it. Native stop may terminate the test app.
-    run_case("B1-stop", *user("vopono", "stop", "--namespace", name))
+    run_case("B1-stop", *user("vopono", "stop", "namespace", name, "--json"))
     if process_start(app[0]) == app[1]:
         raise RuntimeError("test app still alive after native stop")
     if not settled("B1-stop", {PEER}):
@@ -597,6 +597,70 @@ def explicit(log):
     emit("scenario", id="B1", status="PASS", scope="create, attach, keepalive, observed client loss and name removal")
     emit("scenario", id="B2-None/composite,B3/B4", status="UNVERIFIED",
          reason="additional guard backends and abnormal/concurrent explicit lifetime require separate evidence")
+
+
+def parallel_native_create_only():
+    # Native create-only race probe, *no application admitted*, in a fresh
+    # disposable guest. All networking endpoints and keys are synthetic.
+    # This tests possible allocation collision, not full parallel safety.
+    bases = ("vo_vr0c0511", "vo_vr0c0512")
+    uid = pwd.getpwnam(USER).pw_uid
+    expected = [base+"-u"+str(uid) for base in bases]
+    if names() != {PEER}:
+        raise RuntimeError("native concurrency requires an empty guest")
+    snapshot("R2-concurrent:before")
+    processes = []
+    launched = time.monotonic_ns()
+    for base, profile in zip(bases, ("a", "b")):
+        processes.append(launch(*user(
+            "vopono", "exec", "--firewall", "nftables",
+            "--disable-ipv6", "--custom-netns-name", base,
+            "--protocol", "wireguard",
+            "--custom", str(PROFILE / "wireguard" / (profile+".conf")),
+            "--create-netns-only", "true")))
+    emit("concurrent-launch", monotonic_ns=launched,
+         wrapper_pids=[proc.pid for proc in processes])
+    codes = [observe(proc, "R2-create-"+str(i), timeout=45)
+             for i, proc in enumerate(processes)]
+    emit("concurrent-create-results", codes=codes,
+         actual=sorted(names() - {PEER}))
+    if codes != [0, 0]:
+        raise RuntimeError("native concurrent create returned nonzero")
+    if set(expected) != names() - {PEER}:
+        raise RuntimeError("native concurrent creation did not yield both names")
+    identities = {name: Path("/run/netns", name).stat() for name in expected}
+    # Host-side addr inventory does not enter the subject namespaces.
+    addresses = json.loads(text("ip", "-j", "-4", "address", "show"))
+    subnets = []
+    for item in addresses:
+        if not item["ifname"].endswith("_d"):
+            continue
+        for address in item.get("addr_info", []):
+            value = address.get("local", "")
+            if address.get("prefixlen") == 24 and value.startswith("10.200."):
+                subnets.append((item["ifname"], value))
+    emit("concurrent-native-subnets", subnets=subnets,
+         unique=len(set(value for _, value in subnets)) == len(subnets),
+         scope="one sample, not proof of allocator safety")
+    snapshot("R2-concurrent:both-created")
+    for idx, name in enumerate(expected):
+        before = Path("/run/netns", name).stat()
+        if (before.st_dev, before.st_ino) != (
+                identities[name].st_dev, identities[name].st_ino):
+            raise RuntimeError("namespace identity changed before native stop")
+        run_case("R2-stop-"+str(idx), *user(
+            "vopono", "stop", "namespace", name, "--json"))
+        if not settled("R2-stop-"+str(idx), {PEER} | set(expected[idx+1:])):
+            raise RuntimeError("native stop did not remove the selected namespace")
+        for survivor in expected[idx+1:]:
+            alive = Path("/run/netns", survivor).stat()
+            if (alive.st_dev, alive.st_ino) != (
+                    identities[survivor].st_dev, identities[survivor].st_ino):
+                raise RuntimeError("native stop affected survivor identity")
+    snapshot("R2-concurrent:all-stopped")
+    emit("scenario", id="R2-concurrent-native", status="OBSERVED",
+         outcome="two overlapping native requests, namespace identities "
+                 "and stop responses; cannot prove absence of all races")
 
 
 def guardian_owner_loss(log):
@@ -698,10 +762,10 @@ def main():
         if len(sys.argv) == 3 and sys.argv[1] == "--receiver":
             receiver(Path(sys.argv[2]))
             return
-        if len(sys.argv) == 3 and sys.argv[1] == "--phase" and sys.argv[2] in ("guardian", "explicit"):
+        if len(sys.argv) == 3 and sys.argv[1] == "--phase" and sys.argv[2] in ("guardian", "explicit", "race"):
             phase = sys.argv[2]
         else:
-            raise SystemExit("usage: vpn-route-c05-probe [--phase guardian|explicit]")
+            raise SystemExit("usage: vpn-route-c05-probe [--phase guardian|explicit|race]")
     os.umask(0o077)
     emit("phase", name=phase)
     emit("environment", kernel=text("uname","-r"),
@@ -754,6 +818,8 @@ def main():
                      reason="observed snapshots do not prove complete atomic resource release")
             if phase in ("all", "explicit"):
                 explicit(log)
+            if phase in ("all", "race"):
+                parallel_native_create_only()
         except Exception as exc:
             emit("blocked", reason=str(exc), status="FAIL")
             try:
