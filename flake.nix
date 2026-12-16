@@ -15,6 +15,7 @@
         vpn-route = package;
         # Opt-in native VM test; ordinary flake checks remain rootless.
         native-c06 = import ./nix/tests/c06.nix { inherit pkgs; };
+        native-c06-product = import ./nix/tests/c06-product.nix { inherit pkgs; };
       });
       nixosConfigurations.vpn-route-test = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";

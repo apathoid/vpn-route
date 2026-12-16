@@ -16,6 +16,10 @@ concurrency:
 jobs:
   c06-tunnels:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [native-c06-product, native-c06]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -37,7 +41,7 @@ jobs:
             sudo setfacl -m g:nixbld:rw /dev/kvm
           fi
       - name: Build and execute native guest test
-        run: nix build --no-update-lock-file --print-build-logs .#native-c06
+        run: nix build --no-update-lock-file --print-build-logs .#${{ matrix.test }}
       - name: Verify lock integrity
         if: always()
         run: git diff --exit-code -- flake.lock
