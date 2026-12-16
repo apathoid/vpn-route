@@ -599,7 +599,8 @@ while True: time.sleep(.02)
                             priv.cleanup_runtime(*args)
                     else:
                         priv.cleanup_runtime(*args)
-                self.assertEqual(calls,["revoke","drop"]+(["wan-down"] if drop else [])+
+                self.assertEqual(calls,["revoke","drop"]+
+                                 (["wan-down", "wan-down"] if drop else [])+
                                  ["forward-1","forward-3","child","interface","interface"])
                 self.assertEqual("namespace egress closure unconfirmed" in err.getvalue(),drop and wan)
                 self.assertNotIn("private-sentinel",err.getvalue())
