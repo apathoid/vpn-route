@@ -8,7 +8,7 @@ import uuid
 
 from c06_wireguard_probe import require, run
 
-MODULE = Path(__file__).resolve().parents[2] / "src/composite_native_policy.py"
+MODULE = Path(os.environ["VPN_ROUTE_NATIVE_POLICY"])
 spec = importlib.util.spec_from_file_location("c06_native_policy", MODULE)
 native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)

@@ -24,6 +24,7 @@ let
     name = "vpn-route-c06-policy-syntax-probe";
     runtimeInputs = with pkgs; [ python3 iproute2 nftables dnsmasq systemd ];
     text = ''
+      export VPN_ROUTE_NATIVE_POLICY=${../../src/composite_native_policy.py}
       exec python3 ${../../tests/native}/c06_policy_syntax_probe.py
     '';
   };
