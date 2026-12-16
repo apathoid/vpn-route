@@ -426,6 +426,158 @@ def validate_compiled_config_files(connections, directory, invoking_uid):
     return indices
 
 
+
+def validate_general_manifest(plan, directory, invoking_uid):
+    """Independently verify version-2 data before any privileged effects.
+
+    This does NOT authorize application admission. The v2 runtime path remains
+    disabled until native guard, PBR, DNS, Direct and lifecycle are installed.
+    Every configuration is captured once, after owned-file validation; the
+    caller must consume these captured bytes, never reopen user-owned files.
+    """
+    contract = policy_contract_module()
+    proxy_contract = proxy_contract_module()
+    if (not isinstance(plan, dict)
+            or set(plan) != {'version', 'default', 'routing', 'connections', 'dns'}
+            or type(plan['version']) is not int or plan['version'] != 2):
+        die('invalid v2 manifest structure')
+    connections = plan['connections']
+    if (not isinstance(connections, dict)
+            or not 1 <= len(connections) <= contract.MAX_CONNECTIONS
+            or any(not isinstance(role, str) or not contract.ID.fullmatch(role)
+                   for role in connections)):
+        die('invalid v2 manifest connections')
+    if not isinstance(plan['routing'], dict) or plan['default'] != plan['routing'].get('default'):
+        die('inconsistent v2 manifest default')
+    try:
+        routing = contract.validate_normalized_routing(connections, plan['routing'])
+    except (ValueError, KeyError, TypeError) as exc:
+        die('unsafe normalized routing: ' + str(exc))
+    indices = validate_compiled_config_files(connections, directory, invoking_uid)
+    captured = {}
+    proxies = {}
+    endpoint_tuples = set()
+    connected_networks = []
+    for role, peer in connections.items():
+        required = {'kind', 'config', 'endpoint', 'port', 'network',
+                    'addresses', 'mtu', 'allowed', 'dns', 'index'}
+        if not isinstance(peer, dict) or set(peer) != required:
+            die('invalid v2 peer metadata')
+        if type(peer['index']) is not int or peer['index'] != indices[role]:
+            die('v2 index does not match compiled file')
+        if (peer['kind'] not in ('wireguard', 'amneziawg', 'proxy')
+                or peer['network'] not in (
+                    ('tcp', 'udp', 'both') if peer['kind'] == 'proxy' else ('udp',))
+                or type(peer['port']) is not int or not 1 <= peer['port'] <= 65535):
+            die('invalid v2 backend or port')
+        try:
+            address = ipaddress.ip_address(peer['endpoint'])
+            if (address.version != 4 or str(address) != peer['endpoint']
+                    or address.is_loopback or address.is_link_local
+                    or address.is_multicast or address.is_unspecified):
+                raise ValueError('bad endpoint')
+            if (not isinstance(peer['addresses'], list)
+                    or not 1 <= len(peer['addresses']) <= 8
+                    or not isinstance(peer['allowed'], list)
+                    or not 1 <= len(peer['allowed']) <= 4096
+                    or not isinstance(peer['dns'], list) or len(peer['dns']) > 8
+                    or type(peer['mtu']) is not int or not 576 <= peer['mtu'] <= 1500):
+                raise ValueError('invalid peer network metadata')
+            parsed_addresses = [ipaddress.ip_interface(value) for value in peer['addresses']]
+            allowed_ips = [ipaddress.ip_network(value, strict=False)
+                           for value in peer['allowed']]
+            if (any(addr.version != 4 or str(addr) != value
+                    for addr, value in zip(parsed_addresses, peer['addresses']))
+                    or any(net.version != 4 or str(net) != value
+                           for net, value in zip(allowed_ips, peer['allowed']))):
+                raise ValueError('noncanonical peer addresses or AllowedIPs')
+            for addr in parsed_addresses:
+                if any(addr.network.overlaps(other) for other in connected_networks):
+                    raise ValueError('overlapping connected tunnel subnet')
+                connected_networks.append(addr.network)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            die('invalid v2 interface network: ' + str(exc))
+        endpoint = (peer['endpoint'], peer['port'], peer['network'])
+        if endpoint in endpoint_tuples:
+            die('duplicated v2 VPN transport')
+        endpoint_tuples.add(endpoint)
+        data = proxy_contract.capture_private_file(
+            Path(peer['config']), int(invoking_uid), 65536)
+        captured[role] = data
+        if peer['kind'] == 'proxy':
+            config = proxy_contract.strict_json(data)
+            validate_proxy_runtime_config(config, peer, f"vrpx{indices[role]}")
+            proxies[role] = config
+        else:
+            # WG/AWG setconf input must be the same captured bytes that root
+            # has validated; a subsequent mutable filename read is unsafe.
+            try:
+                content = data.decode('utf-8')
+            except UnicodeDecodeError:
+                die('invalid compiled tunnel encoding')
+            lines = [line.strip() for line in content.splitlines()
+                     if line.strip() and not line.lstrip().startswith(('#', ';'))]
+            if lines.count('[Interface]') != 1 or lines.count('[Peer]') != 1:
+                die('invalid compiled VPN section count')
+            keys = {}
+            section = ''
+            for line in lines:
+                if line in ('[Interface]', '[Peer]'):
+                    section = line
+                    continue
+                if '=' not in line or section not in ('[Interface]', '[Peer]'):
+                    die('invalid compiled VPN directive')
+                key, value = (part.strip() for part in line.split('=', 1))
+                if not key or not value or (section, key.lower()) in keys:
+                    die('duplicate or empty compiled VPN directive')
+                keys[(section, key.lower())] = value
+            if (keys.get(('[Peer]', 'endpoint')) != f"{peer['endpoint']}:{peer['port']}"
+                    or not keys.get(('[Interface]', 'privatekey'))
+                    or not keys.get(('[Peer]', 'publickey'))):
+                die('v2 tunnel endpoint/private/public key mismatch')
+            try:
+                real_allowed = [str(ipaddress.ip_network(v.strip(), strict=False))
+                                for v in keys[('[Peer]', 'allowedips')].split(',')]
+            except (ValueError, KeyError):
+                die('invalid compiled AllowedIPs')
+            if real_allowed != peer['allowed']:
+                die('compiled AllowedIPs do not match manifest')
+            if any(k[1] in ('preup', 'postup', 'predown', 'postdown', 'address',
+                           'dns', 'mtu', 'table', 'saveconfig')
+                   for k in keys):
+                die('unsafe compiled tunnel directive')
+    if '0.0.0.0/0' not in connections[routing['default']]['allowed']:
+        die('v2 default requires full IPv4 AllowedIPs')
+    protected = {peer['endpoint'] for peer in connections.values()}
+    for role, routes in routing['static_routes'].items():
+        if role != contract.HOST:
+            if first_uncovered_route(routes, connections[role]['allowed']) is not None:
+                die('v2 static route is outside selected AllowedIPs')
+        for route in routes:
+            network = ipaddress.ip_network(route)
+            if (any(ipaddress.ip_address(value) in network for value in protected)
+                    or any(network.overlaps(other) for other in connected_networks)):
+                die('v2 static route overlaps protected/connected network')
+    for role, suffixes in routing['domain_routes'].items():
+        if (role != contract.HOST and suffixes
+                and '0.0.0.0/0' not in connections[role]['allowed']):
+            die('v2 dynamic route requires full IPv4 AllowedIPs')
+    try:
+        dns, paths = dns_contract_module().normalize_policy(
+            plan['dns'], connections, routing['default'], proxy_configs=proxies)
+    except (ValueError, KeyError, TypeError) as exc:
+        die('unsafe v2 DNS policy: ' + str(exc))
+    if dns != plan['dns']:
+        die('noncanonical compiled v2 DNS policy')
+    for addr, role in paths.items():
+        for other, networks in routing['static_routes'].items():
+            if other != role and any(ipaddress.ip_address(addr) in ipaddress.ip_network(net)
+                                     for net in networks):
+                die('v2 DNS pin conflicts with explicit payload route')
+    return {'routing': routing, 'dns_paths': paths,
+            'indices': indices, 'captured': captured, 'proxies': proxies}
+
+
 def cleanup_runtime(marker_command, ready_file, guard_installed, nft, ip, wan_iface,
                     host, tag, created, processes, readers):
     """Best-effort scoped teardown; report failures without skipping later actions."""
