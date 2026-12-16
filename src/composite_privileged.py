@@ -50,6 +50,15 @@ def dns_contract_module():
     return module
 
 
+def native_policy_module():
+    path = os.environ.get('VPN_ROUTE_NATIVE_POLICY',
+                          str(Path(__file__).with_name('composite_native_policy.py')))
+    spec = importlib.util.spec_from_file_location('vpn_route_native_policy', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def proxy_contract_module():
     path = os.environ.get('VPN_ROUTE_PROXY_CONTRACT', str(Path(__file__).with_name('proxy_composite_contract.py')))
     spec = importlib.util.spec_from_file_location('vpn_route_proxy_runtime_contract', path)
