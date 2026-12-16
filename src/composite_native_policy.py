@@ -213,3 +213,78 @@ def build(connections, routing, ifaces, wan_iface, wan_source, gateway, dns_path
         "tables": tables,
         "marks": marks,
     }
+
+
+def build_host_transit(table, host_iface, host_index, wan_source, connections,
+                       static_paths, dynamic_uplink=None):
+    """Host authority for one explicit Host session; no dynamic set replication.
+
+    The host independently restricts veth ifindex+name, namespace source,
+    selected egress interface, DNAT and INPUT. Destination membership for
+    dynamic Direct remains exclusively namespace-local as user approved.
+    The separate inet filter forward grants coexist with the host's default
+    filter policy; this session's own base chains always have final denials.
+    """
+    if (not isinstance(table, str) or not table.startswith("vrh_")
+            or len(table) > 40 or not all(c.isascii() and
+            (c.isalnum() or c == "_") for c in table)):
+        raise ValueError("invalid owned host table")
+    validate_interface(host_iface)
+    if type(host_index) is not int or host_index < 1:
+        raise ValueError("invalid host veth index")
+    wan_source = str(ipaddress.IPv4Address(wan_source))
+    if dynamic_uplink is not None:
+        validate_interface(dynamic_uplink)
+    for cidr, iface in static_paths:
+        if str(ipaddress.ip_network(cidr, strict=True)) != cidr:
+            raise ValueError("invalid scoped static Direct prefix")
+        validate_interface(iface)
+    ingress = f"iif {host_index} iifname {q(host_iface)}"
+    egress = f"oif {host_index} oifname {q(host_iface)}"
+    lines = [f"table inet {table} {{",
+             " chain input { type filter hook input priority 50; policy accept;",
+             f"  {ingress} counter drop",
+             " }",
+             " chain forward { type filter hook forward priority 50; policy accept;",
+             f"  {ingress} ct status dnat counter drop"]
+    grants = []
+    tag = table
+
+    def append_transport(proto, endpoint, port):
+        lines.append(f"  {ingress} ip saddr {wan_source} ip daddr {endpoint} "
+                     f"{proto} dport {port} counter accept")
+    for peer in connections.values():
+        for proto in ("tcp", "udp"):
+            if peer["network"] in (proto, "both"):
+                append_transport(proto, peer["endpoint"], peer["port"])
+    for cidr, iface in static_paths:
+        lines.append(f"  {ingress} ip saddr {wan_source} "
+                     f"oifname {q(iface)} ip daddr {cidr} counter accept")
+        grants.append(("insert", "rule", "inet", "filter", "forward",
+                       "iif", str(host_index), "iifname", host_iface,
+                       "ip", "saddr", wan_source, "oifname", iface,
+                       "ip", "daddr", cidr, "counter", "accept",
+                       "comment", f'"{tag}:static:out"'))
+    if dynamic_uplink is not None:
+        lines.append(f"  {ingress} ip saddr {wan_source} "
+                     f"oifname {q(dynamic_uplink)} counter accept")
+        grants.append(("insert", "rule", "inet", "filter", "forward",
+                       "iif", str(host_index), "iifname", host_iface,
+                       "ip", "saddr", wan_source, "oifname", dynamic_uplink,
+                       "counter", "accept",
+                       "comment", f'"{tag}:dynamic:out"'))
+    lines.append(f"  {ingress} counter drop")
+    lines.append(f"  {egress} ip daddr {wan_source} "
+                 "ct state established,related counter accept")
+    lines.append(f"  {egress} counter drop")
+    lines.extend([" }", "}"])
+    # Host-side filter forward policy may be drop. Existing host rules
+    # still require explicit return grants, while the independent session
+    # chain above rejects incoming packets outside this session's scope.
+    grants.append(("insert", "rule", "inet", "filter", "forward",
+                   "oif", str(host_index), "oifname", host_iface,
+                   "ip", "daddr", wan_source,
+                   "ct", "state", "established,related",
+                   "counter", "accept", "comment", f'"{tag}:return"'))
+    return {"table": table, "nft": "\n".join(lines) + "\n",
+            "forward_rules": grants}

@@ -97,6 +97,33 @@ class NativePolicyTests(unittest.TestCase):
             self.assertEqual(len(lookups), 1)
         self.assertEqual(len([x for x in commands if x[-1] == "prohibit"]), 3)
 
+
+    def test_scoped_host_direct_only_matches_identified_session(self):
+        plan = native.build_host_transit(
+            "vrh_ab1234_u1000", "veth0", 11, "10.200.1.2", self.peers,
+            [("192.168.56.0/24", "eth0")], "hostwg")
+        script = plan["nft"]
+        self.assertIn("type filter hook input priority 50; policy accept", script)
+        self.assertIn('iif 11 iifname "veth0" counter drop', script)
+        self.assertIn('iif 11 iifname "veth0" ct status dnat counter drop', script)
+        self.assertIn('oifname "hostwg" counter accept', script)
+        self.assertIn('ip daddr 192.168.56.0/24 counter accept', script)
+        self.assertIn('oif 11 oifname "veth0" ip daddr 10.200.1.2 ct state', script)
+        self.assertEqual(len(plan["forward_rules"]), 3)
+
+    def test_host_scope_rejects_untrusted_identity_and_routes(self):
+        for table, iface, idx, src, paths, dynamic in (
+                ("unsafe;drop", "veth0", 11, "10.200.1.2", [], None),
+                ("vrh_a", "bad iface", 11, "10.200.1.2", [], None),
+                ("vrh_a", "veth0", 0, "10.200.1.2", [], None),
+                ("vrh_a", "veth0", 11, "10.200.1.2", [("0.0.0.0/0", "??")], None),
+                ("vrh_a", "veth0", 11, "10.200.1.2", [], "very-long-interface-name"),
+        ):
+            with self.subTest(table=table, iface=iface):
+                with self.assertRaises(ValueError):
+                    native.build_host_transit(table, iface, idx, src, self.peers,
+                                              paths, dynamic)
+
     def test_rejects_duplicate_interfaces_and_invalid_strings(self):
         self.ifaces["extra"] = "vrwg0"
         with self.assertRaises(ValueError):
