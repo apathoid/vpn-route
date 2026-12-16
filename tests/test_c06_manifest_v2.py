@@ -125,7 +125,7 @@ class GeneralManifestTests(unittest.TestCase):
 
     def test_root_rejects_overlapping_connected_interfaces(self):
         _, plan = self.compile()
-        plan["connections"]["work"]["addresses"] = ["10.80.0.3/32"]
+        plan["connections"]["work"]["addresses"] = ["10.80.0.2/32"]
         with self.assertRaisesRegex(RuntimeError, "overlapping connected"):
             self.validate(plan)
         plan["connections"]["work"]["addresses"] = ["10.81.0.2/32"]
