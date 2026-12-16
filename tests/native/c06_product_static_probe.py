@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Actual packaged vpn-route CLI / vopono / root helper / guardian, N=3 WG.
+
+Disposable guest with freshly generated WireGuard keys, local veth endpoints,
+and independent receiver namespaces. No user/production profiles or uplink.
+The CLI is run as the configured unprivileged user, not as test root.
+"""
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+from c06_wireguard_probe import PEER, require, run
+
+TARGETS = ["203.0.113.12", "203.0.113.10", "203.0.113.11"]
+LABELS = ["A:10.77.0.2", "B:10.78.0.2", "C:10.79.0.2"]
+APP = """
+import json, socket, sys, urllib.request
+targets = json.loads(sys.argv[1])
+outputs = []
+for target in targets:
+    with urllib.request.urlopen('http://' + target + ':18080', timeout=7) as response:
+        outputs.append(response.read().decode())
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(7)
+        sock.sendto(b'native-product', (target, 18081))
+        outputs.append(sock.recvfrom(1024)[0].decode())
+print('PRODUCT_RESULTS=' + json.dumps(outputs), flush=True)
+"""
+
+
+def main():
+    require(os.geteuid() == 0, "root only")
+    require(Path("/etc/vpn-route-native-test-vm").is_file(), "not the test VM")
+    require(run("systemd-detect-virt", "--vm", check=False).stdout.strip() in
+            {"qemu", "kvm"}, "not an approved disposable guest")
+    require(not run("ip", "netns", "list").stdout.strip(), "fresh namespace inventory required")
+    os.umask(0o077)
+    suffix = uuid.uuid4().hex[:6]
+    user = pwd.getpwnam("vpnroute-test")
+    profile_root = Path("/var/lib/vpn-route-test/profiles")
+    require(profile_root.is_dir(), "profile directory not configured")
+    roles = ("personal", "work", "extra")
+    peers = ["vrps" + suffix + str(i) for i in range(3)]
+    uplinks = ["vrup" + suffix + str(i) for i in range(3)]
+    prefixes = ("192.0.2", "198.51.100", "203.0.113")
+    processes, logs, owned = [], [], []
+    original = {}
+    errors = []
+
+    def ns(name, *args, **kw):
+        return run("ip", "netns", "exec", name, *args, **kw)
+
+    def start(name, label, *args, directory):
+        log = directory / (label + ".log")
+        with log.open("w") as stream:
+            proc = subprocess.Popen(["ip", "netns", "exec", name, *args],
+                                    stdin=subprocess.DEVNULL,
+                                    stdout=stream, stderr=subprocess.STDOUT)
+        processes.append(proc)
+        logs.append(log)
+        return proc, log
+
+    def stop(proc):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=4)
+
+    def ready(proc, log):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            require(proc.poll() is None, "receiver exited: " + log.name)
+            if "READY" in log.read_text():
+                return
+            time.sleep(.1)
+        raise RuntimeError("receiver readiness timeout: " + log.name)
+
+    with tempfile.TemporaryDirectory(prefix="c06-product-") as directory_name:
+        directory = Path(directory_name)
+        wgprofiles = profile_root / "wireguard"
+        routes = profile_root / "routes"
+        generated = []
+        try:
+            require(not (routes / "native-c06.json").exists(), "unexpected prior product fixture")
+            for item in (wgprofiles, routes):
+                if not item.is_dir():
+                    item.mkdir(mode=0o700)
+                    generated.append(item)
+                os.chown(item, user.pw_uid, user.pw_gid)
+            for i, peer in enumerate(peers):
+                run("ip", "netns", "add", peer)
+                owned.append(peer)
+                run("ip", "link", "add", uplinks[i], "type", "veth", "peer",
+                    "name", "outer", "netns", peer)
+                run("ip", "addr", "add", prefixes[i] + ".1/30", "dev", uplinks[i])
+                run("ip", "link", "set", uplinks[i], "up")
+                run("ip", "-n", peer, "link", "set", "lo", "up")
+                run("ip", "-n", peer, "addr", "add", prefixes[i] + ".2/30", "dev", "outer")
+                run("ip", "-n", peer, "link", "set", "outer", "up")
+                run("ip", "-n", peer, "route", "add", "default", "via", prefixes[i] + ".1")
+                for target in TARGETS:
+                    run("ip", "-n", peer, "addr", "add", target + "/32", "dev", "lo")
+                # Each receiver has a separate tunnel and same target IPs.
+                run("ip", "-n", peer, "link", "add", "wg0", "type", "wireguard")
+                private = run("wg", "genkey").stdout.strip()
+                public = run("wg", "pubkey", data=private + "\n").stdout.strip()
+                client_private = run("wg", "genkey").stdout.strip()
+                client_public = run("wg", "pubkey", data=client_private + "\n").stdout.strip()
+                keyfile = directory / f"peer{i}.key"
+                keyfile.write_text(private + "\n")
+                keyfile.chmod(0o600)
+                ns(peer, "wg", "set", "wg0", "private-key", str(keyfile),
+                   "listen-port", str(51820 + i),
+                   "peer", client_public, "allowed-ips", f"10.{77 + i}.0.2/32")
+                run("ip", "-n", peer, "addr", "add",
+                    f"10.{77 + i}.0.1/30", "dev", "wg0")
+                run("ip", "-n", peer, "link", "set", "wg0", "up")
+                config = wgprofiles / ("native-c06-" + roles[i] + ".conf")
+                require(not config.exists(), "unexpected prior WG fixture")
+                config.write_text(
+                    "[Interface]\n"
+                    "PrivateKey = " + client_private + "\n"
+                    f"Address = 10.{77 + i}.0.2/30\n\n"
+                    "[Peer]\n"
+                    "PublicKey = " + public + "\n"
+                    "AllowedIPs = 0.0.0.0/0\n"
+                    f"Endpoint = {prefixes[i]}.2:{51820 + i}\n")
+                config.chmod(0o600)
+                os.chown(config, user.pw_uid, user.pw_gid)
+                generated.append(config)
+                proc, log = start(peer, "receiver-" + str(i), sys.executable,
+                                  "-u", "-c", PEER, TARGETS[0], roles[i].upper(),
+                                  directory=directory)
+                # PEER binds only one target. Start dedicated bound listeners
+                # for the other targets with an independent process per target.
+                ready(proc, log)
+                for t in TARGETS[1:]:
+                    proc, log = start(peer, f"receiver-{i}-{t.rsplit('.',1)[1]}",
+                                      sys.executable, "-u", "-c",
+                                      PEER, t, roles[i].upper(), directory=directory)
+                    ready(proc, log)
+            policy = {
+                "version": 1,
+                "connections": {
+                    "personal": "native-c06-personal",
+                    "work": "native-c06-work",
+                    "extra": "native-c06-extra",
+                },
+                "routing": {"default": "personal", "rules": [
+                    {"via": "work", "destinations": [TARGETS[1]]},
+                    {"via": "extra", "destinations": [TARGETS[2]]},
+                ]},
+                "dns": {"default_servers": ["1.1.1.1"], "rules": []},
+            }
+            policy_path = routes / "native-c06.json"
+            policy_path.write_text(json.dumps(policy))
+            policy_path.chmod(0o600)
+            os.chown(policy_path, user.pw_uid, user.pw_gid)
+            generated.append(policy_path)
+            home = Path(user.pw_dir)
+            run("runuser", "-u", user.pw_name, "--", "mkdir",
+                "-p", "-m", "0700", str(home / ".config/vopono/locks"))
+            print("C06 production static 3-WG test, synthetic endpoints", flush=True)
+            result = run("runuser", "-u", user.pw_name, "--",
+                         "vpn-route", "run", "--isolated", "native-c06",
+                         "--", "python3", "-c", APP, json.dumps(TARGETS),
+                         check=False, timeout=160)
+            print("CLI result", result.returncode, result.stdout[-3500:],
+                  result.stderr[-3500:], flush=True)
+            require(result.returncode == 0, "packaged CLI/product static 3-WG failed")
+            line = next((x.partition("PRODUCT_RESULTS=")[2] for x in result.stdout.splitlines()
+                         if "PRODUCT_RESULTS=" in x), "")
+            responses = json.loads(line)
+            expected = []
+            for idx in range(3):
+                expected += [roles[idx].upper() + ":" + LABELS[idx].split(":")[1]] * 2
+            require(responses == expected, "native product wrong tunnel/source: " + str(responses))
+            print("PASS actual vpn-route N=3 static profile, TLS-independent TCP/UDP sources", flush=True)
+        except Exception:
+            for log in logs:
+                print("--- " + log.name + " ---\n" + log.read_text()[-4000:],
+                      file=sys.stderr)
+            raise
+        finally:
+            for proc in reversed(processes):
+                stop(proc)
+            for f in reversed(generated):
+                if f.is_file():
+                    f.unlink(missing_ok=True)
+            for name in reversed(owned):
+                run("ip", "netns", "del", name, check=False)
+            for uplink in uplinks:
+                run("ip", "link", "del", uplink, check=False)
+            for f in reversed(generated):
+                if f.is_dir():
+                    try:
+                        f.rmdir()
+                    except OSError:
+                        pass
+            remaining = run("ip", "netns", "list").stdout
+            require(not any(name in remaining for name in owned), "owned namespaces remain")
+    print("PASS product probe resource cleanup")
+
+
+if __name__ == "__main__":
+    main()

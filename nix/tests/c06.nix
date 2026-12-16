@@ -29,6 +29,10 @@ pkgs.testers.runNixOSTest {
     print(output)
     if status != 0:
         failed.append("vopono-direct")
-    assert not failed, f"Native feasibility failures: {failed}"
+    status, output = machine.execute("vpn-route-c06-product-static-probe")
+    print(output)
+    if status != 0:
+        failed.append("packaged-product-static")
+    assert not failed, f"Native feasibility/product failures: {failed}"
   '';
 }
