@@ -160,7 +160,7 @@ gc_stale() {
   # A crashed Host-capable session may leave its dedicated host boundary
   # even after the session veth disappears. Only remove a table whose
   # validated name belongs to the invoking UID and whose netns is gone.
-  local table suffix owner_ns
+  local table owner_ns
   while IFS= read -r table; do
     [[ "$table" =~ ^vrh_vr([0-9a-f]{6})_u([0-9]+)$ ]] || continue
     [[ "${BASH_REMATCH[2]}" == "$SUDO_UID" ]] || continue
