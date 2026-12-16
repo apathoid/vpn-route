@@ -132,6 +132,103 @@ def parse_wg(src, target, resolver):
             'allowed': [str(n) for n in allowed], 'dns': dns}
 
 
+
+def _is_legacy_policy(connections, routing):
+    """Preserve the exact two-VPN executable manifest and digest contract."""
+    if len(connections) != 2 or not isinstance(routing, dict):
+        return False
+    default, rules = routing.get('default'), routing.get('rules')
+    if default not in connections or not isinstance(rules, list) or len(rules) != 1:
+        return False
+    rule = rules[0]
+    return (isinstance(rule, dict) and set(rule) == {'via', 'destinations'}
+            and rule['via'] in connections and rule['via'] != default
+            and isinstance(rule['destinations'], list)
+            and bool(rule['destinations']))
+
+
+def _compile_general_policy(obj, lookup, workdir, resolver, adapters):
+    """Compile data only; the privileged helper must validate it again.
+
+    New v2 runtime manifests are deliberately distinct from the existing
+    v1 two-backend manifest, with explicit policy and resource indices.
+    No native networking occurs in the compiler.
+    """
+    contract = policy_contract_module()
+    connections = obj['connections']
+    try:
+        normalized = contract.normalize_routing(connections, obj['routing'])
+    except ValueError as exc:
+        error(str(exc))
+    compilers = {'wireguard': parse_wg}
+    compilers.update(adapters or {})
+    compiled = {}
+    proxies = {}
+    for index, (role, profile) in enumerate(connections.items()):
+        if not isinstance(profile, str) or not profile or profile not in lookup:
+            error('missing referenced profile for role ' + role)
+        kind, path = lookup[profile]
+        if kind not in compilers:
+            error('unsupported composite backend for role ' + role)
+        output = workdir / (f'px-{index}.json' if kind == 'proxy' else f'wg-{index}.conf')
+        peer = compilers[kind](path, output, resolver)
+        peer['index'] = index
+        compiled[role] = peer
+        if kind == 'proxy':
+            proxies[role] = json.loads(output.read_text(encoding='utf-8'))
+    if len({(peer['endpoint'], peer['port'], peer['network'])
+            for peer in compiled.values()}) != len(compiled):
+        error('duplicate VPN transport endpoint')
+    connected = []
+    for role, peer in compiled.items():
+        for address in peer['addresses']:
+            network = ipaddress.ip_interface(address).network
+            if any(network.overlaps(other) for other in connected):
+                error('overlapping composite interface networks')
+            connected.append(network)
+    if '0.0.0.0/0' not in compiled[normalized['default']]['allowed']:
+        error('default tunnel must have full IPv4 AllowedIPs')
+    protected = {peer['endpoint'] for peer in compiled.values()}
+    for role, cidrs in normalized['static_routes'].items():
+        if role != contract.HOST:
+            uncovered = first_uncovered_route(cidrs, compiled[role]['allowed'])
+            if uncovered is not None:
+                error('destination outside ' + role + ' AllowedIPs: ' + str(uncovered))
+        for cidr in cidrs:
+            network = ipaddress.ip_network(cidr)
+            if any(ipaddress.ip_address(endpoint) in network for endpoint in protected):
+                error('VPN endpoint overlaps explicit route')
+            if any(network.overlaps(other) for other in connected):
+                error('static destination overlaps tunnel connected network')
+    # A domain suffix can discover arbitrary public addresses; partial peer
+    # AllowedIPs cannot guarantee coverage without a separate approval list.
+    for role, suffixes in normalized['domain_routes'].items():
+        if role != contract.HOST and suffixes and '0.0.0.0/0' not in compiled[role]['allowed']:
+            error('dynamic domain requires full IPv4 AllowedIPs for ' + role)
+    try:
+        dns, paths = dns_contract_module().normalize_policy(
+            obj['dns'], compiled, normalized['default'], proxy_configs=proxies)
+    except (ValueError, KeyError, TypeError) as exc:
+        error(str(exc))
+    for address, dns_role in paths.items():
+        for static_role, routes in normalized['static_routes'].items():
+            if static_role != dns_role and any(
+                    ipaddress.ip_address(address) in ipaddress.ip_network(route)
+                    for route in routes):
+                error('DNS pin conflicts with explicit destination route')
+    manifest = {
+        'version': 2, 'default': normalized['default'],
+        'routing': normalized, 'connections': compiled, 'dns': dns,
+    }
+    encoded = json.dumps(manifest, sort_keys=True, ensure_ascii=True) + '\n'
+    if len(encoded.encode('utf-8')) > MAX_POLICY_BYTES:
+        error('compiled manifest exceeds 1 MiB')
+    target = workdir / 'composite.json'
+    target.write_text(encoded, encoding='utf-8')
+    target.chmod(0o600)
+    return target, manifest
+
+
 def compile_policy(policy_file, lookup, workdir, resolver, *, adapters=None):
     """Compile a composite profile into a fully pinned, minimal runtime plan.
 
@@ -144,8 +241,12 @@ def compile_policy(policy_file, lookup, workdir, resolver, *, adapters=None):
     if not isinstance(obj, dict) or set(obj) != {'version', 'connections', 'routing', 'dns'} or obj['version'] != 1:
         error('expected version=1, connections, routing, dns')
     connections = obj['connections']
-    if not isinstance(connections, dict) or len(connections) != 2 or any(not ID.fullmatch(k) or not isinstance(v, str) for k,v in connections.items()):
-        error('exactly two uniquely named connections required')
+    if (not isinstance(connections, dict) or not 1 <= len(connections) <= 4096
+            or any(not isinstance(k, str) or not ID.fullmatch(k)
+                   or not isinstance(v, str) or not v for k, v in connections.items())):
+        error('invalid composite connection references')
+    if not _is_legacy_policy(connections, obj['routing']):
+        return _compile_general_policy(obj, lookup, workdir, resolver, adapters)
     routing = obj['routing']
     if not isinstance(routing, dict) or set(routing) != {'default', 'rules'}:
         error('routing requires default and rules')

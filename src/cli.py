@@ -837,7 +837,10 @@ def capture_profile(kind, source, entries=None):
         return captured
     document = composite_document(captured)
     refs = document.get("connections") if isinstance(document, dict) else None
-    if not isinstance(refs, dict) or len(refs) != 2 or not all(isinstance(v, str) for v in refs.values()):
+    if (not isinstance(refs, dict) or not 1 <= len(refs) <= 4096
+            or any(not isinstance(role, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', role)
+                   or not isinstance(value, str) or not value
+                   for role, value in refs.items())):
         fail("Invalid composite dependencies")
     known = profiles() if entries is None else entries
     dependencies = {}
