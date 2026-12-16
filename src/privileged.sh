@@ -96,6 +96,25 @@ if [[ "${1:-}" == '--enter' ]]; then
     echo 'vpn-route: refusing entry: namespace guard is not accepting applications' >&2
     exit 2
   fi
+  # Generalized v2 profiles require both independent barriers at entry.
+  # The root-generated output marker cannot be created by an unprivileged
+  # application; legacy v1 profiles have no such marker and retain their
+  # existing admission contract.
+  if "$VPN_ROUTE_JQ" -e '
+      any(.nftables[]; .rule? | select(.comment == "vpn-route:v2-output"))
+    ' <<< "$guard" >/dev/null; then
+    if ! final_guard="$("$VPN_ROUTE_IP" netns exec "$target_ns" "$VPN_ROUTE_NFT" -j list chain inet vpn_route_guard final)"; then
+      echo 'vpn-route: refusing entry: composite final guard missing' >&2
+      exit 2
+    fi
+    if ! "$VPN_ROUTE_JQ" -e '
+        any(.nftables[]; .chain? | select(.name == "final" and .policy == "drop" and .hook == "postrouting"))
+        and any(.nftables[]; .rule? | select(.comment == "vpn-route:v2-final"))
+      ' <<< "$final_guard" >/dev/null; then
+      echo 'vpn-route: refusing entry: composite final guard not accepting applications' >&2
+      exit 2
+    fi
+  fi
   user_groups="$(id -G "$SUDO_USER" | tr ' ' ',')"
   [[ "$user_groups" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echo 'vpn-route: invalid supplementary groups' >&2; exit 2; }
   # `ip netns exec` also installs /etc/netns/NAMESPACE/resolv.conf via a
