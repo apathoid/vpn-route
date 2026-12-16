@@ -64,6 +64,8 @@ def main():
     prefixes = ("192.0.2", "198.51.100", "203.0.113")
     processes, logs, owned = [], [], []
     host_default_added = False
+    host_filter_created = False
+    host_forward_created = False
 
     def ns(name, *args, **kw):
         return run("ip", "netns", "exec", name, *args, **kw)
@@ -102,6 +104,22 @@ def main():
         routes = profile_root / "routes"
         generated = []
         try:
+            # The imported runtime requires a pre-existing inet/filter/forward
+            # base chain. The disposable VM must reproduce that contract
+            # rather than changing the real product to create a global chain.
+            forward = run("nft", "-j", "list", "chain", "inet",
+                          "filter", "forward", check=False)
+            if forward.returncode != 0:
+                table = run("nft", "-j", "list", "table", "inet",
+                            "filter", check=False)
+                if table.returncode != 0:
+                    run("nft", "add", "table", "inet", "filter")
+                    host_filter_created = True
+                run("nft", "-f", "-", data=(
+                    "add chain inet filter forward { "
+                    "type filter hook forward priority 0; policy drop; }\n"))
+                host_forward_created = True
+                print("PASS synthetic guest host FORWARD baseline installed", flush=True)
             require(not (routes / "native-c06.json").exists(), "unexpected prior product fixture")
             for item in (wgprofiles, routes):
                 if not item.is_dir():
@@ -295,6 +313,10 @@ def main():
                 shutil.rmtree(runtime, ignore_errors=False)
             remaining = run("ip", "netns", "list").stdout
             require(not any(name in remaining for name in owned), "owned namespaces remain")
+            if host_filter_created:
+                run("nft", "delete", "table", "inet", "filter")
+            elif host_forward_created:
+                run("nft", "delete", "chain", "inet", "filter", "forward")
     print("PASS product probe resource cleanup")
 
 
