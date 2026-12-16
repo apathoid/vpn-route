@@ -4,6 +4,12 @@ on:
   push:
     paths:
       - 'nix/tests/**'
+      - 'nix/package.nix'
+      - 'src/composite*.py'
+      - 'src/proxy_composite_contract.py'
+      - 'src/cli.py'
+      - 'src/privileged.sh'
+      - 'src/session.sh'
       - 'tests/native/**'
       - 'flake.nix'
       - 'flake.lock'
